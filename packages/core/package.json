@@ -40,7 +40,7 @@
   "dependencies": {
     "@noble/curves": "^2.4.0",
     "@noble/hashes": "^2.4.0",
-    "effect": "^4.0.2"
+    "effect": "^4.1.7"
   },
   "peerDependencies": {
     "xrpl": "^4.0.0 || ^5.0.0",
@@ -53,9 +53,9 @@
     "xrpl-connect": { "optional": true }
   },
   "devDependencies": {
-    "@types/node": "26.6.6",
-    "fast-check": "^4.10.3",
-    "workerd": "1.20261121.1",
+    "@types/node": "26.6.11",
+    "fast-check": "^4.11.0",
+    "workerd": "1.20261128.1",
     "ripple-address-codec": "^5.0.1",
     "ripple-binary-codec": "^2.11.0",
     "ripple-keypairs": "^3.1.0",
