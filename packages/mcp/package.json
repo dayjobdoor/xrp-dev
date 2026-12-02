@@ -58,8 +58,8 @@
     "vite": "catalog:",
     "vite-plus": "catalog:",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.11",
     "xrp-dev-wallet": "workspace:*",
-    "effect": "^4.1.5"
+    "effect": "^4.1.7"
   }
 }
