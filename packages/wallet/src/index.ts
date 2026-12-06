@@ -1,9 +1,9 @@
 import { AddressError, decodeSeed, deriveAccountId, encodeAccountId, encodeSeed, type Algorithm } from "xrp-dev/address";
 import { decode, encode, encodeForMultisigning, encodeForSigning, hashTransaction, type Definitions, type TxJson } from "xrp-dev/codec";
-import { bytesToHex, concatBytes, CryptoError, ed25519, secp256k1, sha512, sha512Half } from "xrp-dev/crypto";
+import { bytesToHex, concatBytes, CryptoError, ed25519, hexToBytes, secp256k1, sha512, sha512Half } from "xrp-dev/crypto";
 import { WalletError } from "./errors.js";
 import { fromSecretNumbers } from "./secretNumbers.js";
-import { prfSalt } from "./prf.js";
+import { derivationLabel } from "./prf.js";
 
 // Plain functions: values come back, failures throw `WalletError` (`sign` also `CodecError`). Every copy of key material
 // this file makes is zeroed in a `finally`, however the call ends. `xrp-dev/effect/wallet` is the same code as Effects.
@@ -85,8 +85,8 @@ const deriveKeys = (entropy: Uint8Array, algorithm: Algorithm): { privateKey: Ui
 };
 
 /** Signs the bytes XRPL expects: secp256k1 over sha512Half(data), ed25519 over data itself. */
-const signBytes = (data: Uint8Array, privateKey: Uint8Array, algorithm: Algorithm): Uint8Array =>
-  keyed(() => (algorithm === "ed25519" ? ed25519.sign(data, privateKey) : secp256k1.sign(sha512Half(data), privateKey)));
+const signBytes = (p: { data: Uint8Array; privateKey: Uint8Array; algorithm: Algorithm }): Uint8Array =>
+  keyed(() => (p.algorithm === "ed25519" ? ed25519.sign(p.data, p.privateKey) : secp256k1.sign(sha512Half(p.data), p.privateKey)));
 
 // rippled hash prefixes (STX\0, SMT\0, CLM\0, TXN\0, …) are three upper-case letters and a zero byte.
 const hasHashPrefix = (m: Uint8Array) => m.length >= 4 && m[3] === 0 && [0, 1, 2].every((i) => m[i]! >= 0x41 && m[i]! <= 0x5a);
@@ -102,7 +102,7 @@ export const entropyFromPrf = async (prf: Uint8Array, opts: { salt?: Uint8Array;
   const copy = new Uint8Array(prf);
   try {
     const key = await crypto.subtle.importKey("raw", copy, "HKDF", false, ["deriveBits"]);
-    const params = { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(opts.salt ?? prfSalt()), info: new Uint8Array(opts.info ?? prfSalt()) };
+    const params = { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(opts.salt ?? derivationLabel()), info: new Uint8Array(opts.info ?? derivationLabel()) };
     return new Uint8Array(await crypto.subtle.deriveBits(params, key, 128));
   } finally {
     copy.fill(0);
@@ -133,11 +133,11 @@ export class Wallet {
   #privateKey: Uint8Array;
   #destroyed = false;
 
-  private constructor(address: string, publicKey: Uint8Array, privateKey: Uint8Array, algorithm: Algorithm) {
-    this.address = address;
-    this.publicKey = bytesToHex(publicKey);
-    this.algorithm = algorithm;
-    this.#privateKey = privateKey;
+  private constructor(p: { address: string; publicKey: Uint8Array; privateKey: Uint8Array; algorithm: Algorithm }) {
+    this.address = p.address;
+    this.publicKey = bytesToHex(p.publicKey);
+    this.algorithm = p.algorithm;
+    this.#privateKey = p.privateKey;
   }
 
   /** 16 bytes of entropy. The buffer is the caller's and is not wiped. */
@@ -147,7 +147,7 @@ export class Wallet {
     const { privateKey, publicKey } = deriveKeys(entropy, algorithm);
     try {
       const address = keyed(() => encodeAccountId(deriveAccountId(publicKey)));
-      return new Wallet(address, publicKey, privateKey, algorithm);
+      return new Wallet({ address, publicKey, privateKey, algorithm });
     } catch (e) {
       privateKey.fill(0);
       throw e;
@@ -196,7 +196,7 @@ export class Wallet {
         const { TxnSignature: _drop, ...rest } = snapshot;
         const unsigned = { ...rest, SigningPubKey: "" };
         refuseDangerous(unsigned, opts.definitions);
-        const signature = signBytes(encodeForMultisigning(unsigned, this.address, opts.definitions), privateKey, this.algorithm);
+        const signature = signBytes({ data: encodeForMultisigning(unsigned, this.address, opts.definitions), privateKey, algorithm: this.algorithm });
         const signer = { Signer: { Account: this.address, SigningPubKey: this.publicKey, TxnSignature: bytesToHex(signature) } };
         const tx_blob = encode({ ...unsigned, Signers: [signer] }, opts.definitions);
         return { tx_blob, hash: hashTransaction(tx_blob) };
@@ -204,7 +204,7 @@ export class Wallet {
       const unsigned = { ...snapshot, SigningPubKey: this.publicKey };
       const { Account } = refuseDangerous(unsigned, opts.definitions);
       if (Account !== this.address) throw new WalletError({ reason: "bad_tx", message: "transaction Account is not this wallet's address" });
-      const signature = signBytes(encodeForSigning(unsigned, opts.definitions), privateKey, this.algorithm);
+      const signature = signBytes({ data: encodeForSigning(unsigned, opts.definitions), privateKey, algorithm: this.algorithm });
       const tx_blob = encode({ ...unsigned, TxnSignature: bytesToHex(signature) }, opts.definitions);
       return { tx_blob, hash: hashTransaction(tx_blob) };
     });
@@ -216,7 +216,7 @@ export class Wallet {
    */
   signMessage(message: Uint8Array): string {
     if (hasHashPrefix(message)) throw new WalletError({ reason: "bad_message", message: "message starts with an XRPL hash prefix; sign transactions with sign()" });
-    return bytesToHex(this.#withKey((k) => signBytes(message, k, this.algorithm)));
+    return bytesToHex(this.#withKey((k) => signBytes({ data: message, privateKey: k, algorithm: this.algorithm })));
   }
 
   /** Zeroes the private key; every later sign throws `destroyed`. */
@@ -249,15 +249,14 @@ const IMPORT_KEEPS_AUTHORITY: Record<number, string> = { 5: "SetRegularKey", 12:
  * no full decode is needed.
  */
 const importInnerTypeCode = (blob: unknown): number | undefined => {
-  const isHex = (s: unknown): s is string => typeof s === "string" && s.length % 2 === 0 && /^[0-9a-fA-F]*$/.test(s);
   try {
-    if (!isHex(blob)) return undefined;
-    const bytes = Uint8Array.from(blob.match(/../g) ?? [], (b) => parseInt(b, 16));
-    const xpop: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    if (typeof blob !== "string") return undefined;
+    const xpop: unknown = JSON.parse(new TextDecoder().decode(hexToBytes(blob)));
     const transaction = typeof xpop === "object" && xpop !== null && "transaction" in xpop ? xpop.transaction : undefined;
     const inner = typeof transaction === "object" && transaction !== null && "blob" in transaction ? transaction.blob : undefined;
-    if (!isHex(inner) || inner.length < 6 || !/^12/i.test(inner)) return undefined;
-    return parseInt(inner.slice(2, 6), 16);
+    if (typeof inner !== "string") return undefined;
+    const head = hexToBytes(inner);
+    return head.length < 3 || head[0] !== 0x12 ? undefined : (head[1]! << 8) | head[2]!;
   } catch {
     return undefined;
   }

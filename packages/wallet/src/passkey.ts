@@ -1,6 +1,8 @@
+import { deriveAccountId, encodeAccountId } from "xrp-dev/address";
+import { hexToBytes } from "xrp-dev/crypto";
 import { entropyFromPrf, signingRefusal, toSecretNumbers, Wallet, type Algorithm } from "./effect.js";
 import { focused } from "./focus.js";
-import { prfSalt, type PrfDerivation } from "./prf.js";
+import { derivationLabel, type PrfDerivation } from "./prf.js";
 import { autofill, submit, type PromiseRpcClient, type RpcClient } from "xrp-dev/effect/client";
 import { decode, type Definitions, type TxJson } from "xrp-dev/effect/codec";
 import { Effect } from "effect";
@@ -16,15 +18,20 @@ export { focused } from "./focus.js";
 /** What `serializeReconnectOptions` stores; `reconnect` marks a page-load restore. */
 type StoredAccount = { reconnect?: boolean; address?: unknown; publicKey?: unknown; credentialId?: unknown; algorithm?: unknown };
 
+/** Both `hash` and `tx_blob`, or neither. */
+type PasskeyErrorOptions = ErrorOptions & ({ hash?: never; tx_blob?: never } | { hash: string; tx_blob: string });
+
 export class PasskeyError extends Error {
   override name = "PasskeyError";
   /** Set when `signAndSubmit` signed but the submit failed: the transaction may still be applied, so look `hash` up with `tx` before signing again. */
   readonly hash?: string;
   readonly tx_blob?: string;
-  constructor(message: string, options: ErrorOptions & { hash?: string; tx_blob?: string } = {}) {
+  constructor(message: string, options: PasskeyErrorOptions = {}) {
     super(message, options);
-    if (options.hash !== undefined) this.hash = options.hash;
-    if (options.tx_blob !== undefined) this.tx_blob = options.tx_blob;
+    if (options.hash !== undefined) {
+      this.hash = options.hash;
+      this.tx_blob = options.tx_blob;
+    }
   }
 }
 
@@ -41,7 +48,7 @@ export interface PasskeyAdapterOptions {
   algorithm?: Algorithm;
   /** Derivation inputs; the default is this package's v1 scheme. Set it to open an account another app derived. */
   derivation?: PrfDerivation;
-  /** Codec tables of the ledger. Required for Xahau (`XAHAU_DEFINITIONS` from `xrp-dev/xahau`); defaults to the XRPL's. */
+  /** Codec tables of the ledger: the XRPL's when omitted. With a Xahau `networkId` (above 1024) pass `XAHAU_DEFINITIONS`; a missing or mismatched pair is refused at construction. */
   definitions?: Definitions;
   /** The ledger's NetworkID (`NetworkPreset.networkId`). Above 1024 (Xahau) it is added to every transaction. */
   networkId?: number;
@@ -54,10 +61,47 @@ const requireNumericFlags = (tx: TxJson) => {
   if (typeof tx.Flags === "object" && tx.Flags !== null) throw new PasskeyError("Flags must be a number; convert named flags first (xrpl.js convertTxFlagsToNumber)");
 };
 
+const isPublicKeyCredential = (credential: Credential | null): credential is PublicKeyCredential =>
+  credential !== null && "rawId" in credential && credential.rawId instanceof ArrayBuffer;
+
+type PrfResults = { prf?: { enabled?: boolean; results?: { first?: BufferSource } } };
+
+/** The cast: lib.dom types the extension results as a bare dictionary without `prf`; callers check every field they read. */
+const prfResults = (credential: Credential | null): PrfResults | undefined =>
+  isPublicKeyCredential(credential) ? (credential.getClientExtensionResults() as PrfResults) : undefined;
+
 const prfFirst = (credential: Credential | null): Uint8Array | undefined => {
-  const results = (credential as PublicKeyCredential | null)?.getClientExtensionResults?.() as { prf?: { results?: { first?: BufferSource } } } | undefined;
-  const first = results?.prf?.results?.first;
-  return first ? new Uint8Array(first instanceof ArrayBuffer ? first : first.buffer.slice(first.byteOffset, first.byteOffset + first.byteLength)) : undefined;
+  const first = prfResults(credential)?.prf?.results?.first;
+  if (!first) return undefined;
+  const copy = new Uint8Array(first instanceof ArrayBuffer ? first : first.buffer.slice(first.byteOffset, first.byteOffset + first.byteLength));
+  // The browser's own view of the secret would otherwise outlive the wipe of the copy.
+  if (ArrayBuffer.isView(first)) new Uint8Array(first.buffer, first.byteOffset, first.byteLength).fill(0);
+  return copy;
+};
+
+/** xrpl-connect's `SignedTransaction` fields from a decoded signed transaction. The cast: `SubmittableTransaction` is xrpl.js's per-type union, which this adapter cannot narrow to without xrpl.js at runtime. */
+const signedResult = (signed: TxJson) => {
+  const signature = signed.TxnSignature;
+  if (typeof signature !== "string") throw new PasskeyError("the signed transaction carries no TxnSignature");
+  return { tx_json: signed as unknown as SubmittableTransaction, signature };
+};
+
+/**
+ * Xahau's NetworkIDs are above 1024, the same rule `autofill` uses to add NetworkID; its codec tables are the ones that know
+ * `Hooks`. A mismatch is refused rather than filled in: importing `XAHAU_DEFINITIONS` here would add its 33 KB to every
+ * XRPL app's passkey bundle.
+ */
+const checkDefinitions = ({ networkId, definitions }: PasskeyAdapterOptions): Definitions | undefined => {
+  if (networkId === undefined) return definitions;
+  const xahauNetwork = networkId > 1024;
+  if (xahauNetwork !== (definitions?.fieldByName.has("Hooks") ?? false)) {
+    throw new PasskeyError(
+      xahauNetwork
+        ? `networkId ${networkId} is Xahau's: pass \`definitions: XAHAU_DEFINITIONS\` (from xrp-dev/xahau)`
+        : `networkId ${networkId} is the XRPL's but \`definitions\` are Xahau's; pass matching ones or omit \`definitions\``,
+    );
+  }
+  return definitions;
 };
 
 type Credentials = Pick<CredentialsContainer, "get" | "create">;
@@ -65,8 +109,9 @@ type Credentials = Pick<CredentialsContainer, "get" | "create">;
 const credentialsOf = (opts: { credentials?: Credentials }) =>
   opts.credentials ?? (typeof navigator === "undefined" ? undefined : navigator.credentials);
 
+// The cast: lib.dom's extension inputs do not declare `prf` yet.
 const prfExtension = (derivation?: PrfDerivation) =>
-  ({ prf: { eval: { first: new Uint8Array(derivation?.prfInput ?? prfSalt()) } } }) as AuthenticationExtensionsClientInputs;
+  ({ prf: { eval: { first: new Uint8Array(derivation?.prfInput ?? derivationLabel()) } } }) as AuthenticationExtensionsClientInputs;
 
 /** The HKDF half of a derivation plus the key type, as `Wallet.fromPrf` takes it. */
 const walletOpts = (algorithm: Algorithm, derivation?: PrfDerivation) => ({
@@ -78,11 +123,28 @@ const walletOpts = (algorithm: Algorithm, derivation?: PrfDerivation) => ({
 type PkcStatics = { getClientCapabilities?: () => Promise<Record<string, boolean>>; signalUnknownCredential?: (o: { rpId: string; credentialId: string }) => Promise<void> };
 const pkc = () => (globalThis as { PublicKeyCredential?: PkcStatics }).PublicKeyCredential;
 
+const prfSupportCache = new WeakMap<object, boolean>();
+
+/** The answer `prfSupported` already gave for this browser, so a click handler can use it without an `await`; `undefined` until asked once. */
+const prfSupportKnown = (): boolean | undefined => {
+  const statics = pkc();
+  return statics?.getClientCapabilities ? prfSupportCache.get(statics) : true;
+};
+
 /** False only when the browser says up front that it cannot evaluate PRF; browsers without `getClientCapabilities` get the benefit of the doubt. */
-const prfSupported = async () => (await pkc()?.getClientCapabilities?.().catch(() => undefined))?.["extension:prf"] !== false;
+const prfSupported = async () => {
+  const statics = pkc();
+  const supported = (await statics?.getClientCapabilities?.().catch(() => undefined))?.["extension:prf"] !== false;
+  if (statics) prfSupportCache.set(statics, supported);
+  return supported;
+};
 
 const toBase64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const fromBase64url = (text: string) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+
+/** Guards the stored account at the boundary: a 33-byte hex public key whose address is the stored one. */
+const addressMatchesKey = (address: string, publicKey: string): boolean =>
+  /^[0-9A-Fa-f]{66}$/.test(publicKey) && address === encodeAccountId(deriveAccountId(hexToBytes(publicKey)));
 
 /**
  * Why the browser's own reason is appended: `NotAllowedError` covers a dismissed prompt, a timeout and a browser that
@@ -91,6 +153,12 @@ const fromBase64url = (text: string) => Uint8Array.from(atob(text.replace(/-/g, 
 const dismissed = (cause: unknown) => {
   const reason = (cause as { message?: unknown } | null)?.message;
   return typeof reason === "string" && reason !== "" ? `the passkey prompt was dismissed or timed out (${reason})` : "the passkey prompt was dismissed or timed out";
+};
+
+/** Rethrows a WebAuthn rejection; `NotAllowedError` becomes a `PasskeyError`. */
+const rethrowCeremony = (cause: unknown): never => {
+  if ((cause as { name?: unknown } | null)?.name === "NotAllowedError") throw new PasskeyError(dismissed(cause), { cause });
+  throw cause;
 };
 
 /** One user-verified passkey prompt for the PRF output. A dismissed prompt is the user's choice, so it reads as one. */
@@ -111,13 +179,10 @@ const ceremony = async (
         extensions: prfExtension(opts.derivation),
       },
     }),
-  ).catch((cause: unknown) => {
-    if ((cause as { name?: unknown } | null)?.name === "NotAllowedError") throw new PasskeyError(dismissed(cause), { cause });
-    throw cause;
-  });
+  ).catch(rethrowCeremony);
   const prf = prfFirst(credential);
-  if (!prf) throw new PasskeyError("this passkey or browser does not support the PRF extension");
-  return { prf, credentialId: new Uint8Array((credential as PublicKeyCredential).rawId) };
+  if (!prf || !isPublicKeyCredential(credential)) throw new PasskeyError("this passkey or browser does not support the PRF extension");
+  return { prf, credentialId: new Uint8Array(credential.rawId) };
 };
 
 /**
@@ -136,9 +201,10 @@ export const registerPasskey = async (opts: {
 }): Promise<{ credentialId: Uint8Array; account: { address: string; secretNumbers: string[] } }> => {
   const credentials = credentialsOf(opts);
   if (!credentials) throw new PasskeyError("WebAuthn is not available");
-  if (!(await prfSupported())) throw new PasskeyError("this browser reports no PRF support; no passkey was created");
+  // Why no await when the answer is cached: Safari drops the click's user activation across an await, and `create` must still run inside it.
+  if (!(prfSupportKnown() ?? (await prfSupported()))) throw new PasskeyError("this browser reports no PRF support; no passkey was created");
   const algorithm = opts.algorithm ?? "secp256k1";
-  const credential = (await focused(() =>
+  const credential = await focused(() =>
     credentials.create({
       publicKey: {
         rp: opts.rp,
@@ -153,15 +219,15 @@ export const registerPasskey = async (opts: {
         extensions: prfExtension(opts.derivation),
       },
     }),
-  )) as PublicKeyCredential | null;
-  if (!credential) throw new PasskeyError("passkey was not created");
+  ).catch(rethrowCeremony);
+  if (!isPublicKeyCredential(credential)) throw new PasskeyError("passkey was not created");
   const credentialId = new Uint8Array(credential.rawId);
   const rpId = opts.rp.id ?? (globalThis as { location?: { hostname?: string } }).location?.hostname;
   const drop = async (error: unknown): Promise<never> => {
     if (rpId) await pkc()?.signalUnknownCredential?.({ rpId, credentialId: toBase64url(credentialId) }).catch(() => undefined);
     throw error;
   };
-  const enabled = (credential.getClientExtensionResults() as { prf?: { enabled?: boolean } }).prf?.enabled === true;
+  const enabled = prfResults(credential)?.prf?.enabled === true;
   const prf = prfFirst(credential) ?? (enabled ? (await ceremony({ ...opts, ...(opts.rp.id ? { rpId: opts.rp.id } : {}) }, credentialId).catch(drop)).prf : undefined);
   if (!prf) return drop(new PasskeyError("this passkey or browser does not support the PRF extension; the passkey was reported unknown to the OS"));
   try {
@@ -197,7 +263,8 @@ export class PasskeyAdapter implements WalletAdapter {
   readonly #algorithm: Algorithm;
 
   constructor(opts: PasskeyAdapterOptions) {
-    this.#opts = opts;
+    const definitions = checkDefinitions(opts);
+    this.#opts = definitions ? { ...opts, definitions } : opts;
     this.#algorithm = opts.algorithm ?? "secp256k1";
   }
 
@@ -240,6 +307,7 @@ export class PasskeyAdapter implements WalletAdapter {
     }
     if (algorithm !== this.#algorithm) throw new PasskeyError(`the stored account uses ${String(algorithm)} but this adapter derives ${this.#algorithm}; create it with the same algorithm`);
     if (this.#opts.credentialId && toBase64url(this.#opts.credentialId) !== credentialId) throw new PasskeyError("the stored account belongs to another passkey than this adapter's credentialId");
+    if (!addressMatchesKey(address, publicKey)) throw new PasskeyError("the stored address is not the address of the stored public key");
     let id: Uint8Array;
     try {
       id = fromBase64url(credentialId);
@@ -265,6 +333,10 @@ export class PasskeyAdapter implements WalletAdapter {
   }
 
   async sign(transaction: SubmittableTransaction): Promise<SignedTransaction> {
+    return this.#sign(transaction);
+  }
+
+  async #sign(transaction: SubmittableTransaction): Promise<SignedTransaction & { hash: string; tx_blob: string }> {
     const account = this.#connected();
     // One read of the caller's object: a getter must not show the checks one value and the signer another.
     const snapshot: TxJson = { ...transaction };
@@ -277,7 +349,7 @@ export class PasskeyAdapter implements WalletAdapter {
     return this.#withWallet(async (wallet) => {
       const { tx_blob, hash } = await Effect.runPromise(wallet.sign(tx, this.#opts.definitions ? { definitions: this.#opts.definitions } : {}));
       const signed = await Effect.runPromise(decode(tx_blob, this.#opts.definitions));
-      return { hash, tx_blob, tx_json: signed as unknown as SubmittableTransaction, signature: signed.TxnSignature as string, signerAddress: wallet.address };
+      return { hash, tx_blob, ...signedResult(signed), signerAddress: wallet.address };
     });
   }
 
@@ -287,8 +359,8 @@ export class PasskeyAdapter implements WalletAdapter {
    * would use the next Sequence and pay twice.
    */
   async signAndSubmit(transaction: SubmittableTransaction): Promise<SubmittedTransaction> {
-    const signed = await this.sign(transaction);
-    const sent = { hash: signed.hash!, tx_blob: signed.tx_blob! };
+    const signed = await this.#sign(transaction);
+    const sent = { hash: signed.hash, tx_blob: signed.tx_blob };
     const result = await Effect.runPromise(submit(this.#opts.client, sent.tx_blob)).catch((cause: unknown) => {
       const why = cause instanceof Error ? cause.message : String(cause);
       throw new PasskeyError(`submit failed after signing (${why}); the transaction may still be applied: look up ${sent.hash} with the tx method before signing again`, { ...sent, cause });
@@ -298,11 +370,11 @@ export class PasskeyAdapter implements WalletAdapter {
   }
 
   async signMessage(message: string | Uint8Array): Promise<SignedMessage> {
-    const account = this.#connected();
+    this.#connected();
     const bytes = typeof message === "string" ? new TextEncoder().encode(message) : message;
     return this.#withWallet(async (wallet) => {
       const signature = await Effect.runPromise(wallet.signMessage(bytes));
-      return { message: typeof message === "string" ? message : Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""), signature, publicKey: account.publicKey!, signerAddress: wallet.address };
+      return { message: typeof message === "string" ? message : Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""), signature, publicKey: wallet.publicKey, signerAddress: wallet.address };
     });
   }
 

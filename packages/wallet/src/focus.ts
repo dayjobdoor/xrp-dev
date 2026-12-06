@@ -5,7 +5,8 @@
  * focus back yet, so the second ceremony in a row (the PRF read after a registration, a signature) is refused.
  *
  * Why not always `await` the focus: Safari drops the click's user activation across an `await`, so with focus the call
- * runs at once, in the same task.
+ * runs at once, in the same task. That holds only for the call itself: whatever the caller awaits before `focused` (for
+ * `sign`, the network round trip of `autofill`) is outside it, and none of this has been verified in Safari.
  */
 const FOCUS_WAIT_MS = 10_000;
 

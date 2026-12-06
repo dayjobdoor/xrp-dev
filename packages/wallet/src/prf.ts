@@ -1,8 +1,8 @@
 /**
- * PRF input and HKDF salt/info, fixed per version: changing it changes every derived address. A function, not an
+ * The derivation label: default PRF input, HKDF salt and HKDF info. Fixed per version: changing it changes every derived address. A function, not an
  * exported constant: a shared mutable Uint8Array would let any importer silently change every passkey address.
  */
-export const prfSalt = (): Uint8Array => new TextEncoder().encode("xrp-dev/prf/v1");
+export const derivationLabel = (): Uint8Array => new TextEncoder().encode("xrp-dev/prf/v1");
 
 /**
  * Overrides for the three derivation inputs, to reproduce another app's frozen derivation. Each defaults to

@@ -5,7 +5,7 @@ import { secp256k1 } from "xrp-dev/crypto";
 import { Wallet, toSecretNumbers } from "../src/index.js";
 import { copiesOf, recordAllocations } from "./allocations.js";
 
-// The README and docs/layering.md say the key, the entropy and the PRF output are wiped as soon as they are used. These tests look
+// The README and docs/architecture.md say the key, the entropy and the PRF output are wiped as soon as they are used. These tests look
 // for what a heap dump would: a live copy of a secret in any array the call allocated. Secrets come from oracles that share no code
 // with the package (node:crypto, ripple-keypairs). `Wallet.fromSeed` is not here on purpose: `decodeSeed` in xrp-dev/address keeps
 // the bytes it decoded, which the README says.

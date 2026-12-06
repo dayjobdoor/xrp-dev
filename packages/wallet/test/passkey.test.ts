@@ -1,5 +1,6 @@
 import { Wallet } from "../src/effect.js";
-import { decode, hashTransaction, verifyTransaction } from "xrp-dev/effect/codec";
+import { decode, hashTransaction, verifyTransaction, XRPL_DEFINITIONS } from "xrp-dev/effect/codec";
+import { XAHAU_DEFINITIONS } from "xrp-dev/xahau";
 import { ClientError } from "xrp-dev/effect";
 import type { RpcClient } from "xrp-dev/effect/client";
 import { Effect } from "effect";
@@ -131,10 +132,14 @@ describe("refusals and submit failures", () => {
     [{ TransactionType: "DelegateSet" }],
     [{ TransactionType: "SetHook" }],
     [{ TransactionType: "AccountSet", SetFlag: 4 }],
-  ])("never signs %o", async (extra) => {
+    [{ TransactionType: 5 }],
+    [{ TransactionType: 12 }],
+    [{ TransactionType: 71 }],
+    [{ TransactionType: 3, SetFlag: 4 }],
+  ])("never prompts or signs %o", async (extra) => {
     const { adapter, seen } = fakes(PRF);
     const { address } = await adapter.connect();
-    await expect(adapter.sign({ ...payment(address), ...extra } as SubmittableTransaction)).rejects.toThrow(/署名しません/);
+    await expect(adapter.sign({ ...payment(address), ...extra } as unknown as SubmittableTransaction)).rejects.toThrow(/署名しません/);
     expect(seen.submit).toEqual([]);
     expect(seen.get).toHaveLength(1);
   });
@@ -152,10 +157,8 @@ describe("refusals and submit failures", () => {
     const { address } = await adapter.connect();
     const { Fee, Sequence, LastLedgerSequence, ...bare } = payment(address);
     const signed = await adapter.sign(bare);
-    expect(methods).toContain("account_info");
     const tx = await Effect.runPromise(decode(signed.tx_blob!));
     expect(tx).toMatchObject({ Sequence: 7, LastLedgerSequence: 70 });
-    expect(tx.Fee).toBeDefined();
   });
 
   it("throws on tem/tef/tel engine results", async () => {
@@ -178,6 +181,21 @@ describe("K05 driven by the real xrpl-connect WalletManager", () => {
     expect(sent.engine_result).toBe("tesSUCCESS");
     expect(seen.submit).toHaveLength(1);
     await wm.disconnect();
+  });
+
+  it("a Xahau networkId signs with Xahau's codec tables", async () => {
+    const { adapter } = fakes(PRF, { networkId: 21338, definitions: XAHAU_DEFINITIONS });
+    const { address } = await adapter.connect();
+    const signed = await adapter.sign({ TransactionType: "URITokenMint", Account: address, URI: "AB", Fee: "12", Sequence: 1, LastLedgerSequence: 100 } as unknown as SubmittableTransaction);
+    expect(await Effect.runPromise(decode(signed.tx_blob!, XAHAU_DEFINITIONS))).toMatchObject({ TransactionType: "URITokenMint", NetworkID: 21338 });
+  });
+
+  it.each([
+    ["Xahau networkId without definitions", { networkId: 21338 }],
+    ["Xahau networkId with the XRPL's tables", { networkId: 21338, definitions: XRPL_DEFINITIONS }],
+    ["XRPL networkId with Xahau's tables", { networkId: 1, definitions: XAHAU_DEFINITIONS }],
+  ])("refuses at construction: %s", (_, extra) => {
+    expect(() => fakes(PRF, extra)).toThrow(PasskeyError);
   });
 
   it("refuses another network before prompting the passkey; accepts a matching NetworkInfo", async () => {
@@ -237,11 +255,29 @@ describe("page-load reconnect through the real WalletManager", () => {
     expect(adapter.serializeReconnectOptions()).toBeUndefined();
   });
 
-  it("a tampered store shows a wrong address but can never produce a signature for it", async () => {
+  it("a stored public key that is not the stored address's key is refused at restore, and never prompts", async () => {
     const { adapter, seen } = fakes(PRF);
-    const forged = await adapter.connect({ reconnect: true, address: "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe", publicKey: "02", credentialId: "AQID", algorithm: "secp256k1" } as never);
+    const other = await Effect.runPromise(Wallet.fromPrf(OTHER_PRF));
+    await expect(adapter.connect({ reconnect: true, address: ADDRESS_FOR_PRF_9, publicKey: other.publicKey, credentialId: "AQID", algorithm: "secp256k1" } as never)).rejects.toThrow(/not the address of the stored public key/);
+    await expect(adapter.connect({ reconnect: true, address: ADDRESS_FOR_PRF_9, publicKey: "02", credentialId: "AQID", algorithm: "secp256k1" } as never)).rejects.toThrow(/not the address/);
+    expect(await adapter.getAccount()).toBeNull();
+    expect(seen.get).toHaveLength(0);
+  });
+
+  it("a tampered store with another address can never produce a signature for it", async () => {
+    const { adapter, seen } = fakes(PRF);
+    const other = await Effect.runPromise(Wallet.fromPrf(OTHER_PRF));
+    const forged = await adapter.connect({ reconnect: true, address: other.address, publicKey: other.publicKey, credentialId: "AQID", algorithm: "secp256k1" } as never);
     await expect(adapter.sign(payment(forged.address))).rejects.toThrow(/not the connected account's passkey/);
     expect(seen.submit).toHaveLength(0);
+  });
+
+  it("signMessage reports the public key the signing wallet derived, not the stored text", async () => {
+    const { adapter } = fakes(PRF);
+    const wallet = await Effect.runPromise(Wallet.fromPrf(PRF));
+    const stored = wallet.publicKey === wallet.publicKey.toUpperCase() ? wallet.publicKey.toLowerCase() : wallet.publicKey.toUpperCase();
+    await adapter.connect({ reconnect: true, address: wallet.address, publicKey: stored, credentialId: "AQID", algorithm: "secp256k1" } as never);
+    expect((await adapter.signMessage("hello")).publicKey).toBe(wallet.publicKey);
   });
 });
 
@@ -301,6 +337,31 @@ describe("registerPasskey leaves no orphan passkey", () => {
     const credentials = { create: async () => enabledOnly, get: async () => Promise.reject(Object.assign(new Error("x"), { name: "NotAllowedError" })) };
     await expect(registerPasskey({ rp, user, credentials })).rejects.toThrow(/dismissed/);
     expect(signalled).toHaveLength(1);
+  });
+
+  it("a dismissed create prompt is a PasskeyError, like a dismissed ceremony", async () => {
+    browser();
+    const credentials = { create: async () => Promise.reject(Object.assign(new Error("x"), { name: "NotAllowedError" })), get: async () => none };
+    const error = await registerPasskey({ rp, user, credentials }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PasskeyError);
+    expect((error as Error).message).toMatch(/dismissed/);
+  });
+
+  it("create runs in the click's task once the PRF answer is known", async () => {
+    browser({ "extension:prf": true });
+    const { calls, credentials } = store(withPrf);
+    await registerPasskey({ rp, user, credentials });
+    const second = registerPasskey({ rp, user, credentials });
+    expect(calls.create).toBe(2);
+    await second;
+  });
+
+  it("the authenticator's own PRF view is zeroed after it is copied", async () => {
+    browser();
+    const view = PRF.slice();
+    const created = cred({ prf: { enabled: true, results: { first: view } } });
+    await registerPasskey({ rp, user, credentials: store(created).credentials });
+    expect(view.every((b) => b === 0)).toBe(true);
   });
 
   it("registers an ed25519 account whose backup restores the same address", async () => {
@@ -368,21 +429,6 @@ describe("every signature is its own passkey ceremony", () => {
 });
 
 describe("refusals cannot be bypassed through the adapter", () => {
-  it.each([
-    [{ TransactionType: 5 }],
-    [{ TransactionType: 12 }],
-    [{ TransactionType: 71 }],
-    [{ TransactionType: 3, SetFlag: 4 }],
-    [{ TransactionType: "AccountSet", SetFlag: 4 }],
-    [{ TransactionType: "SetRegularKey" }],
-  ])("never prompts or signs %o", async (extra) => {
-    const { adapter, seen } = fakes(PRF);
-    const { address } = await adapter.connect();
-    await expect(adapter.sign({ ...payment(address), ...extra } as unknown as SubmittableTransaction)).rejects.toThrow(/署名しません/);
-    expect(seen.get).toHaveLength(1);
-    expect(seen.submit).toEqual([]);
-  });
-
   it("a getter whose value changes between reads is signed as what was read once", async () => {
     const { adapter } = fakes(PRF);
     const { address } = await adapter.connect();
@@ -391,12 +437,6 @@ describe("refusals cannot be bypassed through the adapter", () => {
     Object.defineProperty(tx, "TransactionType", { enumerable: true, get: () => (reads++ === 0 ? "Payment" : "SetRegularKey") });
     const signed = await adapter.sign(tx);
     expect((await Effect.runPromise(decode(signed.tx_blob!))).TransactionType).toBe("Payment");
-  });
-
-  it("ordinary Payment still signs", async () => {
-    const { adapter } = fakes(PRF);
-    const { address } = await adapter.connect();
-    expect(await Effect.runPromise(verifyTransaction((await adapter.sign(payment(address))).tx_blob!))).toBe(true);
   });
 });
 

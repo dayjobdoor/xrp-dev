@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { bundle, expectPortable } from "../../core/test/bundle.js";
 import { runInWorkerd } from "../../core/test/workerd.js";
 import * as keypairs from "ripple-keypairs";
 import { describe, expect, it } from "vite-plus/test";
@@ -7,26 +8,15 @@ import { Wallet as XrplWallet } from "xrpl";
 
 const path = (rel: string) => fileURLToPath(new URL(rel, import.meta.url));
 
-/** `bun build --target=browser` of one entry; the bundle as text. */
-const bundle = (entry: string): string => {
-  const r = spawnSync("bun", ["build", "--target=browser", "--format=esm", entry], { encoding: "utf8", maxBuffer: 64 << 20 });
-  if (r.status !== 0) throw new Error(`bun build ${entry} failed: ${r.stderr}`);
-  return r.stdout;
-};
-
 // P02: nothing Node-specific, and none of the test oracles, may end up in a bundle.
 const ENTRIES = ["../src/index.ts", "../src/effect.ts", "../src/passkey.ts"];
-const NODE_TRACES = [/node:/, /require\(/, /\bBuffer\b/, /process\./];
 // bun inlines dependencies, so xrpl.js shows up as its own text, never as an import. The ledger name and hosts in
 // NETWORK_PRESETS ("xrpl:mainnet", "xrplcluster.com", "xrpl.org", "xrpl-labs.com") are allowed; any other "xrpl" is the library.
 const ORACLES = [/xrpl(?!\.js|\.org|-labs\.com|cluster\.com|:(?:mainnet|testnet|devnet)|["'])/, /ripple-/];
 
 describe("P02 bundles carry no Node traces", () => {
   it.each(ENTRIES)("%s", (rel) => {
-    // Effect's runtime probes for AsyncResource behind optional chaining; it is skipped where `process` is absent.
-    const out = bundle(path(rel)).replaceAll('globalThis.process?.getBuiltinModule?.("node:async_hooks")', "");
-    expect(out.length).toBeGreaterThan(1000);
-    for (const re of [...NODE_TRACES, ...ORACLES]) expect(out, String(re)).not.toMatch(re);
+    expectPortable(path(rel), ORACLES);
   });
 });
 

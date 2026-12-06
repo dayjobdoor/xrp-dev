@@ -12,7 +12,8 @@ export type { Algorithm } from "./index.js";
 
 type Algorithm = plain.Algorithm;
 type SignOptions = Parameters<plain.Wallet["sign"]>[1];
-type EntropyOptions = { algorithm?: Algorithm };
+type EntropyOptions = NonNullable<Parameters<typeof plain.Wallet.fromEntropy>[1]>;
+type PrfOptions = NonNullable<Parameters<typeof plain.Wallet.fromPrf>[1]>;
 
 const fails = /* @__PURE__ */ lift(WalletError);
 const failsAsync = /* @__PURE__ */ liftAsync(WalletError);
@@ -54,8 +55,8 @@ export class Wallet {
   }
 
   /** WebAuthn PRF output (32 bytes) → HKDF-SHA256 (`salt` and `info` default to "xrp-dev/prf/v1") → 16 bytes of entropy. */
-  static fromPrf(prf: Uint8Array, opts?: { salt?: Uint8Array; info?: Uint8Array; algorithm?: Algorithm }): Effect.Effect<Wallet, WalletError> {
-    return Effect.map(failsAsync((p: Uint8Array, o?: { salt?: Uint8Array; info?: Uint8Array; algorithm?: Algorithm }) => plain.Wallet.fromPrf(p, o))(prf, opts), (w) => new Wallet(w));
+  static fromPrf(prf: Uint8Array, opts?: PrfOptions): Effect.Effect<Wallet, WalletError> {
+    return Effect.map(failsAsync((p: Uint8Array, o?: PrfOptions) => plain.Wallet.fromPrf(p, o))(prf, opts), (w) => new Wallet(w));
   }
 
   /** Signs a transaction. Multisign adds this wallet's entry to `Signers` instead of `TxnSignature`. */

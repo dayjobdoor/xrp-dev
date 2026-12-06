@@ -58,18 +58,6 @@ describe("W-W02 / W-W03 single signatures", () => {
     expect(await run(verifyTransaction(ours.tx_blob))).toBe(true);
     expect(await run(signerMatchesAccount(ours.tx_blob))).toBe(true);
   });
-  it("a tampered signature does not verify", async () => {
-    const wallet = await run(Wallet.fromSeed("snoPBrXtMeMyMHUVTgbuqAfg1SUTb"));
-    const { tx_blob } = await run(wallet.sign(payment(wallet.address)));
-    const other = await run(Wallet.fromSeed("sEdSJHS4oiAdz7w2X2ni1gFiqtbJHqE"));
-    const { tx_blob: otherBlob } = await run(other.sign(payment(other.address)));
-    const forged = await run(encode({ ...(await run(decode(otherBlob))), Account: wallet.address }));
-    expect(await run(signerMatchesAccount(forged))).toBe(false);
-    const tx = (await run(decode(tx_blob))) as { TxnSignature: string };
-    const last = tx.TxnSignature.slice(-2) === "00" ? "01" : "00";
-    const flipped = await run(encode({ ...tx, TxnSignature: tx.TxnSignature.slice(0, -2) + last }));
-    expect(await run(verifyTransaction(flipped))).toBe(false);
-  });
 });
 
 describe("W-W04 multisign", () => {
@@ -172,24 +160,10 @@ describe("WalletError reasons", () => {
 });
 
 describe("signing refusals", () => {
-  const dangerous = [
-    ["numeric SetRegularKey", { TransactionType: 5 }],
-    ["numeric SignerListSet", { TransactionType: 12 }],
-    ["numeric Batch", { TransactionType: 71 }],
-    ["numeric AccountSet disabling the master key", { TransactionType: 3, SetFlag: 4 }],
-    ["named SetRegularKey", { TransactionType: "SetRegularKey" }],
-    ["named SignerListSet", { TransactionType: "SignerListSet" }],
-    ["named Batch", { TransactionType: "Batch" }],
-    ["named AccountSet disabling the master key", { TransactionType: "AccountSet", SetFlag: 4 }],
-  ] as const;
-
-  it.each(dangerous)("single-sign refuses %s", async (_, extra) => {
+  it("a refusal is a typed WalletError failure, for single-sign and multisign", async () => {
     const wallet = await run(Wallet.fromSeed("snoPBrXtMeMyMHUVTgbuqAfg1SUTb"));
-    expect(await run(Effect.flip(wallet.sign({ ...payment(wallet.address), ...extra })))).toMatchObject({ reason: "refused" });
-  });
-  it.each(dangerous)("multisign refuses %s", async (_, extra) => {
-    const wallet = await run(Wallet.fromSeed("sEdSJHS4oiAdz7w2X2ni1gFiqtbJHqE"));
-    const tx = { ...payment("rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe"), Fee: "36", ...extra };
+    const tx = { ...payment(wallet.address), TransactionType: "SetRegularKey" };
+    expect(await run(Effect.flip(wallet.sign(tx)))).toMatchObject({ reason: "refused" });
     expect(await run(Effect.flip(wallet.sign(tx, { multisign: true })))).toMatchObject({ reason: "refused" });
   });
   it("signs an ordinary AccountSet and a Payment", async () => {

@@ -36,6 +36,14 @@ describe("plain Wallet: synchronous, throws WalletError", () => {
     }
   });
 
+  it("Secret Numbers are 48 digits under any separators, or none", () => {
+    const entropy = new Uint8Array(16).map((_, i) => i * 17);
+    const groups = toSecretNumbers(entropy);
+    const direct = Wallet.fromEntropy(entropy).address;
+    for (const text of [groups.join(""), groups.join(" "), groups.join(", "), groups.join("-\n")]) expect(Wallet.fromSecretNumbers(text).address).toBe(direct);
+    expect(reasonOf(() => Wallet.fromSecretNumbers(groups.join("") + "0"))).toBe("bad_secret_numbers");
+  });
+
   it("bad input throws WalletError with the reason", () => {
     expect(reasonOf(() => Wallet.fromSeed("not a seed"))).toBe("bad_seed");
     expect(reasonOf(() => Wallet.fromEntropy(new Uint8Array(15)))).toBe("bad_entropy");
@@ -52,10 +60,19 @@ describe("plain Wallet: synchronous, throws WalletError", () => {
     expect(reasonOf(() => wallet.signMessage(new Uint8Array(1)))).toBe("destroyed");
   });
 
-  it("refuses a transaction that would take the account away (SetRegularKey), with the reason `refused`", () => {
+  it.each([
+    ["numeric SetRegularKey", { TransactionType: 5 }],
+    ["numeric SignerListSet", { TransactionType: 12 }],
+    ["numeric Batch", { TransactionType: 71 }],
+    ["numeric AccountSet disabling the master key", { TransactionType: 3, SetFlag: 4 }],
+    ["named SetRegularKey", { TransactionType: "SetRegularKey" }],
+    ["named SignerListSet", { TransactionType: "SignerListSet" }],
+    ["named Batch", { TransactionType: "Batch" }],
+    ["named AccountSet disabling the master key", { TransactionType: "AccountSet", SetFlag: 4 }],
+  ] as const)("refuses %s with the reason `refused`, single-sign and multisign", (_, extra) => {
     const wallet = Wallet.fromSeed(SEED);
-    expect(reasonOf(() => wallet.sign({ ...payment(wallet.address), TransactionType: "SetRegularKey" }))).toBe("refused");
-    expect(reasonOf(() => wallet.sign({ ...payment(wallet.address), TransactionType: "AccountSet", SetFlag: 4 }))).toBe("refused");
+    expect(reasonOf(() => wallet.sign({ ...payment(wallet.address), ...extra }))).toBe("refused");
+    expect(reasonOf(() => wallet.sign({ ...payment(wallet.address), ...extra }, { multisign: true }))).toBe("refused");
   });
 
   it("multisign adds this wallet's entry to Signers, and a transaction that already has Signers is refused", () => {

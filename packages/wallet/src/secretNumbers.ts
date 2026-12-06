@@ -13,9 +13,15 @@ export const toSecretNumbers = (entropy: Uint8Array): string[] => {
   });
 };
 
+// Any or no separators: the 48 digits are what matters, so "123456-…" and a run of 48 digits are the same input.
+const splitDigits = (text: string): string[] => {
+  const digits = text.replace(/[^0-9]/g, "");
+  return digits.length === 48 ? Array.from({ length: 8 }, (_, i) => digits.slice(i * 6, i * 6 + 6)) : [];
+};
+
 /** Throws `WalletError` (`bad_secret_numbers`, or `bad_checksum` with the 1-based `position` of the group). */
 export const fromSecretNumbers = (input: string | readonly string[]): Uint8Array => {
-  const groups = typeof input === "string" ? (input.match(/[0-9]+/g) ?? []) : input.map((g) => g.trim());
+  const groups = typeof input === "string" ? splitDigits(input) : input.map((g) => g.trim());
   if (groups.length !== 8 || groups.some((g) => !/^[0-9]{6}$/.test(g))) throw new WalletError({ reason: "bad_secret_numbers", message: "expected 8 groups of 6 digits" });
   const entropy = new Uint8Array(16);
   try {

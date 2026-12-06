@@ -4,9 +4,9 @@ export type WalletReason = "bad_seed" | "bad_entropy" | "bad_secret_numbers" | "
 export class WalletError extends Error {
   readonly _tag = "WalletError";
   readonly reason: WalletReason;
-  /** 1-based group for `bad_checksum`. */
+  /** 1-based group; set exactly when `reason` is `bad_checksum`. */
   readonly position?: number;
-  constructor(p: { reason: WalletReason; message: string; position?: number; cause?: unknown }) {
+  constructor(p: ({ reason: Exclude<WalletReason, "bad_checksum">; position?: never } | { reason: "bad_checksum"; position: number }) & { message: string; cause?: unknown }) {
     super(p.message, p.cause === undefined ? undefined : { cause: p.cause });
     this.name = "WalletError";
     this.reason = p.reason;
