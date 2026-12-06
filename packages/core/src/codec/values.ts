@@ -1,7 +1,13 @@
 import { decodeAccountId, encodeAccountId } from "../address.js";
 import { bytesToHex, concatBytes, hexToBytes } from "../crypto/hex.js";
 import { AddressError, CodecError, CryptoError } from "../errors.js";
+import { isRecord } from "../record.js";
 import { decimalUInt64Fields } from "./definitions.js";
+
+/** rippled nests STObjects/STArrays only a few levels (metadata is the deepest). Encode and decode share the cap: deeper input would not decode back, and recursing on untrusted input without it overflows the stack with a RangeError instead of a CodecError. */
+export const MAX_DEPTH = 16;
+
+export const HASH_BYTES = { Hash128: 16, Hash160: 20, Hash192: 24, Hash256: 32 } as const;
 
 type Reason = CodecError["reason"];
 
@@ -9,8 +15,6 @@ type Reason = CodecError["reason"];
 export const fail = (reason: Reason, message: string, field: string): never => {
   throw new CodecError({ reason, message: `${field}: ${message}`, field });
 };
-
-export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 export const hexBytes = (value: unknown, field: string, length?: number): Uint8Array => {
   if (typeof value !== "string") return fail("bad_type", "expected a hex string", field);
@@ -123,8 +127,8 @@ const MPT_POSITIVE = 0x60; // lead byte: positive + MPT flags
 const POSITIVE = 1n << 62n;
 const NOT_XRP = 1n << 63n;
 const MANTISSA_BITS = (1n << 54n) - 1n;
-const MIN_MANTISSA = 10n ** 15n;
-const MAX_MANTISSA = 10n ** 16n - 1n;
+const IOU_MIN_MANTISSA = 10n ** 15n;
+const IOU_MAX_MANTISSA = 10n ** 16n - 1n;
 const IOU_VALUE = /^([-+]?)(\d+)(?:\.(\d+))?(?:[eE]([-+]?\d+))?$/;
 
 /** Amount fields that ripple-binary-codec encodes as SignedAmount: a native delta that may be negative (positive bit clear). */
@@ -187,7 +191,9 @@ const decimalString = (negative: boolean, mantissa: bigint, exponent: number): s
 /** Bytes in the amount that starts with this lead byte: IOU 48, MPT 33, XRP 8. */
 export const amountWidth = (lead: number): number => (lead & 0x80 ? 48 : lead & 0x20 ? 33 : 8);
 
-type AmountJson = string | { value: string; currency: string; issuer: string } | { value: string; mpt_issuance_id: string };
+/** An issued-currency amount in rippled's JSON form. */
+export type IouAmount = { value: string; currency: string; issuer: string };
+type AmountJson = string | IouAmount | { value: string; mpt_issuance_id: string };
 
 /** `bytes` is exactly one amount: 8 bytes (XRP), 33 (MPT) or 48 (IOU). */
 export const amountToJson = (bytes: Uint8Array, field: string): AmountJson => {
@@ -206,7 +212,9 @@ export const amountToJson = (bytes: Uint8Array, field: string): AmountJson => {
     return negative ? `-${drops}` : drops.toString();
   }
   const mantissa = v & MANTISSA_BITS;
-  const currency = currencyToJson(bytes.subarray(8, 28));
+  const code = bytes.subarray(8, 28);
+  if (isXrpCurrency(code)) return fail("bad_type", "XRP is not an issued currency", field);
+  const currency = currencyToJson(code);
   const issuer = accountString(bytes.subarray(28, 48), field);
   if (mantissa === 0n) {
     // rippled's STAmount reader takes a zero only with offset 512 (exactly 0x8000…); other bit patterns re-encode to it and would change the signed bytes.
@@ -214,6 +222,6 @@ export const amountToJson = (bytes: Uint8Array, field: string): AmountJson => {
     return { value: "0", currency, issuer };
   }
   const exponent = Number((v >> 54n) & 0xffn) - 97;
-  if (mantissa < MIN_MANTISSA || mantissa > MAX_MANTISSA || exponent < -96 || exponent > 80) return fail("out_of_range", "IOU amount is not normalized", field);
+  if (mantissa < IOU_MIN_MANTISSA || mantissa > IOU_MAX_MANTISSA || exponent < -96 || exponent > 80) return fail("out_of_range", "IOU amount is not normalized", field);
   return { value: decimalString(!(v & POSITIVE), mantissa, exponent), currency, issuer };
 };

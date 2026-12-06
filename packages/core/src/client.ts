@@ -1,16 +1,15 @@
 import { Effect } from "effect";
 import * as fx from "./effect/client.js";
-import { decode, hashTransaction, type TxJson } from "./codec.js";
+import { decode, hashTransaction, type Definitions, type TxJson } from "./codec.js";
 import { ClientError } from "./errors.js";
+import { isRecord } from "./record.js";
 
 export { ClientError };
 export { NETWORKS, NETWORK_PRESETS, PUBLIC_RPC_URLS } from "./effect/client.js";
 export type { Network, NetworkKey, NetworkPreset, RequestOptions, SubmitResult } from "./effect/client.js";
 
 /** Anything that can send a rippled request. A failure rejects with `ClientError`. `options.signal` aborts the request. */
-export interface RpcClient {
-  request<T = unknown>(method: string, params?: object, options?: fx.RequestOptions): Promise<T>;
-}
+export type RpcClient = fx.PromiseRpcClient;
 
 /** `signal` aborts the call (it rejects with `ClientError` reason `aborted`); `timeoutMs` bounds the whole call (reason `timeout`). */
 export interface CallOptions extends fx.RequestOptions {
@@ -55,11 +54,13 @@ export const autofill = (client: RpcClient, tx: TxJson, opts: NonNullable<Parame
 /** Submits an already signed hex blob; does not sign. */
 export const submit = (client: RpcClient, txBlob: string, options?: CallOptions): Promise<fx.SubmitResult> => run(fx.submit(client, txBlob), options);
 
-export interface SubmitAndWaitOptions extends fx.RequestOptions {
+export interface SubmitAndWaitOptions extends CallOptions {
   /** Gives up after this long (reason `timeout`). Default 90 s, about the life of a `LastLedgerSequence` that `autofill` sets. */
   timeoutMs?: number;
   /** Time between looks at the ledger. Default 1 s. */
   intervalMs?: number;
+  /** Tables the blob is decoded with, for a ledger other than the XRPL (e.g. `XAHAU_DEFINITIONS`). */
+  definitions?: Definitions;
 }
 
 export interface SubmitAndWaitResult {
@@ -85,7 +86,7 @@ const sleep = (ms: number, signal?: AbortSignal) =>
 
 const transactionResult = (tx: Record<string, unknown>): string => {
   const meta = tx.meta;
-  return typeof meta === "object" && meta !== null && "TransactionResult" in meta && typeof meta.TransactionResult === "string" ? meta.TransactionResult : "unknown";
+  return isRecord(meta) && typeof meta.TransactionResult === "string" ? meta.TransactionResult : "unknown";
 };
 
 // rippled answers `txnNotFound` ("Transaction not found.") until the transaction is in a ledger; `ClientError` keeps the text.
@@ -96,8 +97,16 @@ const notFoundYet = (e: unknown) => e instanceof ClientError && e.reason === "ri
 const retryable = (e: unknown): e is ClientError =>
   e instanceof ClientError && e.reason !== "aborted" && e.reason !== "bad_input" && e.reason !== "rejected" && e.reason !== "expired";
 
-// The node already has this very transaction, or its Sequence is spent: whether that is ours is for the ledger to say.
-const resubmitted = (engineResult: string) => engineResult === "tefALREADY" || engineResult === "tefPAST_SEQ";
+// The Sequence or Ticket is spent in the node's open ledger, by this very transaction or by another one.
+const spent = (engineResult: string) => engineResult === "tefPAST_SEQ" || engineResult === "tefNO_TICKET";
+// The node already has this very transaction, or what it would use is spent: whether that is ours is for the ledger to say.
+const resubmitted = (engineResult: string) => engineResult === "tefALREADY" || spent(engineResult);
+
+// A lookup can miss a transaction that is in a validated ledger (a node writes the ledger to its database in the background,
+// and a public URL spreads requests over several nodes), and the node that refused it keeps the blob and answers it as not
+// validated. A spent Sequence or Ticket is never usable again, so the ledger only has to catch up; LastLedgerSequence is no
+// bound here: a cosigned or offline transaction may carry a far one, or none.
+const SPENT_GRACE_LEDGERS = 5;
 
 /**
  * Submits a signed blob and waits until it is in a validated ledger, like xrpl.js' `submitAndWait`. Rejects with
@@ -109,16 +118,19 @@ const resubmitted = (engineResult: string) => engineResult === "tefALREADY" || e
  * `timeoutMs` is one deadline for the whole call: submit, every look at the ledger and every sleep between them. After the
  * submit, an error from the node while looking (a dropped connection, a busy node) is retried until that deadline, so a
  * hiccup does not make the caller resubmit; the `timeout` then carries the last error as its `cause`.
- * A blob that was already submitted (the node answers `tefALREADY` or `tefPAST_SEQ`) is not refused out of hand: the
- * transaction is looked up by hash. In a validated ledger it resolves with the ledger's result (`engine_result` stays the
- * node's `tef` answer); `tefPAST_SEQ` with no such transaction means another one took the Sequence, which is `rejected`.
+ * A blob that was already submitted (the node answers `tefALREADY`, `tefPAST_SEQ` or, with a Ticket, `tefNO_TICKET`) is
+ * not refused out of hand: the transaction is looked up by hash. In a validated ledger it resolves with the ledger's result
+ * (`engine_result` stays the node's `tef` answer). `tefPAST_SEQ` or `tefNO_TICKET` with the transaction still not validated
+ * 5 validated ledgers later, or past its `LastLedgerSequence`, means another one used the Sequence or Ticket: `rejected`.
+ * A `timeoutMs` shorter than those ledgers (about 20 s) ends in `timeout` instead.
  */
 export const submitAndWait = async (client: RpcClient, txBlob: string, options: SubmitAndWaitOptions = {}): Promise<SubmitAndWaitResult> => {
-  const { timeoutMs = 90_000, intervalMs = 1_000, signal } = options;
-  const lastLedger = decode(txBlob).LastLedgerSequence;
+  const { timeoutMs = 90_000, intervalMs = 1_000, signal, definitions } = options;
+  const lastLedger = decode(txBlob, definitions).LastLedgerSequence;
   const hash = hashTransaction(txBlob);
   const deadline = Date.now() + timeoutMs;
   let lastError: unknown;
+  let firstIndex: number | undefined;
   const deadlines = new WeakSet<object>();
   const timedOut = () => {
     const e = new ClientError({
@@ -163,11 +175,17 @@ export const submitAndWait = async (client: RpcClient, txBlob: string, options: 
       if (found?.validated === true) {
         return { hash, engine_result: sent.engine_result, transaction_result: transactionResult(found), tx: found };
       }
-      if (found === undefined && sent.engine_result === "tefPAST_SEQ")
-        throw new ClientError({ reason: "rejected", message: `${sent.engine_result}: ${sent.engine_result_message}; the transaction is not in any ledger, so another one used the Sequence` });
       const index = ledger?.ledger_index;
-      if (typeof lastLedger === "number" && typeof index === "number" && index > lastLedger)
-        throw new ClientError({ reason: "expired", message: `ledger ${index} is past LastLedgerSequence ${lastLedger} and the transaction is not in it` });
+      if (typeof index === "number") {
+        firstIndex ??= index;
+        const past = typeof lastLedger === "number" && index > lastLedger;
+        if (spent(sent.engine_result) && (past || index >= firstIndex + SPENT_GRACE_LEDGERS))
+          throw new ClientError({
+            reason: "rejected",
+            message: `${sent.engine_result}: ${sent.engine_result_message}; the transaction is not in a validated ledger, so another one used the ${sent.engine_result === "tefNO_TICKET" ? "Ticket" : "Sequence"}`,
+          });
+        if (past) throw new ClientError({ reason: "expired", message: `ledger ${index} is past LastLedgerSequence ${lastLedger} and the transaction is not in it` });
+      }
       lastError = undefined;
     } catch (e) {
       if (!retryable(e) || deadlines.has(e)) throw e;

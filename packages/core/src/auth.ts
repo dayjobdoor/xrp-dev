@@ -1,10 +1,9 @@
 import { publicKeyToAddress } from "./address.js";
 import { decode, signerMatchesAccount, verifyTransaction } from "./codec.js";
-import * as ed25519 from "./crypto/ed25519.js";
-import { sha512Half } from "./crypto/hash.js";
 import { bytesToHex, hexToBytes } from "./crypto/hex.js";
-import * as secp256k1 from "./crypto/secp256k1.js";
+import { verifySignature } from "./crypto/verify.js";
 import { AddressError, CodecError, CryptoError } from "./errors.js";
+import { asRecord } from "./record.js";
 
 // Sign-in for apps whose account is a wallet: the server issues a signed challenge, the wallet signs it.
 //
@@ -15,7 +14,6 @@ import { AddressError, CodecError, CryptoError } from "./errors.js";
 
 /** How long a challenge stays valid. */
 export const CHALLENGE_TTL_MS = 300_000;
-const ED25519_PREFIX = 0xed;
 const NONCE_BYTES = 16;
 // Upper bounds for what `verifyLogin` accepts (hex characters for the credential fields), checked before any crypto.
 const MAX_CHALLENGE = 128;
@@ -30,19 +28,8 @@ const requireOrigin = (origin: string) => {
   if (typeof origin !== "string" || origin === "") throw new TypeError("origin is required, e.g. https://app.example");
 };
 
-const hmac = async (secret: string, app: string, origin: string, issuedAt: string, nonce: string) => {
-  const key = await crypto.subtle.importKey("raw", utf8(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const input = JSON.stringify(["xrp-dev/login/v2", app, origin, issuedAt, nonce]);
-  return bytesToHex(new Uint8Array(await crypto.subtle.sign("HMAC", key, utf8(input))));
-};
-
-/** XOR fold: the time does not depend on where two equal-length strings differ. */
-const sameHex = (a: string, b: string) => {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-};
+const challengeKey = (secret: string) => crypto.subtle.importKey("raw", utf8(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+const challengeInput = (app: string, origin: string, issuedAt: string, nonce: string) => utf8(JSON.stringify(["xrp-dev/login/v2", app, origin, issuedAt, nonce]));
 
 /**
  * `<unix ms>.<hex nonce>.<hex hmac-sha256>`: 128 random bits make every challenge unique. Bound to `app` and `origin`
@@ -53,7 +40,8 @@ export const createChallenge = async (secret: string, opts: { app: string; origi
   requireOrigin(opts.origin);
   const issuedAt = String(opts.now ?? Date.now());
   const nonce = bytesToHex(crypto.getRandomValues(new Uint8Array(NONCE_BYTES)));
-  return `${issuedAt}.${nonce}.${await hmac(secret, opts.app, opts.origin, issuedAt, nonce)}`;
+  const mac = await crypto.subtle.sign("HMAC", await challengeKey(secret), challengeInput(opts.app, opts.origin, issuedAt, nonce));
+  return `${issuedAt}.${nonce}.${bytesToHex(new Uint8Array(mac))}`;
 };
 
 /** The nonce and the end of validity of a challenge this server issued for `app` and `origin` and that has not expired; else `undefined`. */
@@ -65,12 +53,14 @@ const openChallenge = async (
   requireOrigin(opts.origin);
   if (typeof challenge !== "string" || challenge.length > MAX_CHALLENGE) return undefined;
   const parts = challenge.split(".");
-  if (parts.length !== 3) return undefined; // includes the old `<unix ms>.<mac>` format
+  if (parts.length !== 3) return undefined;
   const [issuedAt, nonce, mac] = parts as [string, string, string];
   if (!/^\d{1,16}$/.test(issuedAt) || !/^[0-9A-F]{32}$/.test(nonce)) return undefined;
   const age = (opts.now ?? Date.now()) - Number(issuedAt);
   if (age < 0 || age > CHALLENGE_TTL_MS) return undefined;
-  if (!sameHex(mac, await hmac(secret, opts.app, opts.origin, issuedAt, nonce))) return undefined;
+  // `verify` compares in constant time, so a forged MAC learns nothing from how long the check takes.
+  if (!/^[0-9A-F]{64}$/.test(mac) || !(await crypto.subtle.verify("HMAC", await challengeKey(secret), hexToBytes(mac), challengeInput(opts.app, opts.origin, issuedAt, nonce))))
+    return undefined;
   return { nonce, expiresAt: Number(issuedAt) + CHALLENGE_TTL_MS };
 };
 
@@ -104,18 +94,10 @@ const orUndefined = <T>(f: () => T): T | undefined => {
 export const verifyMessage = (params: { message: string; signature: string; publicKey: string }): string | undefined =>
   orUndefined(() => {
     const publicKey = hexToBytes(params.publicKey);
-    const signature = hexToBytes(params.signature);
-    const message = utf8(params.message);
-    const isEd25519 = publicKey.length === 33 && publicKey[0] === ED25519_PREFIX;
-    const valid = isEd25519
-      ? ed25519.verify(signature, message, publicKey.subarray(1))
-      : publicKey.length === 33 && (publicKey[0] === 0x02 || publicKey[0] === 0x03)
-        ? secp256k1.verify(signature, sha512Half(message), publicKey)
-        : false;
-    return valid ? publicKeyToAddress(publicKey) : undefined;
+    return verifySignature(hexToBytes(params.signature), utf8(params.message), publicKey) ? publicKeyToAddress(publicKey) : undefined;
   });
 
-const hex = (text: string) => bytesToHex(utf8(text)).toUpperCase();
+const hex = (text: string) => bytesToHex(utf8(text));
 
 /**
  * For wallets that cannot sign messages (Xaman): a transaction the ledger can never apply (`Sequence` 0 and `Fee` 0
@@ -152,22 +134,32 @@ export const verifyProofTx = (blob: string, p: LoginScope): string | undefined =
   orUndefined(() => {
     const tx = decode(blob);
     const memos = tx.Memos;
-    const memo = Array.isArray(memos) && memos.length === 1 ? (memos[0] as { Memo?: { MemoData?: unknown } } | null)?.Memo : undefined;
+    const memo = Array.isArray(memos) && memos.length === 1 ? asRecord(asRecord(memos[0]).Memo) : {};
     const ok =
       tx.TransactionType === "AccountSet" &&
       tx.Sequence === 0 &&
       tx.Fee === "0" &&
-      typeof tx.Account === "string" &&
-      typeof memo?.MemoData === "string" &&
+      typeof memo.MemoData === "string" &&
       memo.MemoData.toUpperCase() === hex(loginMessage(p)) &&
       tx.Signers === undefined &&
       signerMatchesAccount(blob) &&
       verifyTransaction(blob);
-    return ok ? (tx.Account as string) : undefined;
+    return ok && typeof tx.Account === "string" ? tx.Account : undefined;
   });
 
 /** `challenge_used`: `consumeChallenge` said the challenge was already spent. */
 export type LoginFailure = "invalid_request" | "challenge_invalid" | "challenge_used" | "signature_invalid";
+
+/** A signed message (`signature` + `publicKey`) or a proof transaction (`proof`); never a mix. */
+export type LoginCredential = { signature: string; publicKey: string; proof?: undefined } | { proof: string; signature?: undefined; publicKey?: undefined };
+
+export type VerifyLoginParams = {
+  app: string;
+  origin: string;
+  challenge: string;
+  name?: string;
+  consumeChallenge?: (nonce: string, expiresAtMs: number) => boolean | Promise<boolean>;
+} & LoginCredential;
 
 /**
  * Server half of `login`: checks the challenge and the signature (or proof transaction) of a `POST /api/auth/login`
@@ -192,19 +184,7 @@ export type LoginFailure = "invalid_request" | "challenge_invalid" | "challenge_
  * await verifyLogin(secret, { app, origin, challenge, signature, publicKey, consumeChallenge });
  * ```
  */
-export const verifyLogin = async (
-  secret: string,
-  p: {
-    app: string;
-    origin: string;
-    challenge: string;
-    name?: string;
-    signature?: string;
-    publicKey?: string;
-    proof?: string;
-    consumeChallenge?: (nonce: string, expiresAtMs: number) => boolean | Promise<boolean>;
-  },
-): Promise<{ address: string } | { code: LoginFailure }> => {
+export const verifyLogin = async (secret: string, p: VerifyLoginParams): Promise<{ address: string } | { code: LoginFailure }> => {
   const credential = p.proof !== undefined || (p.signature !== undefined && p.publicKey !== undefined);
   if (!credential) return { code: "invalid_request" };
   const tooLong = (value: string | undefined, max: number) => value !== undefined && (typeof value !== "string" || value.length > max);
@@ -217,7 +197,7 @@ export const verifyLogin = async (
   const address =
     p.proof !== undefined
       ? verifyProofTx(p.proof, scope)
-      : verifyMessage({ message: loginMessage(scope), signature: p.signature!, publicKey: p.publicKey! });
+      : verifyMessage({ message: loginMessage(scope), signature: p.signature, publicKey: p.publicKey });
   if (!address) return { code: "signature_invalid" };
   // Only after the signature: an unsigned request must not be able to spend someone else's challenge.
   if (p.consumeChallenge && !(await p.consumeChallenge(opened.nonce, opened.expiresAt))) return { code: "challenge_used" };
@@ -259,15 +239,22 @@ export const login = async (
 ): Promise<{ address: string; name?: string }> => {
   const call = p.fetch ?? fetch;
   const base = p.base ?? "";
-  const read = async <T>(res: Response): Promise<T> => {
-    const body = (await res.json().catch(() => ({}))) as { message?: string; code?: string; reason?: string };
-    if (!res.ok) throw new LoginError(body.message ?? `HTTP ${res.status}`, res.status, body.code, body.reason);
-    return body as T;
+  const read = async (res: Response): Promise<{ body: Record<string, unknown>; status: number }> => {
+    const body = asRecord(await res.json().catch(() => undefined));
+    if (!res.ok) {
+      const text = (value: unknown) => (typeof value === "string" ? value : undefined);
+      throw new LoginError(text(body.message) ?? `HTTP ${res.status}`, res.status, text(body.code), text(body.reason));
+    }
+    return { body, status: res.status };
   };
   const origin = p.origin ?? globalThis.location?.origin;
   if (!origin) throw new Error("origin is required outside a browser, e.g. https://app.example");
   // The message is built here, not taken from the server: the wallet only ever signs this app, this origin and this name.
-  const { challenge } = await read<{ challenge: string }>(await call(`${base}/api/auth/challenge`, { credentials: "include" }));
+  const {
+    body: { challenge },
+    status,
+  } = await read(await call(`${base}/api/auth/challenge`, { credentials: "include" }));
+  if (typeof challenge !== "string") throw new LoginError("The server did not send a challenge.", status);
   const scope: LoginScope = { app: p.app, origin, challenge, ...(p.name !== undefined && { name: p.name }) };
   const message = loginMessage(scope);
 
@@ -283,7 +270,7 @@ export const login = async (
     credential = { proof: signed.tx_blob };
   }
 
-  return read(
+  const { body: done, status: doneStatus } = await read(
     await call(`${base}/api/auth/login`, {
       method: "POST",
       credentials: "include",
@@ -291,4 +278,6 @@ export const login = async (
       body: JSON.stringify({ challenge, ...credential, ...(p.name !== undefined && { name: p.name }) }),
     }),
   );
+  if (typeof done.address !== "string") throw new LoginError("The server did not return an address.", doneStatus);
+  return { address: done.address, ...(typeof done.name === "string" && { name: done.name }) };
 };

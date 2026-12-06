@@ -36,22 +36,22 @@ describe("W-A01 public key to address", () => {
 
 describe("W-A02 X-address", () => {
   it("fixed vectors", async () => {
-    expect(await run(classicToXAddress(GENESIS, 12345, false))).toBe("XVPcpSm47b1CZkf5AkKM9a84dQHe3mTAxgxfLw2qYoe7Boa");
-    expect(await run(classicToXAddress(GENESIS, false, true))).toBe("TVK3SYvMLZR6rEtLDZh3saYHaqFSeMpn3Dz7EsmQC63VUwh");
+    expect(await run(classicToXAddress({ address: GENESIS, tag: 12345, test: false }))).toBe("XVPcpSm47b1CZkf5AkKM9a84dQHe3mTAxgxfLw2qYoe7Boa");
+    expect(await run(classicToXAddress({ address: GENESIS, tag: false, test: true }))).toBe("TVK3SYvMLZR6rEtLDZh3saYHaqFSeMpn3Dz7EsmQC63VUwh");
     expect(await run(xAddressToClassic("XVPcpSm47b1CZkf5AkKM9a84dQHe3mTAxgxfLw2qYoe7Boa"))).toEqual({ classicAddress: GENESIS, tag: 12345, test: false });
   });
   it("matches ripple-address-codec for any tag and network", async () => {
     await fc.assert(
       fc.asyncProperty(fc.uint8Array({ minLength: 20, maxLength: 20 }), fc.oneof(fc.constant(false as const), fc.nat({ max: 0xffffffff })), fc.boolean(), async (id, tag, test) => {
         const classic = oracle.encodeAccountID(id);
-        const x = await run(classicToXAddress(classic, tag, test));
+        const x = await run(classicToXAddress({ address: classic, tag, test }));
         expect(x).toBe(oracle.classicAddressToXAddress(classic, tag, test));
         expect(await run(xAddressToClassic(x))).toEqual({ classicAddress: classic, tag, test });
       }),
     );
   });
   it("rejects a tag above 32 bits", async () => {
-    expect((await run(Effect.flip(classicToXAddress(GENESIS, 2 ** 32, false)))).reason).toBe("bad_tag");
+    expect((await run(Effect.flip(classicToXAddress({ address: GENESIS, tag: 2 ** 32, test: false })))).reason).toBe("bad_tag");
   });
 });
 
@@ -61,7 +61,7 @@ describe("X-address edge cases", () => {
   const MAIN = [0x05, 0x44];
 
   it.each([-1, 1.5, NaN])("classicToXAddress rejects tag %s as bad_tag", async (tag) => {
-    expect((await run(Effect.flip(classicToXAddress(GENESIS, tag, false)))).reason).toBe("bad_tag");
+    expect((await run(Effect.flip(classicToXAddress({ address: GENESIS, tag, test: false })))).reason).toBe("bad_tag");
   });
 
   it.each([
@@ -79,15 +79,15 @@ describe("X-address edge cases", () => {
   });
 
   it("tag 0 and the maximum tag are real tags, distinct from no tag", async () => {
-    const zero = await run(classicToXAddress(GENESIS, 0, false));
-    expect(zero).not.toBe(await run(classicToXAddress(GENESIS, false, false)));
+    const zero = await run(classicToXAddress({ address: GENESIS, tag: 0, test: false }));
+    expect(zero).not.toBe(await run(classicToXAddress({ address: GENESIS, tag: false, test: false })));
     expect(await run(xAddressToClassic(zero))).toEqual({ classicAddress: GENESIS, tag: 0, test: false });
-    const max = await run(classicToXAddress(GENESIS, 4294967295, false));
+    const max = await run(classicToXAddress({ address: GENESIS, tag: 4294967295, test: false }));
     expect(await run(xAddressToClassic(max))).toEqual({ classicAddress: GENESIS, tag: 4294967295, test: false });
   });
 
   it("decodeAccountId refuses an X-address with a version error", async () => {
-    const x = await run(classicToXAddress(GENESIS, 1, false));
+    const x = await run(classicToXAddress({ address: GENESIS, tag: 1, test: false }));
     expect((await run(Effect.flip(decodeAccountId(x)))).reason).toBe("bad_version");
   });
 });

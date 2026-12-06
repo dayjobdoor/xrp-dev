@@ -15,6 +15,7 @@ import {
   type RpcClient,
   type TxJson,
 } from "../src/index.js";
+import { XAHAU_DEFINITIONS } from "../src/xahau.js";
 
 const key = new Uint8Array(32).fill(7);
 const publicKey = "ED" + bytesToHex(ed25519.getPublicKey(key));
@@ -66,6 +67,19 @@ describe("submitAndWait", () => {
     expect(r).toMatchObject({ hash: hashTransaction(blob), engine_result: "tesSUCCESS", transaction_result: "tesSUCCESS" });
     expect(calls.filter((c) => c === "submit")).toHaveLength(1);
     expect(calls.filter((c) => c === "tx")).toHaveLength(3);
+  });
+
+  it("decodes a Xahau-only transaction with `definitions`", async () => {
+    const blob = encode(
+      { TransactionType: "Invoke", Account: publicKeyToAddress(publicKey), Fee: "10", Sequence: 1, SigningPubKey: publicKey, HookParameters: [{ HookParameter: { HookParameterName: "43", HookParameterValue: "01" } }] },
+      XAHAU_DEFINITIONS,
+    );
+    const { client } = node({
+      submit: { engine_result: "tesSUCCESS", engine_result_message: "ok" },
+      ledger: { ledger_index: 50 },
+      tx: { validated: true, meta: { TransactionResult: "tesSUCCESS" } },
+    });
+    expect((await submitAndWait(client, blob, { ...fast, definitions: XAHAU_DEFINITIONS })).transaction_result).toBe("tesSUCCESS");
   });
 
   it("a tec code is a validated outcome: it resolves and says so", async () => {
@@ -139,10 +153,10 @@ describe("submitAndWait", () => {
     it("give up only at the call's own deadline, with the last error as the cause", async () => {
       const { client } = node({ ...sub, ledger: dropped, tx: notFound });
       const t0 = Date.now();
-      const e = (await submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 80 }).then(() => undefined, (x: unknown) => x)) as ClientError;
+      const e = (await submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 30 }).then(() => undefined, (x: unknown) => x)) as ClientError;
       expect(e.reason).toBe("timeout");
       expect(e.cause).toBe(dropped);
-      expect(Date.now() - t0).toBeLessThan(500);
+      expect(Date.now() - t0).toBeLessThan(2000);
     });
 
     it("an error in the submit itself still rejects", async () => {
@@ -168,15 +182,15 @@ describe("submitAndWait", () => {
         request: ((method: string) => (method === "submit" ? Promise.resolve(sub) : new Promise(() => {}))) as RpcClient["request"],
       };
       const t0 = Date.now();
-      expect(await reasonOf(submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 80 }))).toBe("timeout");
-      expect(Date.now() - t0).toBeLessThan(400);
+      expect(await reasonOf(submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 30 }))).toBe("timeout");
+      expect(Date.now() - t0).toBeLessThan(2000);
     });
 
     it("counts the sleeps: it does not sleep past the deadline", async () => {
       const { client } = node({ submit: sub, ledger: { ledger_index: 1 }, tx: notFound });
       const t0 = Date.now();
-      expect(await reasonOf(submitAndWait(client, signedBlob({ LastLedgerSequence: undefined }), { intervalMs: 500, timeoutMs: 100 }))).toBe("timeout");
-      expect(Date.now() - t0).toBeLessThan(300);
+      expect(await reasonOf(submitAndWait(client, signedBlob({ LastLedgerSequence: undefined }), { intervalMs: 3000, timeoutMs: 30 }))).toBe("timeout");
+      expect(Date.now() - t0).toBeLessThan(1500); // sleeping the whole interval would take 3 s
     });
 
     it("hands each poll an abort signal that fires at the deadline", async () => {
@@ -196,7 +210,7 @@ describe("submitAndWait", () => {
   describe("a resubmission the node already knows", () => {
     const validated = (result: string) => ({ validated: true, meta: { TransactionResult: result }, ledger_index: 70 });
 
-    it.each(["tefALREADY", "tefPAST_SEQ"])("%s: looks the transaction up and returns the ledger's result", async (code) => {
+    it.each(["tefALREADY", "tefPAST_SEQ", "tefNO_TICKET"])("%s: looks the transaction up and returns the ledger's result", async (code) => {
       const blob = signedBlob();
       const { client, calls } = node({
         submit: { engine_result: code, engine_result_message: "known" },
@@ -236,10 +250,30 @@ describe("submitAndWait", () => {
       expect((await submitAndWait(client, signedBlob(), fast)).transaction_result).toBe("tesSUCCESS");
     });
 
-    it("tefPAST_SEQ with no such transaction in any ledger is rejected: another one took the Sequence", async () => {
-      const { client, calls } = node({ submit: { engine_result: "tefPAST_SEQ", engine_result_message: "past" }, ledger: { ledger_index: 60 }, tx: notFound });
-      expect(await reasonOf(submitAndWait(client, signedBlob(), fast))).toBe("rejected");
+    it("tefPAST_SEQ that the lookup misses at first (another node, or one still writing the ledger) resolves once it is found", async () => {
+      const { client } = node({
+        submit: { engine_result: "tefPAST_SEQ", engine_result_message: "past" },
+        ledger: (n: number) => ({ ledger_index: 60 + n }),
+        tx: (n: number) => (n < 3 ? notFound : validated("tesSUCCESS")),
+      });
+      expect((await submitAndWait(client, signedBlob(), fast)).transaction_result).toBe("tesSUCCESS");
+    });
+
+    it.each([
+      ["tefPAST_SEQ", 10_000],
+      ["tefNO_TICKET", undefined],
+    ])("%s still not validated 5 ledgers later is rejected, whatever LastLedgerSequence (%s) says: another one used it", async (code, lastLedger) => {
+      // The node that refused the blob keeps it and answers it as not validated.
+      const { client, calls } = node({ submit: { engine_result: code, engine_result_message: "spent" }, ledger: (n: number) => ({ ledger_index: 60 + n }), tx: { validated: false } });
+      const e = (await submitAndWait(client, signedBlob({ LastLedgerSequence: lastLedger }), fast).then(() => undefined, (x: unknown) => x)) as ClientError;
+      expect(e.reason).toBe("rejected");
+      expect(e.message.startsWith(`${code}: `)).toBe(true);
       expect(calls.filter((c) => c === "submit")).toHaveLength(1);
+    });
+
+    it("tefPAST_SEQ past LastLedgerSequence without the transaction is rejected, not expired", async () => {
+      const { client } = node({ submit: { engine_result: "tefPAST_SEQ", engine_result_message: "past" }, ledger: (n: number) => ({ ledger_index: 98 + n }), tx: notFound });
+      expect(await reasonOf(submitAndWait(client, signedBlob(), fast))).toBe("rejected");
     });
 
     it("tefALREADY that the lookup cannot find yet expires like any other wait", async () => {

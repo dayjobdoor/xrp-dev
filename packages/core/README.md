@@ -12,7 +12,7 @@ noble requires Node >= 20.19 and is ESM-only.
 
 ## Runtime
 
-- Browsers need a secure context (HTTPS or localhost) for WebAuthn and for WebCrypto (`crypto.subtle`). Within this package only the server half of `xrp-dev/auth` (`createChallenge`, `verifyLogin`: HMAC) and the wallet's PRF derivation (`Wallet.fromPrf`, the passkey adapter: HKDF) use `crypto.subtle`; hashing, addresses, the codec and signing do not.
+- Browsers need a secure context (HTTPS or localhost) for WebAuthn and for WebCrypto (`crypto.subtle`). Within this package only the server half of `xrp-dev/auth` (`createChallenge`, `verifyLogin`: HMAC) and the wallet's PRF derivation (`Wallet.fromPrf`, the passkey adapter: HKDF) and `xrp-dev/x402` (the SHA-256 invoice fingerprint) use `crypto.subtle`; hashing, addresses, the codec and signing do not.
 - `AbortSignal.any` needs Node >= 20.3 (the package as a whole needs >= 20.19, noble's floor), Chrome 116, Safari 17.4 or Firefox 124.
 - CORS: `PUBLIC_RPC_URLS.mainnet` and `.testnet` answer the preflight, so a browser can call them. devnet has no CORS-enabled public JSON-RPC: use `createWsClient` (WebSocket is not subject to CORS) or a same-origin proxy.
 
@@ -68,9 +68,9 @@ try {
 await client.disconnect();
 ```
 
-`client.request("account_info", { account })` and xrpl.js' `client.request({ command: "account_info", account })` both resolve to the node's `result`. A `wss://` URL gives a WebSocket client; `"mainnet"`, `"testnet"` and `"devnet"` name the public nodes. Every call takes `{ signal }` to abort it (it rejects with `ClientError` reason `aborted`) and `autofill`, `submit`, `submitAndWait` take `{ timeoutMs }` to bound it (reason `timeout`). A client you write yourself is handed that `signal` as `request(method, params, { signal })`; ignore it and the call still stops waiting, but your request keeps running. A `WebSocket` client's `close()` / `disconnect()` is not final: a later request opens a new socket. On a WebSocket a timeout fails only the request that timed out; the socket is replaced after three timeouts in a row with nothing heard from the node in between. `maxBodyBytes` (default 5 MiB) caps one HTTP body or one WebSocket message; a WebSocket message over it fails the socket with `too_large`. `submitAndWait` takes `timeoutMs` as one deadline for the whole call; once the transaction is submitted, errors while polling are retried until that deadline, and a resubmitted blob the node answers `tefALREADY` or `tefPAST_SEQ` is looked up by hash and resolves with the ledger's result.
+`client.request("account_info", { account })` and xrpl.js' `client.request({ command: "account_info", account })` both resolve to the node's `result`. A `wss://` URL gives a WebSocket client; `"mainnet"`, `"testnet"` and `"devnet"` name the public nodes. Every call takes `{ signal }` to abort it (it rejects with `ClientError` reason `aborted`) and `autofill`, `submit`, `submitAndWait` take `{ timeoutMs }` to bound it (reason `timeout`). A client you write yourself is handed that `signal` as `request(method, params, { signal })`; ignore it and the call still stops waiting, but your request keeps running. A `WebSocket` client's `close()` / `disconnect()` is not final: a later request opens a new socket. On a WebSocket a timeout fails only the request that timed out; the socket is replaced after three timeouts in a row with nothing heard from the node in between. `maxBodyBytes` (default 5 MiB) caps one HTTP body or one WebSocket message; a WebSocket message over it fails the socket with `too_large`. `submitAndWait` takes `timeoutMs` as one deadline for the whole call; once the transaction is submitted, errors while polling are retried until that deadline, and a resubmitted blob the node answers `tefALREADY`, `tefPAST_SEQ` or `tefNO_TICKET` is looked up by hash and resolves with the ledger's result; `tefPAST_SEQ` and `tefNO_TICKET` are `rejected` only when the transaction is still not validated 5 validated ledgers later (or past its `LastLedgerSequence`).
 
-Everything in `crypto`, `address` and `codec` is synchronous: a result is returned, and a failure throws the entry's error class (`AddressError`, `CodecError`, `CryptoError`). Only the client is asynchronous: its methods return Promises that reject with `ClientError` (`submitAndWait` rejects with `CodecError` for a blob that does not decode, before anything is sent). The errors are plain `Error` subclasses with `_tag` and `reason`. `crypto`, `address`, `codec`, `auth` and `wallet` import no `effect`, so a bundle of those subpaths carries none of it; the client, the root `xrp-dev` entry (which re-exports the client) and `xrp-dev/name/server` do. For Effects, import from `xrp-dev/effect/...` instead; the functions and errors are the same, except that `Client` and `submitAndWait` exist only as Promise code (`xrp-dev/effect/client` has the Effect client). `PasskeyAdapter` and `xrp-dev/mcp` accept either client (`toEffectClient` from `xrp-dev/effect/client` converts one explicitly). 
+Everything in `crypto`, `address` and `codec` is synchronous: a result is returned, and a failure throws the entry's error class (`AddressError`, `CodecError`, `CryptoError`). Only the client is asynchronous: its methods return Promises that reject with `ClientError` (`submitAndWait` rejects with `CodecError` for a blob that does not decode, before anything is sent; pass `{ definitions }` for a Xahau blob). The errors are plain `Error` subclasses with `_tag` and `reason`. `crypto`, `address`, `codec`, `auth`, `name` and `wallet` import no `effect`, so a bundle of those subpaths carries none of it; the client, the root `xrp-dev` entry (which re-exports the client) and `xrp-dev/name/server` do. For Effects, import from `xrp-dev/effect/...` instead; the functions and errors are the same, except that `Client` and `submitAndWait` exist only as Promise code (`xrp-dev/effect/client` has the Effect client). `PasskeyAdapter` and `xrp-dev/mcp` accept either client (`toEffectClient` from `xrp-dev/effect/client` converts one explicitly). 
 
 ## Wallet sign-in (`xrp-dev/auth`)
 
@@ -91,7 +91,7 @@ const consumeChallenge = (nonce: string, expiresAtMs: number) => {
 app.get("/api/auth/challenge", async (c) => c.json({ challenge: await createChallenge(c.env.JWT_SECRET, { app: APP, origin: ORIGIN }) }));
 app.post("/api/auth/login", async (c) => {
   const { challenge, signature, publicKey, proof, name } = await c.req.json(); // never spread the body: it must not set `app`, `origin` or `now`
-  const r = await verifyLogin(c.env.JWT_SECRET, { app: APP, origin: ORIGIN, challenge, signature, publicKey, proof, name, consumeChallenge }); // `{ address }` or `{ code }`
+  const r = await verifyLogin(c.env.JWT_SECRET, { app: APP, origin: ORIGIN, challenge, signature, publicKey, proof, name, consumeChallenge }); // `{ address }` or `{ code }`; the credential is `{ signature, publicKey }` or `{ proof }` (TypeScript wants one of them; the body here is `any`)
   // set the session for r.address
 });
 ```
@@ -110,7 +110,7 @@ CREATE UNIQUE INDEX users_account_unique ON users (account);
 CREATE UNIQUE INDEX users_name_unique ON users (name);
 ```
 
-Server (Hono + Drizzle/D1; `create` must be a single insert and must throw on a UNIQUE violation, which is what keeps two racing sign-ups apart):
+Server (Hono + Drizzle/D1; `create({ account, name })` must be a single insert and must throw on a UNIQUE violation, which is what keeps two racing sign-ups apart):
 
 ```ts
 import { loginWithName, nameAvailabilityHandler, type NameStore } from "xrp-dev/name/server";
@@ -118,7 +118,7 @@ import { loginWithName, nameAvailabilityHandler, type NameStore } from "xrp-dev/
 const store = (db: DrizzleD1Database): NameStore<User> => ({
   findByAccount: (account) => db.select().from(users).where(eq(users.account, account)).get(),
   findByName: (name) => db.select().from(users).where(eq(users.name, name)).get(),
-  create: (account, name) => db.insert(users).values({ account, name }).returning().get(),
+  create: ({ account, name }) => db.insert(users).values({ account, name }).returning().get(),
 });
 
 app
@@ -136,8 +136,8 @@ app
 | `parseName(raw, rules?)` | `{ name }` (trimmed, lower case) or `{ reason }`. `[a-z0-9_]`, 3-20 characters, no leading or trailing `_`, not reserved. `rules`: `{ min?, max?, reserved? }` (extra words) |
 | `validateName(raw, rules?)` | `xrp-dev/name/server` only: the same as `Effect<string, NameError>`. `NameError` is a plain `Error` with `_tag`, `code` and `reason` |
 | `RESERVED_NAMES`, `NAME_MIN`, `NAME_MAX` | the default rules: auth/ops words, route-like words, `vocab` |
-| `registerPasskeyAccount(store, account, name, opts?)` | registered account: its row, `created: false`, `name` ignored. New account: needs a valid free `name`. `{ user, created }` or a failure |
-| `claimName(store, account, name, opts?)` | the insert half: a UNIQUE rejection becomes `name_taken`, or the existing row when this account was just registered |
+| `registerPasskeyAccount({ store, account, name, ...opts })` | registered account: its row, `created: false`, `name` ignored. New account: needs a valid free `name`. `{ user, created }` or a failure |
+| `claimName({ store, account, name, ...opts })` | the insert half: a UNIQUE rejection becomes `name_taken`, or the existing row when this account was just registered |
 | `loginWithName(secret, store, { app, origin, body, consumeChallenge?, ...opts })` | `verifyLogin` + `registerPasskeyAccount` on a `POST /login` body; `{ address, user, created }` or `{ code, status, message, reason? }` |
 | `checkNameAvailable(store, raw, opts?)`, `nameAvailabilityHandler(store, opts?)` | `{ name, available }`; the handler serves `GET ?name=` (rate-limit it: it is unauthenticated) |
 | `isUniqueViolation(error)` | SQLite/D1, Postgres, MySQL; override with `opts.isConflict` |
@@ -146,7 +146,7 @@ app
 | `createNameChecker({ delayMs?, ...})` | debounced live check: `set(input)`, `get()`, `subscribe(fn)` (fits `useSyncExternalStore`), `destroy()`; states `idle`, `checking`, `available`, `taken`, `invalid`, `error` |
 | `nameErrorFrom(error)` | a `NameError` from a `login()` failure (`LoginError` carries `status`, `code`, `reason`) |
 
-Codes are stable; the copy is the app's (`opts.messages` on the server, a `reason` lookup in the UI). A failure is `{ code, reason }`: `name_required` (428, `required`), `name_invalid` (400, `too_short` / `too_long` / `bad_charset` / `bad_edge` / `reserved`), `name_taken` (409, `taken`); the client adds `check_failed` (`NameError` only). `login()` already sends `name` in the body and now throws a `LoginError`.
+Codes are stable; the copy is the app's (`opts.messages` on the server, a `reason` lookup in the UI). A failure is `{ code, reason }`: `name_required` (428, `required`), `name_invalid` (400, `too_short` / `too_long` / `bad_charset` / `bad_edge` / `reserved`), `name_taken` (409, `taken`); the client adds `check_failed` (`NameError` only). `login()` sends `name` in the body and throws a `LoginError` on a non-2xx answer.
 
 **Lost race:** the passkey is created before the server sees the name, so someone can take it in between. `login()` then fails with `name_taken` (`nameErrorFrom(error)?.reason === "taken"`) and the passkey is left without an account. That is accepted: show the error and let the user choose another name (the same passkey signs in with the new one, nothing is lost); `createNameChecker` makes it rare.
 
@@ -181,14 +181,15 @@ app.get("/api/report", (c) => chargeOnDelivery(c, gate, async () => ({ report: "
 
 Mount the gate with `app.use(path, gate)`. It works the same under `app.route("/api", sub)`.
 
-The `path` option is gone: it compared against the full request path, so a gate configured with `path: "/premium"` and mounted in a sub-app under `/api` never matched and let every request through. `requirePayment` now throws if it sees `path`.
+The gate has no `path` option: it would be compared against the full request path, so under a sub-app (`/api`) a `path: "/premium"` would never match and let every request through. `requirePayment` throws if it sees `path`.
 
 ### What the gate does
 
 - **Invoice binding.** An invoice is stored with a fingerprint (SHA-256 of network, asset and issuer, amount, `payTo` and resource URL). A payment is accepted only when the fingerprint matches what this gate asks of this request now. An invoice issued by a cheap route cannot open a dear route, even when both gates share one `InvoiceStore`. A refused invoice stays valid for the gate that issued it. The fingerprint is kept in the stored rows' `extra` and is never sent to clients; a store must therefore persist `extra` (any JSON store does). An invoice stored without a fingerprint is refused.
 - **OPTIONS.** Only a genuine CORS preflight (`OPTIONS` with both `Origin` and `Access-Control-Request-Method`) skips the gate. Every other `OPTIONS` is gated like a `GET`. Put `cors()` before the gate and do not serve content from an `OPTIONS` handler: anyone can send the two preflight headers.
 - **Always settles.** There is no verify-only mode: a gate that verified and never settled would deliver for free for ever. `chargeOnDelivery` is the one place that verifies, produces and then settles.
-- **Settlement result.** The gate delivers only when the facilitator answers `success` with a non-empty string `transaction` and, if it names a `network`, the gate's own. Anything else is a failed settlement (`402`, `settle_failed:...`) and nothing is delivered.
+- **Settlement result.** The gate delivers only when the facilitator answers `success` with a non-empty string `transaction` and, if it names a `network`, the gate's own. A `success: false` answer is a failed settlement (`402`, `settle_failed:...`), except an `errorReason` that starts with `submit_failed:` or `validation_failed:` or is `submit_missing_tx_hash`: the transaction may have been sent, so that answers `409 settlement_status_unknown` like the case below. A success without a transaction or on another network answers `409 settlement_status_unknown` (`retryable: false`): money may have moved, so the gate does not invite a second payment. The invoice stays claimed until it expires (`invoiceTtlSeconds`), so the same signature cannot be retried; the client asks for a new invoice. A settle the facilitator reports as not attempted and retryable answers `503` with `Retry-After`.
+- **Payment options.** The `accepted` option in the payment header must match an issued row on scheme, network, amount, asset, `payTo`, timeout, invoice id and issuer, so two options that differ only by issuer are told apart.
 - **Caching.** `402` responses, gate errors and paid responses carry `Cache-Control: no-store` and `Vary: PAYMENT-SIGNATURE`.
 
 ### The facilitator is the trust boundary
@@ -209,6 +210,6 @@ type InvoiceStore = {
 };
 ```
 
-A store shared by several processes **must implement `claim`**. It is an atomic test-and-set: the first caller for an id gets `true`, every other caller gets `false` until the claim is released or its TTL ends. With Redis that is `SET claim:<id> 1 NX EX <ttlSeconds>`. The gate calls it for each paid request, in addition to its in-process lock, and answers `409 payment_in_progress` when it returns `false`. Without `claim`, two processes can both verify, produce and deliver the same payment.
+A store shared by several processes **must implement `claim`**. It is an atomic test-and-set: the first caller for an id gets `true`, every other caller gets `false` until the claim is released or its TTL ends. With Redis that is `SET claim:<id> 1 NX EX <ttlSeconds>`. The gate passes the invoice's TTL (`invoiceTtlSeconds`) as `ttlSeconds`. It calls it for each paid request, in addition to its in-process lock, and answers `409 payment_in_progress` when it returns `false`. Without `claim`, two processes can both verify, produce and deliver the same payment.
 
-Implement `release` too (`DEL claim:<id>`): the gate calls it when the request ends, so a failed attempt can be retried at once instead of after the claim's TTL. A claim also ends with `consume`.
+Implement `release` too (`DEL claim:<id>`): the gate calls it when the request ends, so a failed attempt can be retried at once instead of after the claim's TTL. A claim also ends with `consume`. After a settlement whose outcome is unknown the gate does not call `release`: the claim stays for the whole invoice TTL, so a different signed payment for the same invoice cannot settle again. A store without `claim` cannot hold it.

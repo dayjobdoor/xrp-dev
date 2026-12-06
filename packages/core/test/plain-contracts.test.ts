@@ -7,12 +7,10 @@ import {
   base58CheckEncode,
   base58Decode,
   base58Encode,
-  bytesToHex,
   decode,
   decodeAccountId,
   ed25519,
   encode,
-  encodeForMultisigning,
   encodeSeed,
   hashTransaction,
   hexToBytes,
@@ -123,51 +121,9 @@ describe("codec: a blob that does not decode throws, a blob that decodes but is 
   });
 });
 
-// A Payment that two keys multisign. Signers must be strictly ascending by AccountID, each signing the multisign blob;
-// none of them may be the transaction's own Account.
-const signers = [7, 9].map((fill) => {
-  const key = new Uint8Array(32).fill(fill);
-  const publicKey = "ED" + bytesToHex(ed25519.getPublicKey(key));
-  return { key, publicKey, account: publicKeyToAddress(publicKey) };
-});
 function payment(): TxJson {
-  return { TransactionType: "Payment", Account: GENESIS, Destination: signers[0]!.account, Amount: "1", Fee: "30", Sequence: 1, SigningPubKey: "" };
+  return { TransactionType: "Payment", Account: GENESIS, Destination: "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe", Amount: "1", Fee: "30", Sequence: 1, SigningPubKey: "" };
 }
-const entry = (s: (typeof signers)[number]) => ({
-  Signer: { Account: s.account, SigningPubKey: s.publicKey, TxnSignature: bytesToHex(ed25519.sign(encodeForMultisigning(payment(), s.account), s.key)) },
-});
-const ascending = [...signers].sort((a, b) => (bytesToHex(decodeAccountId(a.account)) < bytesToHex(decodeAccountId(b.account)) ? -1 : 1));
-
-describe("verifyTransaction, multisigned", () => {
-  const blobOf = (list: unknown[]) => encode({ ...payment(), Signers: list });
-
-  it("accepts signers in ascending AccountID order", () => {
-    expect(verifyTransaction(blobOf(ascending.map(entry)))).toBe(true);
-  });
-
-  it("rejects the reverse order, a duplicate signer, and one signature that does not match its key", () => {
-    expect(verifyTransaction(blobOf([...ascending].reverse().map(entry)))).toBe(false);
-    expect(verifyTransaction(blobOf([entry(ascending[0]!), entry(ascending[0]!)]))).toBe(false);
-    const forged = ascending.map(entry);
-    forged[1] = { Signer: { ...forged[1]!.Signer, TxnSignature: forged[0]!.Signer.TxnSignature } };
-    expect(verifyTransaction(blobOf(forged))).toBe(false);
-  });
-
-  it("rejects an empty signer list; 32 correct signers verify and a 33rd makes it false", () => {
-    expect(verifyTransaction(blobOf([]))).toBe(false);
-    const many = (n: number) =>
-      Array.from({ length: n }, (_, i) => {
-        const key = new Uint8Array(32).fill(i + 1);
-        const publicKey = "ED" + bytesToHex(ed25519.getPublicKey(key));
-        return { key, publicKey, account: publicKeyToAddress(publicKey) };
-      })
-        .sort((x, y) => (bytesToHex(decodeAccountId(x.account)) < bytesToHex(decodeAccountId(y.account)) ? -1 : 1))
-        .map(entry);
-    expect(verifyTransaction(blobOf(many(32)))).toBe(true);
-    expect(verifyTransaction(blobOf(many(33)))).toBe(false);
-  });
-});
-
 describe("auth.verifyMessage never throws on malformed input", () => {
   const ok = { message: "hello", signature: "00", publicKey: "00" };
   it("returns undefined for non-hex, odd-length hex and a key of the wrong size", () => {

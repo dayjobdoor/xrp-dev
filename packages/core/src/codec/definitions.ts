@@ -1,11 +1,19 @@
+import { CodecError } from "../errors.js";
+import { isRecord } from "../record.js";
 import xrplRaw from "./definitions.json" with { type: "json" };
 
-/** The XRPL `server_definitions` snapshot (regenerate with `scripts/definitions.ts`). */
-export const definitions = xrplRaw;
+/** The field types the codec serializes. Any other type name in a definitions table becomes `"Unsupported"`. */
+const SERIALIZED_TYPES = [
+  "UInt8", "UInt16", "UInt32", "UInt64", "Int32", "Number",
+  "Hash128", "Hash160", "Hash192", "Hash256",
+  "Amount", "Blob", "AccountID", "Currency", "Issue", "XChainBridge", "PathSet", "STArray", "STObject", "Vector256",
+] as const;
+export type FieldType = (typeof SERIALIZED_TYPES)[number] | "Unsupported";
+const isSerializedType = (t: string): t is Exclude<FieldType, "Unsupported"> => (SERIALIZED_TYPES as readonly string[]).includes(t);
 
 export interface Field {
   readonly name: string;
-  readonly type: string;
+  readonly type: FieldType;
   readonly ordinal: number; // (type code << 16) | field code: the canonical sort key
   readonly header: Uint8Array;
   readonly isVL: boolean;
@@ -48,11 +56,31 @@ export interface RawDefinitions {
   readonly TRANSACTION_RESULTS: Readonly<Record<string, number>>;
 }
 
-const toField = (types: Readonly<Record<string, number>>, [name, f]: readonly [string, RawField]): Field => {
-  const typeCode = types[f.type] ?? -2;
+// This file cannot import ./values.js (it imports this one and a cycle would read it before it is initialised).
+const bad = (message: string): never => {
+  throw new CodecError({ reason: "bad_type", message: `definitions: ${message}` });
+};
+
+const isCodeTable = (v: unknown): v is Readonly<Record<string, number>> => isRecord(v) && Object.values(v).every((c) => Number.isInteger(c));
+
+const isRawField = (v: unknown): v is RawField =>
+  isRecord(v) &&
+  Number.isInteger(v.nth) &&
+  typeof v.type === "string" &&
+  typeof v.isVLEncoded === "boolean" &&
+  typeof v.isSerialized === "boolean" &&
+  typeof v.isSigningField === "boolean";
+
+const toField = (types: Readonly<Record<string, number>>, entry: unknown): Field => {
+  if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string" || !isRawField(entry[1]))
+    return bad("FIELDS must be [name, { nth, type, isVLEncoded, isSerialized, isSigningField }] pairs");
+  const name: string = entry[0];
+  const f = entry[1];
+  if (!Object.hasOwn(types, f.type)) return bad(`field ${name} has type ${f.type}, which is not in TYPES`);
+  const typeCode = types[f.type]!;
   return {
     name,
-    type: f.type,
+    type: isSerializedType(f.type) ? f.type : "Unsupported",
     ordinal: typeCode * 65536 + f.nth,
     header: fieldHeader(typeCode, f.nth),
     isVL: f.isVLEncoded,
@@ -83,18 +111,27 @@ const GRANULAR_PERMISSIONS = {
   MPTokenIssuanceUnlock: 65548,
 };
 
+/** Throws `CodecError` when `raw` is not the five tables of a `server_definitions` response, or a field names a type missing from `TYPES`. */
 export const makeDefinitions = (raw: RawDefinitions): Definitions => {
-  const fields = (raw.FIELDS as unknown as ReadonlyArray<readonly [string, RawField]>).map((e) => toField(raw.TYPES, e));
+  const input: unknown = raw; // the declared type is what a caller should pass; a JSON blob may not be
+  if (!isRecord(input)) return bad("expected an object");
+  const { TYPES, FIELDS, TRANSACTION_TYPES, LEDGER_ENTRY_TYPES, TRANSACTION_RESULTS } = input;
+  if (!isCodeTable(TYPES)) return bad("TYPES must map names to integer codes");
+  if (!isCodeTable(TRANSACTION_TYPES)) return bad("TRANSACTION_TYPES must map names to integer codes");
+  if (!isCodeTable(LEDGER_ENTRY_TYPES)) return bad("LEDGER_ENTRY_TYPES must map names to integer codes");
+  if (!isCodeTable(TRANSACTION_RESULTS)) return bad("TRANSACTION_RESULTS must map names to integer codes");
+  if (!Array.isArray(FIELDS)) return bad("FIELDS must be an array");
+  const fields = FIELDS.map((e) => toField(TYPES, e));
   return {
     fieldByName: new Map(fields.map((f) => [f.name, f])),
     fieldByOrdinal: new Map(fields.filter((f) => f.isSerialized).map((f) => [f.ordinal, f])),
     enumByField: new Map([
-      ["TransactionType", makeEnum(raw.TRANSACTION_TYPES)],
-      ["LedgerEntryType", makeEnum(raw.LEDGER_ENTRY_TYPES)],
-      ["TransactionResult", makeEnum(raw.TRANSACTION_RESULTS)],
+      ["TransactionType", makeEnum(TRANSACTION_TYPES)],
+      ["LedgerEntryType", makeEnum(LEDGER_ENTRY_TYPES)],
+      ["TransactionResult", makeEnum(TRANSACTION_RESULTS)],
       [
         "PermissionValue",
-        makeEnum({ ...GRANULAR_PERMISSIONS, ...Object.fromEntries(Object.entries(raw.TRANSACTION_TYPES).map(([k, v]) => [k, v + 1])) }),
+        makeEnum({ ...GRANULAR_PERMISSIONS, ...Object.fromEntries(Object.entries(TRANSACTION_TYPES).map(([k, v]) => [k, v + 1])) }),
       ],
     ]),
   };

@@ -12,6 +12,8 @@ const KEYS = ["TYPES", "LEDGER_ENTRY_TYPES", "FIELDS", "TRANSACTION_RESULTS", "T
 const args = process.argv.slice(2);
 const outIdx = args.indexOf("--out");
 const name = outIdx >= 0 ? args.splice(outIdx, 2)[1] : undefined;
+// Without a name this would silently overwrite definitions.json with another ledger's tables.
+if (outIdx >= 0 && (name === undefined || name.startsWith("--"))) throw new Error("--out needs a name, e.g. --out xahau");
 const url = args[0] ?? "https://s1.ripple.com:51234/";
 const res = await fetch(url, { method: "POST", body: JSON.stringify({ method: "server_definitions" }) });
 if (!res.ok) throw new Error(`server_definitions: HTTP ${res.status}`);

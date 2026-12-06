@@ -3,6 +3,8 @@ import { fail } from "./values.js";
 // STNumber as ripple-binary-codec has it: an 8-byte signed mantissa and a 4-byte signed exponent, both big-endian.
 // Normalisation, rounding and formatting follow that implementation step for step, so the bytes and strings agree.
 const MIN_MANTISSA = 10n ** 18n;
+const MIN_SHRUNK_MANTISSA = 10n ** 17n; // a mantissa over int64 is divided by ten, which lands just under 10^18
+const SMALL_MIN_MANTISSA = 10n ** 15n; // rippled's "Small" MantissaRange (Number.h)
 const MAX_MANTISSA = 10n ** 19n - 1n;
 const MAX_INT64 = (1n << 63n) - 1n;
 const MIN_EXPONENT = -32768;
@@ -68,16 +70,22 @@ export const numberBytes = (value: unknown, field: string): Uint8Array => {
  * `bytes` is the 12 bytes of one STNumber. Plain decimal for exponents -28..-8 and 0, `<digits>e<exp>` otherwise, as
  * ripple-binary-codec prints it. Its plain branch assumes a 19-digit mantissa, though, so it misprints a mantissa below
  * 10^17 (-1e-7 as -10000000000); here the point is placed by value. Every canonical encoding prints identically.
+ * Anything rippled would not write (another zero, a mantissa or exponent out of range) throws `CodecError`. rippled before
+ * the large mantissa scale (SingleAssetVault, LendingProtocol, MPTokensV2) wrote mantissas of 10^15..10^16-1: those decode
+ * by value but encode back in the large scale, so `verifyTransaction` is false for such a blob.
  */
-export const numberToJson = (bytes: Uint8Array): string => {
+export const numberToJson = (bytes: Uint8Array, field: string): string => {
   const view = new DataView(bytes.buffer, bytes.byteOffset, 12);
   const mantissa = view.getBigInt64(0);
   let exponent = view.getInt32(8);
   if (mantissa === 0n && exponent === ZERO_EXPONENT) return "0";
   const sign = mantissa < 0n ? "-" : "";
   let abs = mantissa < 0n ? -mantissa : mantissa;
-  // A mantissa below 10^18 was shrunk to fit an int64 (or comes from the smaller range): scale it back up.
-  if (abs !== 0n && abs < MIN_MANTISSA) {
+  const small = abs >= SMALL_MIN_MANTISSA && abs < SMALL_MIN_MANTISSA * 10n;
+  if ((!small && abs < MIN_SHRUNK_MANTISSA) || abs > MAX_INT64 || exponent < MIN_EXPONENT || exponent > MAX_EXPONENT)
+    return fail("out_of_range", "Number is not normalized", field);
+  // A mantissa below 10^18 was shrunk to fit an int64: scale it back up.
+  if (!small && abs < MIN_MANTISSA) {
     abs *= 10n;
     exponent--;
   }

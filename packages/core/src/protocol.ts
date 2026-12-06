@@ -15,7 +15,7 @@ export const XRPL_PROTOCOL = {
   capturedOn: "2026-10-11",
 } as const;
 
-/** Sizes of the five tables in the snapshot. Derived, so they cannot drift from the JSON. */
+/** Sizes of the four tables counted here. Derived, so they cannot drift from the JSON. */
 export const XRPL_DEFINITION_COUNTS = {
   fields: fields.length,
   transactionTypes: Object.keys(raw.TRANSACTION_TYPES).length,

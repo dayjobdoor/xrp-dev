@@ -1,5 +1,6 @@
 import xahauRaw from "./codec/definitions.xahau.json" with { type: "json" };
 import { makeDefinitions } from "./codec/definitions.js";
+import type { IouAmount } from "./codec/values.js";
 
 /** Codec tables for Xahau (hooks, Import, URIToken, ...). Pass as the `defs` argument of encode/decode. */
 export const XAHAU_DEFINITIONS = makeDefinitions(xahauRaw);
@@ -14,7 +15,7 @@ export const XAHAU_PROTOCOL = {
 // Transaction shapes for Xahau-only types, after xahau.js `models/transactions` (Flags as numbers: the codec takes numbers).
 // `type`, not `interface`, so each is assignable to `TxJson` (`Record<string, unknown>`).
 
-export type XahauAmount = string | { currency: string; issuer: string; value: string };
+export type XahauAmount = string | IouAmount;
 
 type Base = {
   Account: string;

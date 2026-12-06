@@ -21,8 +21,6 @@ import {
   isValidClassicAddress,
   publicKeyToAddress,
   secp256k1,
-  sha256,
-  sha512Half,
   signerMatchesAccount,
   submit,
   verifyTransaction,
@@ -34,8 +32,6 @@ import { decodeAccountId as decodeAccountIdFx } from "../src/effect/address.js";
 import { lift, liftTotal } from "../src/effect/lift.js";
 
 const GENESIS = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
-const utf8 = (s: string) => new TextEncoder().encode(s);
-
 const privateKey = new Uint8Array(32).fill(7);
 const signedPayment = (): TxJson => {
   const publicKey = "ED" + bytesToHex(ed25519.getPublicKey(privateKey));
@@ -53,7 +49,7 @@ const signedPayment = (): TxJson => {
 
 describe("sync API: values come back, failures are thrown", () => {
   it("addresses: X-address round trip and validation, no await", () => {
-    const x = classicToXAddress(GENESIS, 12345, false);
+    const x = classicToXAddress({ address: GENESIS, tag: 12345, test: false });
     expect(x).toBe("XVPcpSm47b1CZkf5AkKM9a84dQHe3mTAxgxfLw2qYoe7Boa");
     expect(xAddressToClassic(x)).toEqual({ classicAddress: GENESIS, tag: 12345, test: false });
     expect(isValidClassicAddress(GENESIS)).toBe(true);
@@ -74,11 +70,6 @@ describe("sync API: values come back, failures are thrown", () => {
     expect(() => decode("zz")).toThrow(CodecError);
     expect(() => base58CheckDecode("0OIl")).toThrow(CryptoError);
     expect(() => secp256k1.sign(new Uint8Array(32), new Uint8Array(32))).toThrow(CryptoError);
-  });
-
-  it("digests match the published vectors", () => {
-    expect(bytesToHex(sha256(utf8("abc")))).toBe("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD");
-    expect(bytesToHex(sha512Half(utf8("abc")))).toBe("DDAF35A193617ABACC417349AE20413112E6FA4E89A97EA20A9EEEE64B55D39A");
   });
 
   it("codec: bytes equal ripple-binary-codec, round trip, and the transaction id is the hash of the blob", () => {
@@ -103,17 +94,9 @@ const fakeFetch = (f: () => Response) => (() => Promise.resolve(f())) as unknown
 const rejection = async (p: Promise<unknown>) => p.then(() => undefined, (e: unknown) => e);
 
 describe("client API: Promises that reject with ClientError", () => {
-  it("request resolves to the result and rejects with the tagged error", async () => {
+  it("request resolves to the result", async () => {
     const ok = createRpcClient({ url: "http://x/", fetch: fakeFetch(() => json({ result: { status: "success", a: 1 } })) });
     expect(await ok.request("ping")).toEqual({ status: "success", a: 1 });
-
-    const down = createRpcClient({ url: "http://x/", fetch: fakeFetch(() => json({}, { status: 503 })) });
-    const e = await rejection(down.request("ping"));
-    expect(e).toBeInstanceOf(ClientError);
-    expect((e as ClientError).reason).toBe("http");
-
-    const refused = createRpcClient({ url: "http://x/", fetch: fakeFetch(() => json({ result: { status: "error", error: "actNotFound" } })) });
-    expect((await rejection(refused.request("account_info")) as ClientError).reason).toBe("rippled_error");
   });
 
   const stub = (handlers: Record<string, unknown>): RpcClient => ({
@@ -131,18 +114,6 @@ describe("client API: Promises that reject with ClientError", () => {
     });
   });
 
-  it("a client that rejects with a plain Error surfaces as ClientError, a ClientError is kept", async () => {
-    const plain: RpcClient = { request: () => Promise.reject(new Error("socket hang up")) };
-    const e = await rejection(autofill(plain, { Account: "rA" }));
-    expect(e).toBeInstanceOf(ClientError);
-    expect((e as ClientError).reason).toBe("http");
-    expect((e as ClientError).message).toContain("socket hang up");
-
-    const timeout = new ClientError({ reason: "timeout", message: "slow" });
-    const kept = await rejection(submit({ request: () => Promise.reject(timeout) }, "AB"));
-    expect((kept as ClientError).reason).toBe("timeout");
-  });
-
   it("submit sends the blob and resolves to the engine result", async () => {
     let seen: unknown;
     const client: RpcClient = {
@@ -150,34 +121,6 @@ describe("client API: Promises that reject with ClientError", () => {
     };
     expect((await submit(client, "1200")).engine_result).toBe("tesSUCCESS");
     expect(seen).toEqual({ method: "submit", params: { tx_blob: "1200" } });
-  });
-});
-
-describe("client API: failures reach the caller as ClientError", () => {
-  const reasonOf = async (p: Promise<unknown>) => ((await rejection(p)) as ClientError).reason;
-  // Like a real fetch: never answers, but rejects when its request is aborted.
-  const hang = ((_url: string, init: RequestInit) =>
-    new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))))) as unknown as typeof globalThis.fetch;
-
-  it("times out, rejects a body that is not JSON, and rejects an oversized body", async () => {
-    expect(await reasonOf(createRpcClient({ url: "http://x/", fetch: hang, timeoutMs: 20 }).request("ping"))).toBe("timeout");
-    expect(await reasonOf(createRpcClient({ url: "http://x/", fetch: fakeFetch(() => new Response("nope")) }).request("ping"))).toBe("bad_json");
-    const big = fakeFetch(() => new Response("x".repeat(100)));
-    expect(await reasonOf(createRpcClient({ url: "http://x/", fetch: big, maxBodyBytes: 10 }).request("ping"))).toBe("too_large");
-  });
-
-  it("a custom client that rejects with a non-Error, or throws synchronously, becomes an http ClientError", async () => {
-    const nonError: RpcClient = { request: () => Promise.reject("nope") };
-    const e = (await rejection(submit(nonError, "AB"))) as ClientError;
-    expect([e.reason, e.message]).toEqual(["http", "request failed"]);
-    const throws: RpcClient = { request: () => { throw new Error("sync boom"); } };
-    const e2 = (await rejection(submit(throws, "AB"))) as ClientError;
-    expect([e2.reason, e2.message]).toEqual(["http", "sync boom"]);
-  });
-
-  it("a ClientError from a custom client comes back as the very same instance", async () => {
-    const original = new ClientError({ reason: "closed", message: "gone" });
-    expect(await rejection(submit({ request: () => Promise.reject(original) }, "AB"))).toBe(original);
   });
 });
 

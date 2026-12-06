@@ -60,6 +60,12 @@ describe("verifyTransaction / signerMatchesAccount", () => {
       expect(await run(verifyTransaction(await run(encode({ ...(await multi()), TxnSignature: "AB" }))))).toBe(false);
     });
 
+    it("multisigned: one signature that does not match its key", async () => {
+      const j = await multi();
+      j.Signers[1]!.Signer.TxnSignature = j.Signers[0]!.Signer.TxnSignature;
+      expect(await run(verifyTransaction(await run(encode(j))))).toBe(false);
+    });
+
     it("multisigned: a signer key that is not 33 bytes", async () => {
       const j = await multi();
       j.Signers[0]!.Signer.SigningPubKey = String(j.Signers[0]!.Signer.SigningPubKey).slice(2);

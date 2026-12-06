@@ -1,4 +1,5 @@
 import type { LoginFailure } from "./auth.js";
+import { asRecord } from "./record.js";
 
 /**
  * One unique name per account, bound when the account is created (passkey sign-up) and shared by every app.
@@ -7,7 +8,8 @@ import type { LoginFailure } from "./auth.js";
  * Wire codes (stable, for the app to translate): `name_required` (428), `name_invalid` + `reason` (400), `name_taken` (409).
  */
 
-export type NameReason = "required" | "too_short" | "too_long" | "bad_charset" | "bad_edge" | "reserved" | "taken" | "check_failed";
+const NAME_REASONS = ["required", "too_short", "too_long", "bad_charset", "bad_edge", "reserved", "taken", "check_failed"] as const;
+export type NameReason = (typeof NAME_REASONS)[number];
 export type NameCode = "name_required" | "name_invalid" | "name_taken" | "name_check_failed";
 
 export const NAME_MIN = 3;
@@ -29,7 +31,7 @@ export type NameRules = {
   min?: number;
   max?: number;
   /** Added to `RESERVED_NAMES` (lower case). */
-  reserved?: Iterable<string>;
+  reserved?: readonly string[] | ReadonlySet<string>;
 };
 
 /** Case-insensitive uniqueness: trim, lower case. */
@@ -92,13 +94,13 @@ export type NameClientOptions = NameRules & {
   signal?: AbortSignal;
 };
 
-const REASONS = new Set<string>(["required", "too_short", "too_long", "bad_charset", "bad_edge", "reserved", "taken", "check_failed"]);
+const isNameReason = (value: unknown): value is NameReason => typeof value === "string" && (NAME_REASONS as readonly string[]).includes(value);
 
 /** A `NameError` from a server answer `{ code, reason?, message? }` (a `login` failure carries them); `undefined` for anything else. */
 export const nameErrorFrom = (error: unknown): NameError | undefined => {
   if (error instanceof NameError) return error;
-  const { code, reason, message } = (error ?? {}) as { code?: unknown; reason?: unknown; message?: unknown };
-  const known = typeof reason === "string" && REASONS.has(reason) ? (reason as NameReason) : undefined;
+  const { code, reason, message } = asRecord(error);
+  const known = isNameReason(reason) ? reason : undefined;
   const mapped = code === "name_required" ? "required" : code === "name_taken" ? "taken" : code === "name_invalid" ? (known ?? "bad_charset") : undefined;
   return mapped ? nameError(mapped, typeof message === "string" ? message : undefined) : undefined;
 };
@@ -115,7 +117,7 @@ export const checkNameAvailability = async (raw: string, opts: NameClientOptions
     if (opts.signal?.aborted) throw error;
     throw nameError("check_failed");
   }
-  const body = (await res.json().catch(() => ({}))) as { available?: unknown };
+  const body = asRecord(await res.json().catch(() => undefined));
   if (res.ok && typeof body.available === "boolean") return { name: parsed.name, available: body.available };
   throw nameErrorFrom(body) ?? nameError("check_failed");
 };
@@ -139,14 +141,13 @@ export const registerWithName = <R>(raw: string, register: (name: string) => Pro
   }
 };
 
-export type NameCheckState = {
-  input: string;
-  status: "idle" | "checking" | "available" | "taken" | "invalid" | "error";
-  /** Set for `invalid` (`required` is never shown: a blank input is `idle`), `taken` and `error` (`check_failed`). */
-  reason?: NameReason;
-  /** The normalised name once it parsed. */
-  name?: string;
-};
+export type NameCheckState =
+  | { input: string; status: "idle" }
+  | { input: string; status: "checking" | "available"; name: string }
+  | { input: string; status: "taken"; name: string; reason: "taken" }
+  /** `required` is never shown: a blank input is `idle`. */
+  | { input: string; status: "invalid"; reason: Exclude<NameReason, "required"> }
+  | { input: string; status: "error"; name: string; reason: NameReason };
 
 /**
  * Debounced live check for an input. `set` on every keystroke; read `get()`, react through `subscribe` (shaped for

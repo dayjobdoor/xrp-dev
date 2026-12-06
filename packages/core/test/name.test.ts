@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { Wallet as XrplWallet } from "xrpl";
 import { createChallenge, loginMessage, LoginError } from "../src/auth.js";
 import {
-  RESERVED_NAMES,
   NameError,
   checkNameAvailability,
   checkNameAvailable,
@@ -31,7 +30,7 @@ const makeStore = () => {
   const store: NameStore<Row> = {
     findByAccount: async (account) => rows.find((r) => r.account === account),
     findByName: async (name) => rows.find((r) => r.name === name),
-    create: async (account, name) => {
+    create: async ({ account, name }) => {
       await Promise.resolve();
       const clash = rows.find((r) => r.account === account) ? "users.account" : rows.find((r) => r.name === name) ? "users.name" : undefined;
       if (clash) throw new Error("Failed query", { cause: new Error(`D1_ERROR: UNIQUE constraint failed: ${clash}: SQLITE_CONSTRAINT`) });
@@ -62,9 +61,7 @@ describe("parseName", () => {
     ["dave-1", "bad_charset"],
     ["_dave", "bad_edge"],
     ["dave_", "bad_edge"],
-    ["AUTH", "reserved"],
-    ["vocab", "reserved"],
-    ["admin", "reserved"],
+    ...["api", "AUTH", "dashboard", "admin", "www", "docs", "login", "logout", "assets", "vocab"].map((w) => [w, "reserved"] as [string, string]),
   ])("%j -> %s", (input, reason) => {
     expect(parseName(input)).toEqual({ reason });
   });
@@ -80,11 +77,6 @@ describe("parseName", () => {
     expect(parseName("gallery", { reserved: ["Gallery"] })).toEqual({ reason: "reserved" });
     expect(parseName("abcd", { min: 5 })).toEqual({ reason: "too_short" });
     expect(parseName("abcdef", { max: 5 })).toEqual({ reason: "too_long" });
-  });
-
-  it("reserves the route-like words and keeps every reserved name lower case", () => {
-    for (const word of ["api", "auth", "op", "dashboard", "admin", "www", "docs", "login", "logout", "sw", "assets", "vocab"]) expect(RESERVED_NAMES).toContain(word);
-    for (const word of RESERVED_NAMES) expect(word).toBe(word.toLowerCase());
   });
 
   it("validateName is the same rule as a tagged error", async () => {
@@ -112,39 +104,39 @@ describe("isUniqueViolation", () => {
 describe("registerPasskeyAccount", () => {
   it("asks a new account for a name (428) and creates nothing", async () => {
     const { store, rows } = makeStore();
-    expect(await registerPasskeyAccount(store, "rA", undefined)).toMatchObject({ code: "name_required", reason: "required", status: 428 });
+    expect(await registerPasskeyAccount({ store, account: "rA", name: undefined })).toMatchObject({ code: "name_required", reason: "required", status: 428 });
     expect(rows).toEqual([]);
   });
 
   it("binds the normalised name to the account at creation", async () => {
     const { store, rows } = makeStore();
-    expect(await registerPasskeyAccount(store, "rA", "  Dave_1 ")).toMatchObject({ created: true, user: { account: "rA", name: "dave_1" } });
+    expect(await registerPasskeyAccount({ store, account: "rA", name: "  Dave_1 " })).toMatchObject({ created: true, user: { account: "rA", name: "dave_1" } });
     expect(rows).toHaveLength(1);
   });
 
   it("rejects an invalid name (400) with the reason", async () => {
     const { store } = makeStore();
-    expect(await registerPasskeyAccount(store, "rA", "x")).toMatchObject({ code: "name_invalid", reason: "too_short", status: 400 });
-    expect(await registerPasskeyAccount(store, "rA", "admin")).toMatchObject({ code: "name_invalid", reason: "reserved" });
+    expect(await registerPasskeyAccount({ store, account: "rA", name: "x" })).toMatchObject({ code: "name_invalid", reason: "too_short", status: 400 });
+    expect(await registerPasskeyAccount({ store, account: "rA", name: "admin" })).toMatchObject({ code: "name_invalid", reason: "reserved" });
   });
 
   it("rejects a name another account holds, case-insensitively (409)", async () => {
     const { store } = makeStore();
-    await registerPasskeyAccount(store, "rA", "dave");
-    expect(await registerPasskeyAccount(store, "rB", "DAVE")).toMatchObject({ code: "name_taken", reason: "taken", status: 409 });
+    await registerPasskeyAccount({ store, account: "rA", name: "dave" });
+    expect(await registerPasskeyAccount({ store, account: "rB", name: "DAVE" })).toMatchObject({ code: "name_taken", reason: "taken", status: 409 });
   });
 
   it("returns a registered account unchanged and ignores any name it sends (immutable)", async () => {
     const { store, rows } = makeStore();
-    await registerPasskeyAccount(store, "rA", "dave");
-    expect(await registerPasskeyAccount(store, "rA", "!!")).toMatchObject({ created: false, user: { name: "dave" } });
-    expect(await registerPasskeyAccount(store, "rA", "erin")).toMatchObject({ created: false, user: { name: "dave" } });
+    await registerPasskeyAccount({ store, account: "rA", name: "dave" });
+    expect(await registerPasskeyAccount({ store, account: "rA", name: "!!" })).toMatchObject({ created: false, user: { name: "dave" } });
+    expect(await registerPasskeyAccount({ store, account: "rA", name: "erin" })).toMatchObject({ created: false, user: { name: "dave" } });
     expect(rows).toHaveLength(1);
   });
 
   it("two accounts racing for one name: exactly one wins, the other gets name_taken", async () => {
     const { store, rows } = makeStore();
-    const results = await Promise.all([registerPasskeyAccount(store, "rA", "dave"), registerPasskeyAccount(store, "rB", "dave")]);
+    const results = await Promise.all([registerPasskeyAccount({ store, account: "rA", name: "dave" }), registerPasskeyAccount({ store, account: "rB", name: "dave" })]);
     expect(results.filter((r) => "user" in r)).toHaveLength(1);
     expect(results.filter((r) => "code" in r)).toEqual([expect.objectContaining({ code: "name_taken" })]);
     expect(rows).toHaveLength(1);
@@ -152,7 +144,7 @@ describe("registerPasskeyAccount", () => {
 
   it("the same account racing with itself is one account and both calls succeed", async () => {
     const { store, rows } = makeStore();
-    const results = await Promise.all([registerPasskeyAccount(store, "rA", "dave"), registerPasskeyAccount(store, "rA", "dave")]);
+    const results = await Promise.all([registerPasskeyAccount({ store, account: "rA", name: "dave" }), registerPasskeyAccount({ store, account: "rA", name: "dave" })]);
     expect(results.every((r) => "user" in r && r.user.name === "dave")).toBe(true);
     expect(rows).toHaveLength(1);
   });
@@ -162,24 +154,24 @@ describe("registerPasskeyAccount", () => {
     store.create = async () => {
       throw new Error("D1_ERROR: no such table: users");
     };
-    await expect(claimName(store, "rA", "dave")).rejects.toThrow("no such table");
+    await expect(claimName({ store, account: "rA", name: "dave" })).rejects.toThrow("no such table");
   });
 
   it("uses the app's copy and its own conflict test", async () => {
     const { store } = makeStore();
-    await claimName(store, "rA", "dave");
-    expect(await claimName(store, "rB", "dave", { messages: { taken: "既に使われています" } })).toMatchObject({ message: "既に使われています" });
+    await claimName({ store, account: "rA", name: "dave" });
+    expect(await claimName({ store, account: "rB", name: "dave", messages: { taken: "既に使われています" } })).toMatchObject({ message: "既に使われています" });
     store.create = async () => {
       throw Object.assign(new Error("boom"), { dup: true });
     };
-    expect(await claimName(store, "rC", "erin", { isConflict: (e) => (e as { dup?: boolean }).dup === true })).toMatchObject({ code: "name_taken" });
+    expect(await claimName({ store, account: "rC", name: "erin", isConflict: (e) => (e as { dup?: boolean }).dup === true })).toMatchObject({ code: "name_taken" });
   });
 });
 
 describe("availability", () => {
   it("answers free and taken by normalised name; invalid names carry the reason", async () => {
     const { store } = makeStore();
-    await claimName(store, "rA", "dave");
+    await claimName({ store, account: "rA", name: "dave" });
     expect(await checkNameAvailable(store, "Dave")).toEqual({ name: "dave", available: false });
     expect(await checkNameAvailable(store, "erin")).toEqual({ name: "erin", available: true });
     expect(await checkNameAvailable(store, "no way")).toMatchObject({ code: "name_invalid", reason: "bad_charset", status: 400 });
@@ -188,7 +180,7 @@ describe("availability", () => {
 
   it("the Hono handler reads ?name= and picks the store from the context", async () => {
     const { store } = makeStore();
-    await claimName(store, "rA", "dave");
+    await claimName({ store, account: "rA", name: "dave" });
     const handler = nameAvailabilityHandler((_c: { req: { query(k: string): string | undefined } }) => store);
     const ctx = (name?: string) => ({ req: { query: (k: string) => (k === "name" ? name : undefined) } });
     const ok = await handler(ctx("DAVE"));
@@ -264,6 +256,8 @@ describe("client", () => {
   it("maps a server rejection, a bad body and a network failure to stable reasons", async () => {
     await expect(checkNameAvailability("dave", { fetch: answer(400, { code: "name_invalid", reason: "reserved" }) })).rejects.toMatchObject({ reason: "reserved" });
     await expect(checkNameAvailability("dave", { fetch: answer(500, {}) })).rejects.toMatchObject({ reason: "check_failed" });
+    await expect(checkNameAvailability("dave", { fetch: answer(200, null) })).rejects.toMatchObject({ _tag: "NameError", reason: "check_failed" });
+    await expect(checkNameAvailability("dave", { fetch: answer(500, null) })).rejects.toMatchObject({ _tag: "NameError", reason: "check_failed" });
     await expect(checkNameAvailability("dave", { fetch: (async () => Promise.reject(new TypeError("offline"))) as typeof fetch })).rejects.toMatchObject({ reason: "check_failed" });
   });
 
@@ -298,9 +292,10 @@ describe("client", () => {
   });
 });
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 describe("createNameChecker", () => {
+  // Real timers: bun test has no async fake-timer advance. A short debounce with a wide margin keeps this fast.
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 80));
+
   const setup = () => {
     const calls: string[] = [];
     const taken = new Set(["dave"]);
@@ -309,7 +304,7 @@ describe("createNameChecker", () => {
       calls.push(name);
       return Response.json({ name, available: !taken.has(name) });
     }) as unknown as typeof fetch;
-    const checker = createNameChecker({ fetch: fake, delayMs: 40 });
+    const checker = createNameChecker({ fetch: fake, delayMs: 10 });
     return { checker, calls };
   };
 
@@ -317,11 +312,11 @@ describe("createNameChecker", () => {
     const { checker, calls } = setup();
     for (const input of ["er", "eri", "erin"]) checker.set(input);
     expect(checker.get()).toMatchObject({ status: "checking", name: "erin" });
-    await sleep(200);
+    await settle();
     expect(calls).toEqual(["erin"]);
     expect(checker.get()).toEqual({ input: "erin", status: "available", name: "erin" });
     checker.set("Dave");
-    await sleep(200);
+    await settle();
     expect(checker.get()).toMatchObject({ status: "taken", reason: "taken", name: "dave" });
   });
 
@@ -331,20 +326,19 @@ describe("createNameChecker", () => {
     expect(checker.get()).toMatchObject({ status: "invalid", reason: "bad_charset" });
     checker.set("");
     expect(checker.get().status).toBe("idle");
-    await sleep(200);
+    await settle();
     expect(calls).toEqual([]);
   });
 
   it("a newer input cancels the pending one; destroy stops everything", async () => {
     const { checker, calls } = setup();
     checker.set("erin");
-    await sleep(2);
     checker.set("frank");
-    await sleep(200);
+    await settle();
     expect(calls).toEqual(["frank"]);
     checker.set("gina");
     checker.destroy();
-    await sleep(200);
+    await settle();
     expect(calls).toEqual(["frank"]);
   });
 });

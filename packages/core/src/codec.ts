@@ -1,12 +1,12 @@
 import { decodeAccountId, deriveAccountId, encodeAccountId } from "./address.js";
-import * as ed25519 from "./crypto/ed25519.js";
 import { sha512Half } from "./crypto/hash.js";
 import { bytesToHex, concatBytes, hexToBytes } from "./crypto/hex.js";
-import * as secp256k1 from "./crypto/secp256k1.js";
+import { verifySignature } from "./crypto/verify.js";
 import { decodeBytes } from "./codec/decode.js";
 import { type Definitions, XRPL_DEFINITIONS } from "./codec/definitions.js";
 import { encodeObject } from "./codec/encode.js";
-import { accountBytes, hexBytes, isRecord } from "./codec/values.js";
+import { accountBytes, hexBytes } from "./codec/values.js";
+import { isRecord } from "./record.js";
 import { AddressError, CodecError, CryptoError } from "./errors.js";
 
 export { CodecError };
@@ -50,16 +50,6 @@ const orEmpty = (f: () => Uint8Array): Uint8Array => {
   }
 };
 
-// rippled accepts only 33-byte keys: 02/03 (secp256k1, compressed) or ED (ed25519).
-const verifyBytes = (signature: Uint8Array, data: Uint8Array, publicKey: Uint8Array): boolean =>
-  publicKey.length !== 33
-    ? false
-    : publicKey[0] === 0xed
-      ? ed25519.verify(signature, data, publicKey.slice(1))
-      : publicKey[0] === 2 || publicKey[0] === 3
-        ? secp256k1.verify(signature, sha512Half(data), publicKey)
-        : false;
-
 /**
  * True when the blob is signed the way rippled requires and every signature verifies. Single-signed: non-empty
  * `SigningPubKey` and `TxnSignature`, no `Signers`. Multisigned: empty `SigningPubKey`, no `TxnSignature`, 1 to 32
@@ -77,11 +67,11 @@ export const verifyTransaction = (blob: string, defs: Definitions = XRPL_DEFINIT
   const hasTxnSig = typeof TxnSignature === "string" && TxnSignature.length > 0;
   if (pubKey.length > 0) {
     if (!hasTxnSig || Signers !== undefined) return false;
-    return verifyBytes(hex(TxnSignature), encodeForSigning(rest, defs), hex(pubKey));
+    return verifySignature(hex(TxnSignature), encodeForSigning(rest, defs), hex(pubKey));
   }
   if (hasTxnSig || !Array.isArray(Signers) || Signers.length === 0 || Signers.length > MAX_SIGNERS) return false;
   let previous = "";
-  for (const entry of Signers as unknown[]) {
+  for (const entry of Signers) {
     const s = isRecord(entry) && isRecord(entry.Signer) ? entry.Signer : undefined;
     if (!s || typeof s.Account !== "string") return false;
     const account = s.Account;
@@ -90,7 +80,7 @@ export const verifyTransaction = (blob: string, defs: Definitions = XRPL_DEFINIT
     if (id <= previous) return false; // also rejects an undecodable (empty) account
     previous = id;
     const data = encodeForMultisigning(rest, account, defs);
-    if (!verifyBytes(hex(s.TxnSignature), data, hex(s.SigningPubKey))) return false;
+    if (!verifySignature(hex(s.TxnSignature), data, hex(s.SigningPubKey))) return false;
   }
   return true;
 };

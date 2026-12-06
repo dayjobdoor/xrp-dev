@@ -1,7 +1,7 @@
 import { bytesToHex, concatBytes, equalBytes } from "../crypto/hex.js";
 import { type Definitions, type Field, XRPL_DEFINITIONS } from "./definitions.js";
 import { numberToJson } from "./number.js";
-import { NO_ACCOUNT, accountString, amountToJson, amountWidth, currencyToJson, fail, isXrpCurrency, uint64ToJson } from "./values.js";
+import { HASH_BYTES, MAX_DEPTH, NO_ACCOUNT, accountString, amountToJson, amountWidth, currencyToJson, fail, isXrpCurrency, uint64ToJson } from "./values.js";
 
 interface Reader {
   readonly bytes: Uint8Array;
@@ -9,11 +9,7 @@ interface Reader {
   depth: number;
 }
 
-// rippled nests STObjects/STArrays only a few levels (metadata is the deepest).
-const MAX_DEPTH = 16;
-
-const HASH_BYTES: Record<string, number> = { Hash128: 16, Hash160: 20, Hash192: 24, Hash256: 32 };
-const UINT_BYTES: Record<string, number> = { UInt8: 1, UInt16: 2, UInt32: 4 };
+const UINT_BYTES = { UInt8: 1, UInt16: 2, UInt32: 4 } as const;
 
 const take = (r: Reader, n: number, field = "binary"): Uint8Array => {
   if (r.pos + n > r.bytes.length) return fail("bad_length", "unexpected end of data", field);
@@ -118,16 +114,20 @@ const lengthPrefixed = (f: Field, data: Uint8Array): unknown => {
 
 const value = (f: Field, r: Reader, d: Definitions): unknown => {
   if (f.isVL) return lengthPrefixed(f, take(r, readLength(r), f.name));
-  const width = UINT_BYTES[f.type];
-  if (width !== undefined) {
-    const n = take(r, width, f.name).reduce((acc, b) => acc * 256 + b, 0);
-    const names = d.enumByField.get(f.name);
-    if (names === undefined) return n;
-    return names.name.get(n) ?? (fail("bad_type", `unknown ${f.name} code ${n}`, f.name));
-  }
-  const hashWidth = HASH_BYTES[f.type];
-  if (hashWidth !== undefined) return bytesToHex(take(r, hashWidth, f.name));
   switch (f.type) {
+    case "UInt8":
+    case "UInt16":
+    case "UInt32": {
+      const n = take(r, UINT_BYTES[f.type], f.name).reduce((acc, b) => acc * 256 + b, 0);
+      const names = d.enumByField.get(f.name);
+      if (names === undefined) return n;
+      return names.name.get(n) ?? (fail("bad_type", `unknown ${f.name} code ${n}`, f.name));
+    }
+    case "Hash128":
+    case "Hash160":
+    case "Hash192":
+    case "Hash256":
+      return bytesToHex(take(r, HASH_BYTES[f.type], f.name));
     case "UInt64":
       return uint64ToJson(take(r, 8, f.name), f.name);
     case "Amount": {
@@ -140,7 +140,7 @@ const value = (f: Field, r: Reader, d: Definitions): unknown => {
       return new DataView(b.buffer, b.byteOffset, 4).getInt32(0);
     }
     case "Number":
-      return numberToJson(take(r, 12, f.name));
+      return numberToJson(take(r, 12, f.name), f.name);
     case "Currency":
       return currencyToJson(take(r, 20, f.name));
     case "Issue":
@@ -153,8 +153,11 @@ const value = (f: Field, r: Reader, d: Definitions): unknown => {
       return stArray(r, f.name, d);
     case "STObject":
       return decodeObject(r, true, d);
-    default:
-      return fail("bad_type", `${f.type} fields are not supported`, f.name);
+    case "Blob":
+    case "AccountID":
+    case "Vector256":
+    case "Unsupported":
+      return fail("bad_type", `${f.name} has a type the codec cannot read here`, f.name);
   }
 };
 

@@ -1,5 +1,6 @@
 import { Effect } from "effect";
-import { verifyLogin, type LoginFailure } from "./auth.js";
+import { verifyLogin, type LoginCredential, type LoginFailure, type VerifyLoginParams } from "./auth.js";
+import { asRecord, isRecord } from "./record.js";
 import { NAME_MESSAGES, NameError, nameCode, nameError, parseName, type NameCode, type NameReason, type NameRules } from "./name.js";
 
 export * from "./name.js";
@@ -23,7 +24,7 @@ export type NameRecord = { account: string; name: string };
 export type NameStore<T extends NameRecord = NameRecord> = {
   findByAccount(account: string): Promise<T | null | undefined> | T | null | undefined;
   findByName(name: string): Promise<T | null | undefined> | T | null | undefined;
-  create(account: string, name: string): Promise<T> | T;
+  create(row: { account: string; name: string }): Promise<T> | T;
 };
 
 export type ServerNameOptions = NameRules & {
@@ -47,8 +48,8 @@ const UNIQUE_CODES = new Set(["23505", "ER_DUP_ENTRY", "SQLITE_CONSTRAINT_UNIQUE
 
 /** SQLite/D1 ("UNIQUE constraint failed"), Postgres (23505) and MySQL (ER_DUP_ENTRY), anywhere along the `cause` chain (Drizzle wraps the driver's error). */
 export const isUniqueViolation = (error: unknown, depth = 0): boolean => {
-  if (!error || typeof error !== "object" || depth > 5) return false;
-  const { message, code, cause } = error as { message?: unknown; code?: unknown; cause?: unknown };
+  if (!isRecord(error) || depth > 5) return false;
+  const { message, code, cause } = error;
   return (typeof message === "string" && UNIQUE.test(message)) || (typeof code === "string" && UNIQUE_CODES.has(code)) || isUniqueViolation(cause, depth + 1);
 };
 
@@ -70,20 +71,17 @@ export const nameAvailabilityHandler =
     return "code" in result ? Response.json({ code: result.code, reason: result.reason, message: result.message }, { status: result.status }) : Response.json(result);
   };
 
+export type NameClaim<T extends NameRecord> = { store: NameStore<T>; account: string; name: unknown } & ServerNameOptions;
+
 /**
  * Binds `name` to `account` in one `create`. A UNIQUE rejection means either this account was registered a moment ago
  * (returned as is, `created: false`) or the name belongs to someone else (`name_taken`).
  */
-export const claimName = async <T extends NameRecord>(
-  store: NameStore<T>,
-  account: string,
-  raw: unknown,
-  opts: ServerNameOptions = {},
-): Promise<{ user: T; created: boolean } | NameFailure> => {
+export const claimName = async <T extends NameRecord>({ store, account, name: raw, ...opts }: NameClaim<T>): Promise<{ user: T; created: boolean } | NameFailure> => {
   const parsed = parseName(raw, opts);
   if (!("name" in parsed)) return failure(parsed.reason, opts);
   try {
-    return { user: await store.create(account, parsed.name), created: true };
+    return { user: await store.create({ account, name: parsed.name }), created: true };
   } catch (error) {
     if (!(opts.isConflict ?? isUniqueViolation)(error)) throw error;
     const raced = await store.findByAccount(account);
@@ -95,14 +93,9 @@ export const claimName = async <T extends NameRecord>(
  * Sign-up or sign-in of an account that proved its key: a registered account returns its row (any `name` sent is ignored,
  * names are immutable); a new one needs a valid free `name`.
  */
-export const registerPasskeyAccount = async <T extends NameRecord>(
-  store: NameStore<T>,
-  account: string,
-  raw: unknown,
-  opts: ServerNameOptions = {},
-): Promise<{ user: T; created: boolean } | NameFailure> => {
-  const existing = await store.findByAccount(account);
-  return existing ? { user: existing, created: false } : claimName(store, account, raw, opts);
+export const registerPasskeyAccount = async <T extends NameRecord>(p: NameClaim<T>): Promise<{ user: T; created: boolean } | NameFailure> => {
+  const existing = await p.store.findByAccount(p.account);
+  return existing ? { user: existing, created: false } : claimName(p);
 };
 
 export type LoginFailureResult = { code: LoginFailure; status: 400 | 401; message: string; reason?: undefined };
@@ -116,24 +109,32 @@ export type LoginFailureResult = { code: LoginFailure; status: 400 | 401; messag
 export const loginWithName = async <T extends NameRecord>(
   secret: string,
   store: NameStore<T>,
-  p: { app: string; origin: string; body: unknown; consumeChallenge?: Parameters<typeof verifyLogin>[1]["consumeChallenge"] } & ServerNameOptions,
+  p: { app: string; origin: string; body: unknown; consumeChallenge?: VerifyLoginParams["consumeChallenge"] } & ServerNameOptions,
 ): Promise<{ address: string; user: T; created: boolean } | NameFailure | LoginFailureResult> => {
   const reject = (code: LoginFailure, status: 400 | 401): LoginFailureResult => ({ code, status, message: p.messages?.[code] ?? NAME_MESSAGES[code] });
-  const b = (typeof p.body === "object" && p.body !== null ? p.body : {}) as Record<string, unknown>;
-  const text = (key: string) => (typeof b[key] === "string" ? (b[key] as string) : undefined);
+  const b = asRecord(p.body);
+  const text = (key: string) => {
+    const value = b[key];
+    return typeof value === "string" ? value : undefined;
+  };
   const challenge = text("challenge");
   if (challenge === undefined || (b.name !== undefined && typeof b.name !== "string")) return reject("invalid_request", 400);
+  const proof = text("proof");
+  const signature = text("signature");
+  const publicKey = text("publicKey");
+  const credential: LoginCredential | undefined =
+    proof !== undefined ? { proof } : signature !== undefined && publicKey !== undefined ? { signature, publicKey } : undefined;
+  if (!credential) return reject("invalid_request", 400);
+  const name = text("name");
   const verified = await verifyLogin(secret, {
     app: p.app,
     origin: p.origin,
     challenge,
-    name: text("name"),
-    signature: text("signature"),
-    publicKey: text("publicKey"),
-    proof: text("proof"),
-    consumeChallenge: p.consumeChallenge,
-  } as Parameters<typeof verifyLogin>[1]);
+    ...(name !== undefined && { name }),
+    ...(p.consumeChallenge && { consumeChallenge: p.consumeChallenge }),
+    ...credential,
+  });
   if ("code" in verified) return reject(verified.code, verified.code === "invalid_request" ? 400 : 401);
-  const registered = await registerPasskeyAccount(store, verified.address, b.name, p);
+  const registered = await registerPasskeyAccount({ ...p, store, account: verified.address, name: b.name });
   return "code" in registered ? registered : { address: verified.address, ...registered };
 };

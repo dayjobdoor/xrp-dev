@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { ClientError } from "../errors.js";
-import { isRecord } from "../codec/values.js";
+import { isRecord } from "../record.js";
 import { encode, type TxJson } from "./codec.js";
 import type { Definitions } from "../codec/definitions.js";
 
@@ -24,9 +24,7 @@ export type Network = (typeof NETWORKS)[number];
 
 export type NetworkKey = "xrpl:mainnet" | "xrpl:testnet" | "xrpl:devnet" | "xahau:mainnet" | "xahau:testnet";
 
-export interface NetworkPreset {
-  readonly key: NetworkKey;
-  readonly protocol: "xrpl" | "xahau";
+interface NetworkPresetFields {
   /** The ledger's NetworkID. Transactions carry it only above 1024 (Xahau). */
   readonly networkId: number;
   /** CORS-enabled JSON-RPC, usable from a browser. */
@@ -36,13 +34,18 @@ export interface NetworkPreset {
   readonly faucet?: string;
 }
 
+/** `protocol` is the part of `key` before the colon. */
+export type NetworkPreset<K extends NetworkKey = NetworkKey> = {
+  [Key in K]: NetworkPresetFields & { readonly key: Key; readonly protocol: Key extends `${infer P}:${string}` ? P : never };
+}[K];
+
 /**
  * Public networks. mainnet and testnet answer the CORS preflight, so browsers can use them. rippled's own
  * s1.ripple.com / s.altnet.rippletest.net answer it with 400 and were rejected for that reason. devnet has no
  * CORS-enabled public JSON-RPC: in a browser use `createWsClient` (WebSocket is not subject to CORS) or a
  * same-origin proxy.
  */
-export const NETWORK_PRESETS: Record<NetworkKey, NetworkPreset> = {
+export const NETWORK_PRESETS: { readonly [K in NetworkKey]: NetworkPreset<K> } = {
   "xrpl:mainnet": { key: "xrpl:mainnet", protocol: "xrpl", networkId: 0, rpc: "https://xrplcluster.com/", ws: "wss://xrplcluster.com", explorer: "https://livenet.xrpl.org" },
   "xrpl:testnet": {
     key: "xrpl:testnet",
@@ -129,6 +132,8 @@ const asClientError = (e: unknown, signal?: AbortSignal): ClientError =>
       ? err("timeout", "request timed out")
       : err("http", e instanceof Error ? e.message : "request failed");
 
+const isPromise = <T>(v: Effect.Effect<T, ClientError> | Promise<T>): v is Promise<T> => v instanceof Promise || ("then" in v && typeof v.then === "function");
+
 /**
  * Accepts either kind of client and returns the Effect one, so a Promise client works wherever an Effect client is
  * expected (`autofill`, `submit`, `PasskeyAdapter`, `xrp-dev/mcp`). Which kind it is shows per call: a Promise is
@@ -136,8 +141,6 @@ const asClientError = (e: unknown, signal?: AbortSignal): ClientError =>
  * an `http` failure, like a failed fetch, and a synchronous throw likewise. Interrupting the Effect aborts the
  * `signal` handed to a Promise client's `request`.
  */
-const isPromise = <T>(v: Effect.Effect<T, ClientError> | Promise<T>): v is Promise<T> => v instanceof Promise || ("then" in v && typeof v.then === "function");
-
 export const toEffectClient = (client: RpcClient | PromiseRpcClient): RpcClient => ({
   request: <T = unknown>(method: string, params?: object): Effect.Effect<T, ClientError> =>
     Effect.callback<T, ClientError>((resume, signal) => {
@@ -325,6 +328,9 @@ export const createWsClient = (opts: {
 // A ledger number the node may report: positive, exact, and low enough that LastLedgerSequence stays a UInt32.
 const isLedgerIndex = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0 && v + LAST_LEDGER_OFFSET <= MAX_UINT32;
 
+// An account's next Sequence: an existing account starts at 1, and the field is a UInt32 on the wire.
+const isAccountSequence = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 1 && v <= MAX_UINT32;
+
 // A node, or a client written by hand, answers with whatever it likes: `request<T>` only claims a type. Narrow before reading.
 const asObject = (method: string) => (v: unknown): Effect.Effect<Record<string, unknown>, ClientError> =>
   isRecord(v) ? Effect.succeed(v) : Effect.fail(err("no_result", `${method}: the answer is not an object`));
@@ -383,7 +389,7 @@ export const autofill = (
           .request("account_info", { account: out.Account, ledger_index: "current" })
           .pipe(Effect.flatMap(asObject("account_info")));
         const seq = isRecord(info.account_data) ? info.account_data.Sequence : undefined;
-        if (typeof seq !== "number") return yield* Effect.fail(err("no_result", "account_info: missing Sequence"));
+        if (!isAccountSequence(seq)) return yield* Effect.fail(err("no_result", "account_info: missing or invalid Sequence"));
         out.Sequence = seq;
       }
     }

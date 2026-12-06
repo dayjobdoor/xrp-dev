@@ -1,22 +1,19 @@
 import { sign as keypairSign } from "ripple-keypairs";
 import { describe, expect, it } from "vite-plus/test";
-import { Wallet as XrplWallet } from "xrpl";
-import { deriveAccountId, encodeAccountId } from "../src/address.js";
+import { Wallet as XrplWallet, multisign } from "xrpl";
 import {
   CHALLENGE_TTL_MS,
   createChallenge,
   isFreshChallenge,
   login,
   loginMessage,
+  LoginError,
   loginProofTx,
   verifyLogin,
   verifyMessage,
   verifyProofTx,
 } from "../src/auth.js";
-import { encode, encodeForMultisigning, verifyTransaction } from "../src/codec.js";
-import { sha512Half } from "../src/crypto/hash.js";
-import { bytesToHex } from "../src/crypto/hex.js";
-import * as secp256k1 from "../src/crypto/secp256k1.js";
+import { verifyTransaction } from "../src/codec.js";
 
 const SECRET = "test-secret";
 const APP = "TEST APP";
@@ -130,26 +127,12 @@ describe("verifyProofTx", () => {
     expect(verifyProofTx("zz", scope("1.abc"))).toBeUndefined();
   });
 
-  it("refuses a 32-signer multisigned blob without verifying its signatures", () => {
-    const keys = Array.from({ length: 32 }, () => {
-      const k = crypto.getRandomValues(new Uint8Array(32));
-      const publicKey = secp256k1.getPublicKey(k);
-      return { k, publicKey, id: deriveAccountId(publicKey) };
-    }).sort((x, y) => (bytesToHex(x.id) < bytesToHex(y.id) ? -1 : 1));
-    const base: Record<string, unknown> = { ...proof("1.abc"), Account: encodeAccountId(new Uint8Array(20).fill(1)), SigningPubKey: "" };
-    const Signers = keys.map(({ k, publicKey, id }) => {
-      const account = encodeAccountId(id);
-      const signature = secp256k1.sign(sha512Half(encodeForMultisigning(base, account)), k);
-      return { Signer: { Account: account, SigningPubKey: bytesToHex(publicKey).toUpperCase(), TxnSignature: bytesToHex(signature).toUpperCase() } };
-    });
-    const blob = encode({ ...base, Signers } as never);
-    // Relative to the same blob's full verification, so the check holds on any runtime and machine: the refusal skips the 32 signatures.
-    const full = performance.now();
+  it("refuses a multisigned blob even when the proof is otherwise valid and every Signer signed it", () => {
+    const other = XrplWallet.fromSeed("snoPBrXtMeMyMHUVTgbuqAfg1SUTb");
+    const multi = proof("1.abc", { Account: "rLNaPoKeeBjZe2qs6x52yVPZpZ8td4dc6w" });
+    const blob = multisign([wallet, other].map((w) => w.sign(multi as never, true).tx_blob));
     expect(verifyTransaction(blob)).toBe(true);
-    const fullMs = performance.now() - full;
-    const started = performance.now();
-    for (let i = 0; i < 10; i++) expect(verifyProofTx(blob, scope("1.abc"))).toBeUndefined();
-    expect((performance.now() - started) / 10).toBeLessThan(fullMs / 5);
+    expect(verifyProofTx(blob, scope("1.abc"))).toBeUndefined();
   });
 });
 
@@ -165,7 +148,7 @@ describe("verifyLogin", () => {
     const good = await signed();
     expect(await verifyLogin(SECRET, good)).toEqual({ address: wallet.address });
     const { signature: _, ...unsigned } = good;
-    expect(await verifyLogin(SECRET, unsigned)).toEqual({ code: "invalid_request" });
+    expect(await verifyLogin(SECRET, unsigned as never)).toEqual({ code: "invalid_request" });
     expect(await verifyLogin(SECRET, { ...good, challenge: "1.00" })).toEqual({ code: "challenge_invalid" });
     expect(await verifyLogin(SECRET, { ...good, signature: "00" })).toEqual({ code: "signature_invalid" });
   });
@@ -269,5 +252,16 @@ describe("login (browser)", () => {
 
   it("a page claiming another origin is refused", async () => {
     await expect(login(adapter as never, { app: APP, origin: "https://evil.example", fetch: server as never })).rejects.toMatchObject({ status: 401, code: "signature_invalid" });
+  });
+
+  it("never signs a challenge the server did not send, and reports a JSON null as a LoginError", async () => {
+    let signed = false;
+    const spy = { ...adapter, signMessage: async (m: string) => ((signed = true), adapter.signMessage(m)) };
+    const answer = (status: number, json: unknown) => (async () => Response.json(json, { status })) as never;
+    await expect(login(spy as never, { app: APP, origin: ORIGIN, fetch: answer(200, {}) })).rejects.toBeInstanceOf(LoginError);
+    await expect(login(spy as never, { app: APP, origin: ORIGIN, fetch: answer(200, { challenge: 7 }) })).rejects.toBeInstanceOf(LoginError);
+    await expect(login(spy as never, { app: APP, origin: ORIGIN, fetch: answer(200, null) })).rejects.toBeInstanceOf(LoginError);
+    await expect(login(spy as never, { app: APP, origin: ORIGIN, fetch: answer(500, null) })).rejects.toMatchObject({ name: "LoginError", status: 500, message: "HTTP 500" });
+    expect(signed).toBe(false);
   });
 });

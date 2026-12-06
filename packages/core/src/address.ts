@@ -89,8 +89,8 @@ export const decodeSeed = (seed: string): { entropy: Uint8Array; algorithm: Algo
   return { entropy: decodeVersioned(seed, FAMILY_SEED, 16, "seed"), algorithm: "secp256k1" };
 };
 
-/** X-address (XLS-5d): prefix, AccountID, tag flag, 32-bit tag (little-endian) and 4 reserved zero bytes. */
-export const classicToXAddress = (address: string, tag: number | false, test: boolean): string => {
+/** X-address (XLS-5d): prefix, AccountID, tag flag, 32-bit tag (little-endian) and 4 reserved zero bytes. `tag: false` is no tag. */
+export const classicToXAddress = ({ address, tag, test }: { address: string; tag: number | false; test: boolean }): string => {
   if (tag !== false && !(Number.isInteger(tag) && tag >= 0 && tag <= MAX_TAG))
     throw new AddressError({ reason: "bad_tag", message: "tag must be an integer from 0 to 4294967295" });
   const accountId = decodeAccountId(address);

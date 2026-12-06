@@ -219,6 +219,7 @@ describe("W-E02 Wycheproof ecdsa_secp256k1_sha256", { timeout: SLOW }, () => {
       }
     }
     expect(seen.valid + seen.invalid + seen.acceptable).toBe(file.numberOfTests);
+    expect(seen.highS, "the high-S branch ran").toBeGreaterThan(0);
   });
 });
 
@@ -238,12 +239,5 @@ describe("ripple-keypairs agreement", { timeout: SLOW }, () => {
       }),
       { numRuns: 200 },
     );
-  });
-});
-
-describe("group order", () => {
-  it("the constant in the source is noble's curve order", async () => {
-    const { secp256k1: curve } = await import("@noble/curves/secp256k1.js");
-    expect(n).toBe(curve.Point.Fn.ORDER);
   });
 });

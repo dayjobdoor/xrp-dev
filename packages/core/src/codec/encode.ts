@@ -1,12 +1,12 @@
 import { concatBytes } from "../crypto/hex.js";
 import { CodecError } from "../errors.js";
+import { isRecord } from "../record.js";
 import { type Definitions, type Field, XRPL_DEFINITIONS } from "./definitions.js";
 import { numberBytes } from "./number.js";
-import { NO_ACCOUNT, accountBytes, amountBytes, currencyBytes, fail, hexBytes, int32, isRecord, isXrpCurrency, uint, uint64 } from "./values.js";
+import { HASH_BYTES, MAX_DEPTH, NO_ACCOUNT, accountBytes, amountBytes, currencyBytes, fail, hexBytes, int32, isXrpCurrency, uint, uint64 } from "./values.js";
 
 const OBJECT_END = Uint8Array.of(0xe1);
 const ARRAY_END = Uint8Array.of(0xf1);
-const HASH_BYTES: Record<string, number> = { Hash128: 16, Hash160: 20, Hash192: 24, Hash256: 32 };
 
 type Encoded = Uint8Array;
 
@@ -60,7 +60,7 @@ const HOP_KEYS = [
 
 const hop = (value: unknown, field: string): Encoded => {
   // rippled adds `type`/`type_hex` to hops; they are derived from the other keys, so they are ignored.
-  const keys = isRecord(value) ? Object.keys(value).filter((k) => k !== "type" && k !== "type_hex") : [];
+  const keys = isRecord(value) ? Object.keys(value).filter((k) => k !== "type" && k !== "type_hex" && value[k] !== undefined) : [];
   if (!isRecord(value) || keys.length === 0 || keys.some((k) => !HOP_KEYS.some(([n]) => n === k)))
     return fail("bad_type", "a path hop has account, currency and/or issuer", field);
   let type = 0;
@@ -150,8 +150,8 @@ const body = (f: Field, value: unknown, d: Definitions): Encoded => {
       return encodeObject(value, false, d);
     case "Vector256":
       return concatBytes(...array(value, f.name).map((h) => hexBytes(h, f.name, 32)));
-    default:
-      return fail("bad_type", `${f.type} fields are not supported`, f.name);
+    case "Unsupported":
+      return fail("bad_type", `${f.name} has a type the codec does not support`, f.name);
   }
 };
 
@@ -164,10 +164,11 @@ const encodeFields = (json: unknown, signingOnly: boolean, d: Definitions): Enco
   if (!isRecord(json)) throw new CodecError({ reason: "bad_type", message: "expected an object" });
   const present: Field[] = [];
   for (const [name, value] of Object.entries(json)) {
+    if (value === undefined) continue;
     const f = d.fieldByName.get(name);
     if (f === undefined) return fail("unknown_field", `unknown field ${name}`, name);
-    if (value !== undefined && f.isSerialized && name.endsWith("EndMarker")) return fail("bad_type", `${name} is a wire marker, not a field`, name);
-    if (value !== undefined && f.isSerialized && (!signingOnly || f.isSigning)) present.push(f);
+    if (f.isSerialized && name.endsWith("EndMarker")) return fail("bad_type", `${name} is a wire marker, not a field`, name);
+    if (f.isSerialized && (!signingOnly || f.isSigning)) present.push(f);
   }
   present.sort((a, b) => a.ordinal - b.ordinal);
   const parts: Uint8Array[] = [];
@@ -179,9 +180,6 @@ const encodeFields = (json: unknown, signingOnly: boolean, d: Definitions): Enco
   return concatBytes(...parts);
 };
 
-// The same ceiling as decode (16 objects below the top level): deeper input would not decode back, and recursing on
-// untrusted input without a cap overflows the stack with a RangeError instead of a CodecError.
-const MAX_DEPTH = 16;
 let depth = 0;
 
 export const encodeObject = (json: unknown, signingOnly: boolean, d: Definitions = XRPL_DEFINITIONS): Encoded => {

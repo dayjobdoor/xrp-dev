@@ -59,9 +59,9 @@ describe("rpc client", () => {
   it("timeout starts when the effect runs, and interruption aborts the fetch", async () => {
     const signals: AbortSignal[] = [];
     const f = ((_u: string, init: RequestInit) => (signals.push(init.signal!), Promise.resolve(json({ result: { status: "success" } })))) as unknown as typeof globalThis.fetch;
-    const c = createRpcClient({ url: "http://x/", fetch: f, timeoutMs: 500 });
+    const c = createRpcClient({ url: "http://x/", fetch: f, timeoutMs: 40 });
     const eff = c.request("m");
-    await new Promise((r) => setTimeout(r, 600)); // longer than the timeout, so an eagerly created signal would be aborted by now
+    await new Promise((r) => setTimeout(r, 120)); // longer than the timeout, so an eagerly created signal would be aborted by now
     expect(await Effect.runPromise(eff)).toEqual({ status: "success" });
     expect(signals[0]!.aborted).toBe(false);
 
@@ -464,6 +464,16 @@ describe("autofill / submit", () => {
   it.each([NaN, Infinity, 2 ** 60, 0, -5, 1.5, "100", 4_294_967_276, 2 ** 32, 2 ** 32 - 1])("rejects ledger_current_index %s from the node", async (bad) => {
     const { client } = stub({ ...h, fee: { drops: { open_ledger_fee: "12" }, ledger_current_index: bad }, ledger_current: { ledger_current_index: bad } });
     expect((await run(autofill(client, { Account: "rA" }))).reason).toBe("no_result");
+  });
+
+  it.each([NaN, Infinity, 0, -1, 1.5, 2 ** 32, 2 ** 60, "7"])("rejects an account Sequence %s from the node", async (bad) => {
+    const { client } = stub({ ...h, account_info: { account_data: { Sequence: bad } } });
+    expect(await run(autofill(client, { Account: "rA" }))).toMatchObject({ reason: "no_result", message: expect.stringContaining("Sequence") });
+  });
+
+  it.each([1, 2 ** 32 - 1])("accepts account Sequence %s", async (seq) => {
+    const { client } = stub({ ...h, account_info: { account_data: { Sequence: seq } } });
+    expect((await Effect.runPromise(autofill(client, { Account: "rA" }))).Sequence).toBe(seq);
   });
 
   it("accepts the highest ledger that keeps LastLedgerSequence a UInt32, from either call", async () => {

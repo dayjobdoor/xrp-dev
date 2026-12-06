@@ -31,8 +31,8 @@ export default {
     await check("sha512 abc", async () => bytesToHex(sha512(utf8("abc"))), "DDAF35A193617ABACC417349AE20413112E6FA4E89A97EA20A9EEEE64B55D39A2192992A274FC1A836BA3C23A3FEEBBD454D4423643CE80E2A9AC94FA54CA49F");
     await check("ripemd160 abc", async () => bytesToHex(ripemd160(utf8("abc"))), "8EB208F7E05D987A9B044A8E98C6B087F15A0BFC");
 
-    await check("X-address from classic", async () => classicToXAddress(GENESIS, 12345, false), "XVPcpSm47b1CZkf5AkKM9a84dQHe3mTAxgxfLw2qYoe7Boa");
-    await check("X-address testnet no tag", async () => classicToXAddress(GENESIS, false, true), "TVK3SYvMLZR6rEtLDZh3saYHaqFSeMpn3Dz7EsmQC63VUwh");
+    await check("X-address from classic", async () => classicToXAddress({ address: GENESIS, tag: 12345, test: false }), "XVPcpSm47b1CZkf5AkKM9a84dQHe3mTAxgxfLw2qYoe7Boa");
+    await check("X-address testnet no tag", async () => classicToXAddress({ address: GENESIS, tag: false, test: true }), "TVK3SYvMLZR6rEtLDZh3saYHaqFSeMpn3Dz7EsmQC63VUwh");
     await check("X-address to classic", async () => xAddressToClassic("XVPcpSm47b1CZkf5AkKM9a84dQHe3mTAxgxfLw2qYoe7Boa"), { classicAddress: GENESIS, tag: 12345, test: false });
 
     // Blobs signed by xrpl.js verify in workerd (secp256k1 and ed25519).
