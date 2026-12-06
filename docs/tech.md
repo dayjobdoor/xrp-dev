@@ -1,0 +1,40 @@
+# Tech
+
+Why the stack is what it is, what constrains it, and what was rejected. Layers and data flow are in [architecture.md](architecture.md). Dates are the day the decision was recorded.
+
+## Stack
+
+| Choice | Value | Source |
+| --- | --- | --- |
+| Language | TypeScript 7 (`^7.0.2`), strict, `types: []`, ES2022 + DOM lib | `package.json`, `packages/tsconfig.base.json` |
+| Runtime and package manager | Bun 1.4; Node 24 for builds and as a consumer | `mise.toml` |
+| Build and test | Vite+ (`vp pack`, `vp test`, `vp lint`); the core, wallet and root `test/` files also run under `bun test` (`test:bun`) | `package.json` |
+| Install | `bun.lock` and the hoisted linker; the consumer probe reads the peers' and `effect`'s locked versions from the root `node_modules` | `bunfig.toml` |
+| Curves and hashes | `@noble/curves`, `@noble/hashes` `^2.4.0` | `packages/core/package.json` |
+| Effect | `effect` `^4.0.2`, a regular dependency of core | `packages/core/package.json` |
+| Output | ESM only, `sideEffects: false`, `types` before `default` in `exports` | package manifests |
+| Release | tarball from `bun pm pack`, published with npm trusted publishing (OIDC), no rebuild in the publish job | `AGENTS.md`, `publish.yml` |
+
+## Decisions
+
+- **Elliptic curves from noble, not in-house (D4, 2026-10-11).** The first decision was in-house BigInt curves with noble only as a test oracle. It was reversed: noble is audited and targets algorithmic constant time, while the in-house code was variable-time, unaudited and 2.7 to 6 times slower. Constraint that remains: noble itself says no JavaScript library can guarantee constant time (JIT, GC), and BigInt copies of secret scalars cannot be erased. Signing therefore stays on the user's device. RIPEMD-160 is `@noble/hashes/legacy` (Web Crypto has none); secp256k1 is not in Web Crypto either.
+- **ed25519 from noble, not Web Crypto.** Support for Ed25519 in Web Crypto across Bun, browsers and workerd was not verified on 2026-10-11. It may be swapped in once support is uniform. noble checks the cofactored verification equation, rippled's donna the cofactorless one.
+- **Plain core, Effect where it earns its keep (D3, revised 2026-10-11).** The first decision was Effect everywhere. Now `crypto`, `address`, `codec`, `auth`, `name` and `wallet` are plain functions that throw, and Effect carries the client (timeouts, interruption, socket bookkeeping), the passkey adapter and the MCP handlers. Adapters fail with the same error instances, so one error type serves both APIs. Reason for the split: a plain entry stays small and loads no `effect`.
+- **One npm package, four source packages (D5, D7, 2026-10-11).** The earlier shape was separate packages (`@xrp-dev/passkey`, `@xrp-dev/codemode`, then a wallet, an MCP and a core package). They were merged because MCP and Code Mode each had a tool implementation and the two diverged (argument names, signing target). A server must also not import the key package, so `verifyTransaction` and `signerMatchesAccount` live in core.
+- **The MCP server has its own JSON-RPC, no MCP SDK.** `xrp-dev/mcp` implements `initialize`, `ping`, `tools/list` and `tools/call`, with batches. `@modelcontextprotocol/sdk` is a devDependency of `packages/mcp` only, as the real client in test M01.
+- **No server-side submit.** A design of 2026-10-11 (D1) allowed one authenticated MCP `submit` tool that takes only signed blobs. It is not in this repository: the MCP server never signs or submits (`AGENTS.md`), every tool is read-only (M02), and a signed blob is sent by the caller's own code or by `PasskeyAdapter.signAndSubmit` from the browser.
+- **workerd run directly, not through `@cloudflare/vitest-pool-workers`.** That pool requires vitest `^4.1` and cannot be combined with Vitest 5, so P04 bundles a runner Worker with `bun build` and runs it with `workerd serve` (no `nodejs_compat`, `compatibilityDate` 2026-09-25), with the `workerd` devDependency of core and wallet at one version, no Miniflare.
+- **`xrpl` and `xrpl-connect` are types only.** `xrp-dev/passkey` implements xrpl-connect's `WalletAdapter` and imports only its types from optional peers; nothing of them is bundled. The key is created on the device from the PRF output, without a host (xrpl-connect has an adapter for GHOSTSIG, a hosted passkey wallet, which differs here).
+- **Only the wallet's own copies are wiped.** Zeroing covers what the wallet allocates; BigInts, strings and noble's internal buffers are out of reach (see architecture.md).
+- **Bundle size is a checked budget.** Each built entry is held to its measured size plus 3 % (`scripts/bundle-budgets.json`), because a stray top-level call in an adapter pulls the curves into `client`.
+
+## Lessons from xrpl.js and xrpl-connect
+
+| Item | Existing situation | Response |
+| --- | --- | --- |
+| Runtime switching | xrpl.js resolves Node and the browser conditionally with `@xrplf/isomorphic`; polyfills bloat on workerd | no conditional branches; Web Standard only (P02) |
+| Byte arrays | assumes `Buffer` | `Uint8Array` / `DataView` only |
+| WebSocket | uses `ws` on Node | the global `WebSocket`, replaceable in tests |
+| Bundlers | `main` / `module` are read differently by each | emit only `types` and `default` in `exports` (ESM only) |
+| Adapter | xrpl-connect declares `capabilities` on `WalletAdapter` | implement the same type; keep passkey-specific handling inside the adapter; use xrpl-connect only as a type |
+| Dependencies | xrpl-connect has xrpl.js as a peer | no runtime dependency; types of `xrpl` and `xrpl-connect` through optional peers only. Named Flags objects are refused, since converting them needs xrpl.js |

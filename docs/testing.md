@@ -1,0 +1,157 @@
+# Testing
+
+Which test proves which requirement, and the fixed vectors and oracles the tests rest on. Requirements are in [requirements.md](requirements.md). A test ID appears in the `describe` or `it` title of the file named here.
+
+## Layers and runtimes
+
+| Layer | Proves | Files | Run |
+| --- | --- | --- | --- |
+| P | portability: no Node traces in a bundle, plain entries load no `effect`, the same results on workerd | `packages/core/test/portability.test.ts`, `packages/wallet/test/portability.test.ts` (runners in `portability/runner.ts`; the bundling helper `packages/core/test/bundle.ts`, which wallet's test shares) | `vp test` |
+| W | library behavior: fixed vectors, differential tests against xrpl.js's libraries, property tests | `packages/core/test`, `packages/wallet/test/wallet.test.ts` | `vp test`, and the same files under `bun test` |
+| K | the passkey adapter | `packages/wallet/test/passkey.test.ts` | `vp test` |
+| M | the MCP registry and stdio server | `packages/mcp/test/registry.test.ts`, `stdio.test.ts` | `vp test` |
+| S | the skills' frontmatter and code blocks | `test/skills.test.ts` | `bun test` |
+
+`bun run test` runs `vp test` in every package; `bun run test:bun` runs core, wallet and the root `test/` under Bun (Bun 1.4). Tests import `vite-plus/test` so one file runs under both. Tests reach `xrp-dev/*` through `packages/core/dist`, built first by both scripts.
+
+workerd (P04): the test bundles a runner Worker with `bun build` and runs it with `workerd serve` (`packages/core/test/workerd.ts`), passing it the fixed vectors and expected values produced on the host from xrpl.js's libraries; it expects 0 failures.
+
+## Oracles
+
+DevDependencies only; none is a runtime dependency (P02 fails on one in a bundle).
+
+| Oracle | Version range | Used for |
+| --- | --- | --- |
+| `ripple-binary-codec` | `^2.11.0` | codec encode / decode, signing blobs, definitions |
+| `ripple-keypairs` | `^3.1.0` | seeds, keys, signatures |
+| `ripple-address-codec` | `^5.0.1` | addresses and X-addresses |
+| `@xrplf/secret-numbers` | `^3.0.0` | Secret Numbers |
+| `fast-check` | `^4.11.0` | property tests |
+| Wycheproof `ecdsa_secp256k1_sha256`, `ed25519` | vendored | W-E02 |
+| RFC 8032 section 7.1 | vendored | W-E01 |
+
+Vendored vectors live in `packages/core/test/vectors/`; its `README.md` records the source commit and license of each file.
+
+## Fixed vectors
+
+These values are asserted in the tests named in the last column.
+
+| Input | Expected | Test |
+| --- | --- | --- |
+| SHA-256("abc") | `ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad` | `crypto.test.ts` |
+| SHA-512("abc") | `ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f` | `crypto.test.ts` |
+| RIPEMD-160("") / ("abc") | `9c1185a5c5e9fc54612808977ee8f548b2258d31` / `8eb208f7e05d987a9b044a8e98c6b087f15a0bfc` | `crypto.test.ts` |
+| seed `snoPBrXtMeMyMHUVTgbuqAfg1SUTb` (secp256k1) | public key `0330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD020`, address `rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh` | `address.test.ts`, `wallet.test.ts` |
+| entropy of 16 zero bytes (ed25519) | seed `sEdSJHS4oiAdz7w2X2ni1gFiqtbJHqE`, address `r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7` | `wallet.test.ts` |
+| `rHb9…` with tag 12345, mainnet | `XVPcpSm47b1CZkf5AkKM9a84dQHe3mTAxgxfLw2qYoe7Boa` | `address.test.ts` |
+| `rHb9…` without tag, testnet | `TVK3SYvMLZR6rEtLDZh3saYHaqFSeMpn3Dz7EsmQC63VUwh` | `address.test.ts` |
+| Secret Numbers `570521-598543-265488-209520-212450-201006-286214-581400` | secp256k1 (default, as xrpl.js and Xaman): `rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh`; ed25519 (the default of `Account` in `@xrplf/secret-numbers`): `rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf`; last block `581401` is a checksum error | `wallet.test.ts` |
+| `definitions.json` | SHA-256 `fde3c253d21e10f2507b8c0062763cd04c94abb2aab01e0e18db83fe51cc46e7` | W-K12 |
+
+## Tests by ID
+
+### P: portability
+
+| ID | Proves | Method |
+| --- | --- | --- |
+| P02 | no Node traces in an entry: a bundle has no `node:`, `require(`, `Buffer`, `process.`, and no test oracle | bundles each entry for the browser and scans the output. Core: `crypto`, `address`, `codec`, `client`, `effect/index`, `index`, `auth`, `name`, `name-server`, `xahau`; wallet: `index`, `effect`, `passkey`. `mcp` and `x402` are not covered |
+| P03 | the plain entries (core: `crypto`, `address`, `codec`, `auth`, `name`; wallet: `index.ts` only) import no `effect` | bundles each with `effect` external |
+| P04 | the fixed vectors and differential cases give the same results on workerd | runner Worker under `workerd serve`, 0 failures |
+
+The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typecheck`, makes a Node global a type error; no test carries an ID for it.
+
+### W: core
+
+| ID | Proves | Input and oracle |
+| --- | --- | --- |
+| W-C01 | SHA-256, SHA-512, `sha512Half` | the fixed vectors; `sha512Half` is the first 32 bytes of SHA-512 |
+| W-C02 | RIPEMD-160 | fixed reference vectors |
+| W-C03 | Base58 round trip, leading zero bytes | property test |
+| W-C04 | Base58Check tampering is detected | one changed character gives `bad_checksum` |
+| W-E01 | ed25519 known answers | RFC 8032 section 7.1 |
+| W-E02 | invalid input is rejected | Wycheproof verdicts for secp256k1 and ed25519 |
+| W-E03 | known answers and rippled canonicality | pinned secp256k1 vector; mutated DER, out-of-range r / s, lengths outside 8 to 72, high-S all fail verification; small-order ed25519 key and S ≥ L fail |
+| W-E04 | shape of secp256k1 signatures | deterministic (RFC 6979), low-S; a high-S signature does not verify |
+| W-E05 | out-of-range keys | 0, a private key ≥ n, a point off the curve give `CryptoError` |
+| W-A01 | address from a public key | the genesis key; ripple-keypairs fixtures |
+| W-A02 | X-address round trip | the fixed vectors; with and without tag, both networks; differential against ripple-address-codec |
+| W-A03 | invalid addresses are rejected | wrong length, characters outside the alphabet, checksum mismatch, a seed given as an address |
+| W-K01 | serialization matches xrpl.js byte for byte | every transaction of `codec-fixtures.json`: encode and decode round trip |
+| W-K02 | random transactions match | fast-check generators against ripple-binary-codec, 3000 runs |
+| W-K03 | field order | reordering input keys does not change the output |
+| W-K04 | variable-length prefix boundaries | 192, 193, 12,480, 12,481, 918,744 give 1, 2, 2, 3, 3 bytes; 918,745 is an error |
+| W-K05 | XRP amounts | limits at 10^17 drops; negatives and decimals are errors |
+| W-K06 | issued-currency amounts | matches the oracle; too many digits and out-of-range exponents are errors |
+| W-K07 | currency codes | `USD` placement, 40-digit hex, `XRP` as an issued currency is an error |
+| W-K08 | unknown fields and type mismatches | `unknown_field`, `bad_type`; never dropped |
+| W-K09 | serialization for signing | starts with `53545800`, no `TxnSignature`, matches the oracle |
+| W-K10 | serialization for multi-signing | starts with `534D5400`, ends with the signer's AccountID, matches the oracle |
+| W-K11 | transaction hash | matches the fixture's hash |
+| W-K12 | the definitions snapshot is the pinned one | SHA-256 of `definitions.json`; every field, enum value and result code of the pinned ripple-binary-codec is in it |
+| W-K13 | every serialized field type | a sample of each type per field in `definitions.json`, matching the oracle; fails when a type has no sample |
+| W-K14 | Number | matches the oracle in encode and decode; rounding near 2^63, 10^18; invalid strings and short data are errors |
+| W-K15 | Int32 | matches the oracle including both ends; out of range, decimals, strings are errors |
+| W-K16 | MPT amounts and Issue | 0 to 2^63−1 matches the oracle; negatives, decimals, 2^63, extra keys, wrong-length IDs are errors; decode rejects a negative sign, extra flags, out-of-range values |
+| W-K17 | real transactions of the newer types | VaultCreate, VaultDeposit, LoanSet, MPTokenIssuanceCreate, MPT Payment, OfferCreate, Loan and Vault entries match the oracle |
+| W-K18 | `FeeAmountDelta` is a signed XRP delta | matches the oracle's `SignedAmount` |
+| W-R01 | shape of the RPC request | a fake `fetch` receives a POST of `{ method, params: [params] }` |
+| W-R02 | errors inside a 200 response | `result.status = "error"` is `rippled_error`; a missing result is `no_result` |
+| W-R03 | deadline and body size | no response errors at `timeoutMs`; a body over the cap errors before it is read in full |
+| W-R04 | WebSocket request matching | out-of-order replies are matched by id; a disconnect errors every pending request |
+| W-R05 | `autofill` | with a fake client: Fee from the node, Sequence from `account_info`, LastLedgerSequence from the current ledger; fields already set are kept |
+
+### W: wallet
+
+| ID | Proves | Method |
+| --- | --- | --- |
+| W-W01 | keys from a seed (both algorithms) | fixed vectors; ripple-keypairs |
+| W-W02 | secp256k1 signing | deterministic; matches ripple-keypairs; low-S; `verifyTransaction` is true |
+| W-W03 | ed25519 signing | signs the serialization itself, not a hash; matches ripple-keypairs |
+| W-W04 | multi-signing | `SigningPubKey` empty, signature in `Signers`; same blob as xrpl.js's multisign |
+| W-W05 | Secret Numbers | fixed vectors, per-block checksums, the position of a wrong block in the error, round trip, differential against `@xrplf/secret-numbers` |
+| W-W06 | derivation from a PRF output | the same output gives the same address, a one-bit difference another, a different salt another; HKDF matches `crypto.subtle.deriveBits` |
+| W-W07 | secrets do not leak | `JSON.stringify(wallet)`, `String(wallet)` and error messages contain neither the seed nor the private key hex |
+| W-W08 | `destroy()` | all private-key bytes are 0 and `sign` fails with `destroyed` |
+
+### K: passkey adapter
+
+| ID | Proves |
+| --- | --- |
+| K02 | `isAvailable()` is false when `navigator.credentials` is missing or there is no PRF result |
+| K03 | connect and sign: a fake `credentials.get` returns a fixed PRF output; the address matches W-W06 and the `tx_blob` verifies |
+| K04 | after `disconnect` the key is forgotten: `getAccount()` is null and `sign` fails |
+| K05 | the adapter runs under the real xrpl-connect `WalletManager` |
+| K06 | a WebAuthn call waits for the window's focus (Firefox refuses it without) |
+
+### M: MCP
+
+| ID | Proves | Method |
+| --- | --- | --- |
+| M01 | a real MCP client can list and call the tools | `@modelcontextprotocol/sdk` client, `tools/list`, `tools/call` |
+| M02 | every tool is read-only | `annotations.readOnlyHint === true` on each tool |
+| M03 | no tool takes a key | no schema key names a seed, secret, private key, entropy or PRF |
+| M04 | the stdio server starts | `bin/mcp.ts` as a child process answers `initialize` and `tools/list` |
+| M05 | invalid input | a schema violation is JSON-RPC `-32602` and the handler is not called |
+| M08 | stdio offers no `submit` | the `tools/list` of M04 has no `submit` |
+
+### S: skills
+
+| ID | Proves | Method |
+| --- | --- | --- |
+| S00 | the expected skills exist | `skills/` is searched |
+| S01 | frontmatter | `name` matches the directory name and a `description` exists |
+| S02 | code blocks run | each `ts` block of `SKILL.md` is type-checked and run with `test/snippet.ts` against `test/fake-rippled.ts` |
+
+## Tests without an ID
+
+| File | Proves |
+| --- | --- |
+| `packages/wallet/test/zeroing.test.ts` | key, entropy and PRF output the wallet allocates leave no live copy (architecture.md, Plain implementation) |
+| `packages/core/test/public-api.test.ts`, `plain-contracts.test.ts` | each module's plain functions and the Promise client return a value or throw their own error class (`plain-contracts`: which reason); the Effect adapters agree with them and keep the cause |
+| `packages/wallet/test/wallet-plain.test.ts` | the plain `Wallet` is synchronous except the PRF path |
+| `packages/core/test/client-promise.test.ts`, `test/ws-client.test.ts` | the Promise client, `submitAndWait`, and the WebSocket client against a real socket (Bun only) |
+| `packages/core/test/verify.test.ts` | `verifyTransaction`, `signerMatchesAccount`, `publicKeyToAddress` |
+| `packages/core/test/auth.test.ts`, `name.test.ts` | sign-in challenge and login verification; name rules and server helpers |
+| `packages/core/test/xahau.test.ts` | Xahau definitions and `autofill` with them |
+| `packages/x402/test/gate.test.ts` | the x402 gate: payment requirement, invoice binding, settlement |
+| `test/readme.test.ts` | each README example fenced `ts run` type-checks and runs with `test/snippet.ts` against `test/fake-rippled.ts` |

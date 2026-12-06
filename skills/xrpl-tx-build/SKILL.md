@@ -10,7 +10,7 @@ Flow: **build JSON → autofill → sign (user's side) → submit → confirm va
 ## Rules
 
 - Never ask for, accept, or paste a seed, secret numbers or private key in the AI chat. Sign in the user's wallet, or in code the user runs locally. The agent only ever sees public data and signed blobs.
-- A submit step (the app's `/mcp` `submit` tool, or your own code) takes a **signed `tx_blob` only**. `xrp-dev/mcp` has no `submit`; its `prepare_*` tools return an unsigned `tx_json`. Nothing here signs or takes keys.
+- A submit step (your own submit endpoint or code) takes a **signed `tx_blob` only**. `xrp-dev/mcp` has no `submit`; its `prepare_*` tools return an unsigned `tx_json`. Nothing here signs or takes keys.
 - Amounts: XRP is a string of drops (`"1000000"` = 1 XRP). Issued currency is `{ currency, issuer, value }` with `value` a decimal string.
 - `submit` returning `tesSUCCESS` only means "applied to the open ledger". It is final only after `tx` reports `validated: true`.
 
@@ -56,12 +56,12 @@ for (const tx of [payment, trustSet, offerCreate]) {
 
 ## 2. Sign, submit, confirm
 
-Signing happens where the key lives. A real wallet comes from the Passkey app (`await Wallet.fromPrf`) or from the user's own local code (`Wallet.fromSeed`, seed read from their environment, never from chat). The random wallet below is only for a self-contained example.
+Signing happens where the key lives. A real wallet is a passkey wallet (`Wallet.fromPrf` / `PasskeyAdapter`) or comes from the user's own local code (`Wallet.fromSeed`, seed read from their environment, never from chat). The random wallet below is only for a self-contained example.
 
 `submitAndWait` submits and then does the confirming for you:
 
 - It looks `tx` up by hash until `validated: true`, then reads `meta.TransactionResult` into `transaction_result` (`tesSUCCESS` = done; any `tec*` code was applied but failed and still consumed the fee, so it resolves: check the field).
-- It rejects with `ClientError`: `rejected` (`tem`, `tef`, `tel`: the node refuses it for good; except `tefALREADY` and `tefPAST_SEQ` on a resubmission, which look the transaction up by hash and resolve with the ledger's result), `expired` (the validated ledger is past `LastLedgerSequence` and the transaction is not in it: re-autofill and re-sign with a fresh `LastLedgerSequence`), `timeout` (`timeoutMs` bounds the whole call; errors while polling are retried until then) or `aborted`.
+- It rejects with `ClientError`: `rejected` (`tem`, `tef`, `tel`: `tel` is only a local, temporary refusal by that node, but `submitAndWait` still rejects it, so resubmit the same blob later or to another node; `tem` and `tef` are final; except on a resubmission: `tefALREADY`, `tefPAST_SEQ` and, with a Ticket, `tefNO_TICKET` look the transaction up by hash and resolve with the ledger's result, and `tefPAST_SEQ` / `tefNO_TICKET` are `rejected` only when it is still not validated 5 validated ledgers later or past `LastLedgerSequence`: another transaction used the Sequence or Ticket), `expired` (the validated ledger is past `LastLedgerSequence` and the transaction is not in it: re-autofill and re-sign with a fresh `LastLedgerSequence`), `timeout` (`timeoutMs` bounds the whole call; errors while polling are retried until then) or `aborted`.
 - The ledger index is read **before** the lookup, so a transaction validated in between is not reported as expired.
 
 ```ts

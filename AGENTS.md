@@ -1,22 +1,29 @@
 # xrp-dev
 
-XRPL SDK for workerd, Bun, browsers and Node, published as one npm package, `xrp-dev`. `packages/core` is the published package; `packages/wallet`, `packages/mcp` and `packages/x402` are private sources that `packages/core/scripts/assemble.ts` copies into core's `dist/` (`xrp-dev/wallet`, `xrp-dev/passkey`, `xrp-dev/mcp`, `xrp-dev/x402`). Design: [docs/design-document.html](docs/design-document.html). License: MIT.
+XRPL SDK for workerd, Bun, browsers and Node, published as one npm package, `xrp-dev`. `packages/core` is the published package; `packages/wallet`, `packages/mcp` and `packages/x402` are private sources that `packages/core/scripts/assemble.ts` copies into core's `dist/` (entries: `docs/architecture.md`, Build and dist). Docs: [requirements](docs/requirements.md), [architecture](docs/architecture.md), [tech](docs/tech.md), [testing](docs/testing.md), [maintenance](docs/maintenance.md). License: MIT.
 
 ## Boundary
 
-- Only `packages/wallet` holds keys; `xrp-dev`'s main entry keeps just the raw primitives the wallet builds on (`crypto`'s `sign` / `getPublicKey` / `addScalars` / `isValidPrivateKey`, the seed codecs in `address`). No API accepts or returns seeds or private keys outside the wallet; the MCP server reads and prepares, never signs or submits.
-- A package imports only its dependencies, never another package's `src/`. Consumers (the apps that use `xrp-dev`) are not referenced from here; the one exception is the planning note `docs/shared-account-plan.md`, and `wallet.test.ts` names two apps only as the pinned inputs of their frozen derivations.
+- Only `packages/wallet` holds keys; no API outside it accepts or returns a seed or private key, and the MCP server never signs or submits (`docs/requirements.md`, Boundaries).
+- A package imports only its dependencies, never another package's `src/`. Consumers (the apps that use `xrp-dev`) are not referenced from here; the one exception is the shared-account plan in `ROADMAP.md`, and `wallet.test.ts` names two apps only as the pinned inputs of their frozen derivations.
 - Secrets never go into the repo; releases are keyless (below).
+
+## Docs
+
+- Read `AGENTS.md`, then only the matching `docs/*`: what ships in `docs/requirements.md`, duties and frozen specs in `docs/architecture.md`, stack choices and rejected options in `docs/tech.md`, which test proves what in `docs/testing.md`, the release procedure in `docs/maintenance.md`; planned work in `ROADMAP.md`.
+- Intent lives in `docs/`; runtime facts live in code, manifests and CI. When they disagree the code wins: fix the doc in the same change.
+- Adding or removing a requirement is a human decision; syncing a doc to the code is not.
 
 ## Conventions
 
-- Layering (plain core, Effect adapters, the client, the wallet, dist): `docs/layering.md`. Read it before touching `src/effect/*`, `packages/wallet/src/effect.ts` or the return type of a public entry.
-- Key derivation constants (`packages/wallet/src/prf.ts`) are frozen per version: changing one changes every address derived from a passkey. Apps with their own scheme pass `derivation`; a new scheme needs a pinned vector from an independent oracle.
+- Layering (plain core, Effect adapters, the client, the wallet, dist): `docs/architecture.md` (Layering). Read it before touching `src/effect/*`, `packages/wallet/src/effect.ts` or the return type of a public entry.
+- Never change the key derivation constants in `packages/wallet/src/prf.ts`; rules in `docs/architecture.md` (Signing, Passkey).
 - `signingRefusal` messages of `xrp-dev/wallet` stay Japanese: they are behavior, covered by tests.
-- Tests check behavior; no tests of types, wiring or mirrors of the implementation.
-- Review judgement rules (types, comments, tests): `CODING_STANDARDS.md`.
-- A change updates `CHANGELOG.md` under the next version heading in the same commit (the pre-commit hook checks it; `SKIP_CHANGELOG=1` when no user could notice).
-- Not independently audited as a whole: the READMEs keep their warning until a third party has reviewed the codec, address, wallet and MCP code.
+- Types say only what the runtime checks: an answer from a node, a server or a hand-written client is `unknown` until a guard narrows it, and failure is the library's error; no `as T` on it. A type assertion carries its reason at that line and lives in one guard. An adapter's declared error type is true (`lift(CodecError)(f)`: `f` throws nothing else).
+- Comments say why, never narrate a change ("now", "no longer", "was"); history is in the commit and `CHANGELOG.md`. A sentence naming a mechanism (Effect, WebCrypto, a peer dependency) is re-read when the mechanism changes. Plain functions "throw", Effect entries "fail", the Promise client "rejects".
+- Tests check behavior; no tests of types, wiring or mirrors of the implementation. A test added with a fix fails without the fix.
+- A change updates `CHANGELOG.md` under the next version heading in the same commit, with what a user sees or must do (the pre-commit hook only checks the file changed; `SKIP_CHANGELOG=1` when no user could notice). Bundle sizes in it come from `scripts/check-bundles.ts`.
+- The READMEs keep their not-audited warning (`docs/requirements.md`, Boundaries).
 
 ## Verify
 
@@ -26,6 +33,4 @@ XRPL SDK for workerd, Bun, browsers and Node, published as one npm package, `xrp
 
 ## Release
 
-Keyless (npm trusted publishing over OIDC, `.github/workflows/publish.yml`). Bump `version` in the four `packages/*/package.json` (the bin inlines mcp's version, wallet depends on core's), add `## <version> (date)` to `CHANGELOG.md` (a heading still saying `unreleased` fails `plan`), push to `main`. `plan` publishes only when npm lacks that exact version; `verify` packs and checks the tarball and uploads it; the `npm-publish` environment's reviewers gate the publish job, which publishes that exact tarball (no rebuild), tags `v<version>` and creates a GitHub Release from the CHANGELOG section; until 1.0 every release goes to dist-tag `latest`, from 1.0 a prerelease id picks it (`alpha`, `beta`, else `next`). A ruleset on `main` blocks force-push and deletion and requires the `check` CI job (admin bypass: direct pushes still work); `v*` tags are immutable. Agents never run `npm publish`.
-
-First publish only, by hand with a `dayjobdoor`-owned npm account (the first publisher becomes the maintainer): `npm whoami`, `mise run dryrun`, then `cd packages/core && npm publish --access public --tag latest`, then `npm trust github` for repo `dayjobdoor/xrp-dev` and workflow `publish.yml` (npm >= 11.15).
+Keyless, through `publish.yml`; agents never run `npm publish`. Procedure: `docs/maintenance.md`.
