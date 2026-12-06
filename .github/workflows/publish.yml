@@ -2,7 +2,7 @@
 # packages/*/package.json that ship (core, wallet, mcp, x402), add its CHANGELOG.md heading, push to
 # main. The `plan` job publishes only when npm does not have that exact version yet, so re-runs and ordinary pushes
 # are no-ops. The `npm-publish` environment's required reviewers gate the publish job, after the tests passed.
-# Setup: AGENTS.md "Release" (first publish by hand, then `npm trust github`). The workflow file name must stay
+# Setup: docs/maintenance.md (first publish by hand, then `npm trust github`). The workflow file name must stay
 # `publish.yml`: it is part of the trust configuration on npmjs.com.
 name: Publish
 

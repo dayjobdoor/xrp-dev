@@ -1,4 +1,4 @@
-// Preloaded into the README snippets (test/readme.test.ts): a rippled that answers every JSON-RPC call offline, so an example
+// Preloaded into the README and skill snippets (test/snippet.ts): a rippled that answers every JSON-RPC call offline, so an example
 // that talks to "testnet" runs as written.
 const answers: Record<string, object> = {
   ping: {},
