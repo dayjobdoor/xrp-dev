@@ -220,6 +220,8 @@ class MemoryInvoices implements InvoiceStore {
     const now = Date.now();
     if (this.map.size >= MAX_MEMORY_INVOICES) {
       for (const [id, item] of this.map) if (item.expiresAtMs <= now) this.map.delete(id);
+      // A claim kept after an unknown settlement is never released, so expired ones go here too.
+      for (const [id, until] of this.claims) if (until <= now) this.claims.delete(id);
       // Still full: drop the oldest (Map keeps insertion order) so unauthenticated 402s cannot grow memory without bound.
       while (this.map.size >= MAX_MEMORY_INVOICES) this.map.delete(this.map.keys().next().value as string);
     }
@@ -443,6 +445,7 @@ export async function chargeOnDelivery<E extends GateEnv>(
   gate: PaymentGate<E>,
   produce: () => Promise<JsonRecord | Response>,
 ): Promise<Response> {
+  // The cast: the map is keyed by gate, and `requirePayment` stores the internals of that gate's own `E`.
   const internals = gateInternals.get(gate) as GateInternals<E> | undefined;
   if (!internals) throw new Error("chargeOnDelivery needs a gate made by requirePayment");
   if (internals.settled(c)) throw new Error("chargeOnDelivery: this gate is also mounted as middleware on the route and has already settled the request; use one or the other");
@@ -488,8 +491,10 @@ async function finishSettle<E extends GateEnv>(c: Context<E>, next: () => Promis
     const transient = transientFailure(err, "settle");
     if (transient) return transientResponse(c, transient);
     keepClaim.add(c);
-    if (err instanceof FacilitatorHttpError && isRecord(err.body) && err.body.settlementAttempted === true) {
-      return settlementUnknown(c, err);
+    // A facilitator answer the gate cannot read (`invalid_settlement_response`) says as little as one that names the
+    // settlement attempted: both are 409, like a malformed answer from a custom facilitator.
+    if ((err instanceof FacilitatorHttpError && isRecord(err.body) && err.body.settlementAttempted === true) || messageOf(err) === "invalid_settlement_response") {
+      return settlementUnknown(c, err instanceof FacilitatorHttpError ? err : undefined);
     }
     return c.json(
       { error: `settle_http_error:${messageOf(err)}`, reason: "settlement_status_unknown", retryable: false, phase: "settle", settlementAttempted: true },
@@ -796,8 +801,8 @@ function canonical(value: unknown): string {
 function sortKeys(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortKeys);
   if (!isRecord(value)) return value;
-  const out: JsonRecord = {};
-  for (const key of Object.keys(value).sort()) out[key] = sortKeys(value[key]) as JsonValue;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(value).sort()) out[key] = sortKeys(value[key]);
   return out;
 }
 

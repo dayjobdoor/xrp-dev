@@ -382,6 +382,16 @@ describe("settlement result", () => {
     expect(await res.text()).not.toContain("secret");
   });
 
+  it("answers 409 when the built-in facilitator cannot read the settle answer (success without a transaction)", async () => {
+    // createFacilitator throws this for `{ success: true }` with no transaction.
+    const { facilitator } = stub({ settle: async () => Promise.reject(new Error("invalid_settlement_response")) });
+    const app = new Hono<Env>();
+    app.use("/r", gateFor(facilitator));
+    app.get("/r", (c) => c.text("ok"));
+    const res = await app.request("/r", { headers: { [SIG]: await pay(app, "/r") } });
+    expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([409, "settlement_status_unknown"]);
+  });
+
   it("keeps the claim when the settlement state is unknown, so another signed payment cannot settle the invoice", async () => {
     let settles = 0;
     const { facilitator } = stub({ settle: async () => (settles++, { success: true, transaction: "" }) });
