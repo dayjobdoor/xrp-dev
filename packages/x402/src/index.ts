@@ -39,7 +39,12 @@ export type InvoiceStore = {
    * MUST implement it (Redis: `SET key 1 NX EX ttl`), or two processes can both deliver one payment.
    */
   claim?(invoiceId: string, params: { ttlSeconds: number }): Promise<boolean> | boolean;
-  /** Optional: drop a claim when the request ends, so a failed attempt can be retried before the TTL. */
+  /**
+   * Optional: drop a claim when the request ends, so a failed attempt can be retried before the TTL. The gate does
+   * not call it after a settlement whose outcome is unknown: that claim stays for the whole invoice lifetime (the gate
+   * claims with the invoice's TTL) so no other signed payment for the invoice can settle a second time, and the same
+   * signature cannot be retried either; the client asks for a new invoice. A store without `claim` cannot hold it.
+   */
   release?(invoiceId: string): Promise<void> | void;
 };
 
@@ -50,22 +55,13 @@ export type PaymentOption = {
   extra?: JsonRecord;
 };
 
-type VerifyResult = {
-  isValid: boolean;
-  invalidReason?: string;
-  payer?: string;
-  extensions?: JsonRecord;
-};
+type VerifyResult =
+  | { isValid: true; payer?: string; extensions?: JsonRecord }
+  | { isValid: false; invalidReason?: string; payer?: string; extensions?: JsonRecord };
 
-type Settlement = {
-  success: boolean;
-  transaction?: string;
-  network?: string;
-  payer?: string;
-  errorReason?: string;
-  extensions?: JsonRecord;
-  paymentResponseHeader?: string;
-};
+type Settlement =
+  | { success: true; transaction: string; network?: string; payer?: string; extensions?: JsonRecord; paymentResponseHeader?: string }
+  | { success: false; errorReason?: string; network?: string; payer?: string; extensions?: JsonRecord };
 
 export type X402SettlementContext = {
   invoiceId: string;
@@ -126,7 +122,7 @@ type GateConfig = {
   params: RequirePaymentOptions;
   facilitator: Facilitator;
   invoices: InvoiceStore;
-  ttl: number;
+  invoiceTtlSeconds: number;
   scheme: string;
   network: string;
   asset: string;
@@ -138,6 +134,7 @@ type GateConfig = {
 /** What `chargeOnDelivery` needs from a gate. Kept off the public type: a verify-only gate would deliver for free. */
 type GateInternals<E extends GateEnv> = {
   invoices: InvoiceStore;
+  invoiceTtlSeconds: number;
   verifyOnly: MiddlewareHandler<E>;
   verified(c: object): boolean;
   settled(c: object): boolean;
@@ -146,15 +143,19 @@ type GateInternals<E extends GateEnv> = {
 const gateInternals = new WeakMap<object, unknown>();
 const uncacheable = new WeakSet<object>();
 const inflight = new Map<string, object>();
+/** Requests whose settlement outcome is unknown: `withClaim` keeps their claim until it expires instead of releasing it. */
+const keepClaim = new WeakSet<object>();
 
-/** Longer than the facilitator timeout (30 s) for verify plus settle; a crashed process frees the invoice after this. */
-const CLAIM_TTL_SECONDS = 120;
+/** Per-request timeout for each facilitator call. */
+const FACILITATOR_TIMEOUT_MS = 30_000;
 
 /**
  * One request at a time per invoice: in this process through `inflight`, and across processes through the store's
- * `claim` when it has one. The owner context may re-enter; a duplicate gets 409.
+ * `claim` when it has one. The owner context may re-enter; a duplicate gets 409. The claim lasts `ttlSeconds` (the
+ * invoice's own lifetime), so a settlement whose outcome is unknown blocks the invoice until it expires anyway.
+ * A crashed process therefore frees the invoice only at its expiry; the client can then ask for a new one.
  */
-async function withClaim<T>(invoices: InvoiceStore, invoiceId: string | undefined, c: Pick<Context, "json">, run: () => Promise<T>): Promise<T | Response> {
+async function withClaim<T>(invoices: InvoiceStore, ttlSeconds: number, invoiceId: string | undefined, c: Pick<Context, "json">, run: () => Promise<T>): Promise<T | Response> {
   if (!invoiceId) return run();
   const owner = inflight.get(invoiceId);
   if (owner === c) return run();
@@ -163,13 +164,13 @@ async function withClaim<T>(invoices: InvoiceStore, invoiceId: string | undefine
   let claimed = false;
   try {
     if (invoices.claim) {
-      if (!(await invoices.claim(invoiceId, { ttlSeconds: CLAIM_TTL_SECONDS }))) return c.json({ error: "payment_in_progress" }, 409);
+      if (!(await invoices.claim(invoiceId, { ttlSeconds }))) return c.json({ error: "payment_in_progress" }, 409);
       claimed = true;
     }
     return await run();
   } finally {
     inflight.delete(invoiceId);
-    if (claimed) {
+    if (claimed && !keepClaim.has(c)) {
       try {
         await invoices.release?.(invoiceId);
       } catch {
@@ -273,24 +274,18 @@ export function createFacilitator(baseUrl: string, headers: Record<string, strin
   const call = (input: string, init: RequestInit) => fetch(input, init);
 
   const requestJson = async (path: string, init: RequestInit): Promise<unknown> => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30_000);
-    try {
-      const response = await call(root + path, { ...init, signal: controller.signal });
-      const text = await response.text();
-      let json: unknown;
-      if (text) {
-        try {
-          json = JSON.parse(text);
-        } catch {
-          json = undefined;
-        }
+    const response = await call(root + path, { ...init, signal: AbortSignal.timeout(FACILITATOR_TIMEOUT_MS) });
+    const text = await response.text();
+    let json: unknown;
+    if (text) {
+      try {
+        json = JSON.parse(text);
+      } catch {
+        json = undefined;
       }
-      if (!response.ok) throw new FacilitatorHttpError(response.status, json, response.headers);
-      return json;
-    } finally {
-      clearTimeout(timer);
     }
+    if (!response.ok) throw new FacilitatorHttpError(response.status, json, response.headers);
+    return json;
   };
 
   return {
@@ -326,7 +321,7 @@ export function createFacilitator(baseUrl: string, headers: Record<string, strin
         headers: { "content-type": "application/json", ...headers },
         body: canonical(body),
       });
-      if (!isRecord(json)) throw new Error("invalid_x402_secure_requirements_response");
+      if (!isJsonRecord(json)) throw new Error("invalid_x402_secure_requirements_response");
       return json;
     },
   };
@@ -347,7 +342,8 @@ type Verified = {
  * - Only a real CORS preflight (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) skips the gate: mount
  *   `cors()` first and do not serve content from an `OPTIONS` handler.
  * - Invoices are bound to this gate's requirements and URL. A store shared by several processes must implement
- *   `InvoiceStore.claim`.
+ *   `InvoiceStore.claim`. After a settlement of unknown outcome the invoice stays claimed until it expires
+ *   (`invoiceTtlSeconds`), so it cannot be settled twice.
  */
 export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions): PaymentGate<E> {
   if (!params.facilitator && !params.facilitatorUrl) {
@@ -362,7 +358,7 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
     params,
     facilitator: params.facilitator ?? createFacilitator(params.facilitatorUrl ?? "", params.facilitatorHeaders),
     invoices: params.invoiceStore ?? new MemoryInvoices(),
-    ttl: params.invoiceTtlSeconds ?? 900,
+    invoiceTtlSeconds: params.invoiceTtlSeconds ?? 900,
     scheme: params.scheme ?? "exact",
     network: params.network,
     asset: params.asset ?? "XRP",
@@ -392,9 +388,9 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
       } catch (err) {
         return c.json({ error: `invalid_payment_signature_header:${messageOf(err)}` }, 400);
       }
-      const invoiceId = typeof payload.payload.invoiceId === "string" ? payload.payload.invoiceId : undefined;
+      const invoiceId = invoiceIdOfPayload(payload.payload);
       if (!invoiceId) return c.json({ error: "missing_invoiceId" }, 400);
-      return withClaim(invoices, invoiceId, c, async () => {
+      return withClaim(invoices, cfg.invoiceTtlSeconds, invoiceId, c, async () => {
         const issued = await invoices.get(invoiceId);
         if (!issued?.length) return c.json({ error: "unknown_invoice_id" }, 400);
         const { rows: stored, fingerprint: issuedFor } = unstamp(issued);
@@ -414,12 +410,8 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
         try {
           verify = await facilitator.verify({ paymentHeader: signature, paymentRequirements: selected });
         } catch (err) {
-          const transient = transientVerify(err);
-          if (transient) {
-            c.header("Retry-After", String(transient.retryAfter));
-            if (transient.correlationId) c.header("X-Correlation-ID", transient.correlationId);
-            return c.json(transient, 503);
-          }
+          const transient = transientFailure(err, "verify");
+          if (transient) return transientResponse(c, transient);
           return c.json({ error: `verify_http_error:${messageOf(err)}` }, 502);
         }
         if (!verify.isValid) {
@@ -437,7 +429,7 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
     };
 
   const gate = handle(true);
-  gateInternals.set(gate, { invoices, verifyOnly: handle(false), verified: (c) => cache.has(c), settled: (c) => cfg.settled.has(c) } satisfies GateInternals<E>);
+  gateInternals.set(gate, { invoices, invoiceTtlSeconds: cfg.invoiceTtlSeconds, verifyOnly: handle(false), verified: (c) => cache.has(c), settled: (c) => cfg.settled.has(c) } satisfies GateInternals<E>);
   return gate;
 }
 
@@ -462,11 +454,11 @@ export async function chargeOnDelivery<E extends GateEnv>(
   // Hold the invoice across verify, produce and settle so a duplicate request cannot run produce() a second time.
   let claimId: string | undefined;
   try {
-    claimId = decodeSignature(signature).payload.invoiceId as string | undefined;
+    claimId = invoiceIdOfPayload(decodeSignature(signature).payload);
   } catch {
     /* the gate answers a malformed header with 400 */
   }
-  return withClaim(internals.invoices, typeof claimId === "string" ? claimId : undefined, c, async () => {
+  return withClaim(internals.invoices, internals.invoiceTtlSeconds, claimId, c, async () => {
     let passed = false;
     const refused = await internals.verifyOnly(c, async () => {
       passed = true;
@@ -483,14 +475,6 @@ export async function chargeOnDelivery<E extends GateEnv>(
   });
 }
 
-/** The facilitator is the trust boundary for the ledger; the gate checks that it answered for this payment. */
-function settlementProblem(settlement: Settlement, network: string): string | undefined {
-  if (!settlement.success) return settlement.errorReason ?? "";
-  if (typeof settlement.transaction !== "string" || !settlement.transaction.trim()) return "settlement_transaction_missing";
-  if (settlement.network != null && settlement.network !== network) return "settlement_network_mismatch";
-  return undefined;
-}
-
 async function finishSettle<E extends GateEnv>(c: Context<E>, next: () => Promise<void>, cfg: GateConfig, verified: Verified): Promise<Response | void> {
   const token = decisionToken(verified.verify);
   let settlement: Settlement;
@@ -501,6 +485,9 @@ async function finishSettle<E extends GateEnv>(c: Context<E>, next: () => Promis
       ...(token ? { extensions: { [X402_SECURE]: { decisionToken: token } } } : {}),
     });
   } catch (err) {
+    const transient = transientFailure(err, "settle");
+    if (transient) return transientResponse(c, transient);
+    keepClaim.add(c);
     if (err instanceof FacilitatorHttpError && isRecord(err.body) && err.body.settlementAttempted === true) {
       return settlementUnknown(c, err);
     }
@@ -509,10 +496,18 @@ async function finishSettle<E extends GateEnv>(c: Context<E>, next: () => Promis
       502,
     );
   }
-  const problem = settlementProblem(settlement, cfg.network);
-  if (problem !== undefined) {
-    if (!settlement.success && legacyUnknown(settlement.errorReason)) return settlementUnknown(c);
-    return challenge(c, cfg, [verified.selected], `settle_failed:${problem}`);
+  if (!settlement.success) {
+    if (outcomeUnknownReason(settlement.errorReason)) {
+      keepClaim.add(c);
+      return settlementUnknown(c);
+    }
+    return challenge(c, cfg, [verified.selected], `settle_failed:${settlement.errorReason ?? ""}`);
+  }
+  // The facilitator did settle something, just not what this invoice asked for (or a custom one returned what the type
+  // forbids): a 402 here would invite a second payment on an unconsumed invoice.
+  if (typeof settlement.transaction !== "string" || !settlement.transaction.trim() || (settlement.network != null && settlement.network !== cfg.network)) {
+    keepClaim.add(c);
+    return settlementUnknown(c);
   }
   await cfg.invoices.consume(verified.invoiceId);
   const header =
@@ -520,7 +515,7 @@ async function finishSettle<E extends GateEnv>(c: Context<E>, next: () => Promis
     base64Utf8(
       canonical({
         success: true,
-        transaction: settlement.transaction ?? "",
+        transaction: settlement.transaction,
         network: settlement.network ?? cfg.network,
         payer: settlement.payer ?? "",
         ...(settlement.extensions ? { extensions: settlement.extensions } : {}),
@@ -597,7 +592,7 @@ async function challenge<E extends GateEnv>(c: Context<E>, cfg: GateConfig, exis
   const invoiceId = existing ? invoiceIdOf(existing[0]) : (params.invoiceIdFactory ?? defaultInvoiceId)();
   const reqs = existing ?? requirementsFor(cfg, invoiceId);
   const resourceUrl = resourceOf(c, params);
-  if (!existing && invoiceId) await invoices.put(invoiceId, stamp(reqs, await fingerprintOf(reqs, resourceUrl)), { ttlSeconds: cfg.ttl });
+  if (!existing && invoiceId) await invoices.put(invoiceId, stamp(reqs, await fingerprintOf(reqs, resourceUrl)), { ttlSeconds: cfg.invoiceTtlSeconds });
   let extensions: JsonRecord = {};
   if (params.x402SecurePolicyId) {
     if (!facilitator.createX402SecureRequirements) {
@@ -644,7 +639,7 @@ function decodeSignature(base64: string): {
   wire: JsonRecord;
 } {
   const data = JSON.parse(new TextDecoder().decode(base64ToBytes(base64))) as unknown;
-  if (!isRecord(data)) throw new Error("invalid_payment_payload");
+  if (!isJsonRecord(data)) throw new Error("invalid_payment_payload");
   const x402Version = asInt(data.x402Version);
   if (x402Version !== 2) throw new Error("invalid_x402_version");
   const accepted = requirementsFromWire(data.accepted);
@@ -675,34 +670,34 @@ function requirementsFromWire(data: unknown): PaymentRequirements {
 }
 
 function verifyFromWire(data: unknown): VerifyResult {
-  if (!isRecord(data) || typeof data.isValid !== "boolean") throw new Error("invalid_verify_response");
+  if (!isJsonRecord(data) || typeof data.isValid !== "boolean") throw new Error("invalid_verify_response");
   const invalidReason = asString(data.invalidReason);
   const payer = asString(data.payer);
   const extensions = isRecord(data.extensions) ? data.extensions : undefined;
-  return { isValid: data.isValid, ...(invalidReason ? { invalidReason } : {}), ...(payer ? { payer } : {}), ...(extensions ? { extensions } : {}) };
+  const common = { ...(payer ? { payer } : {}), ...(extensions ? { extensions } : {}) };
+  return data.isValid ? { isValid: true, ...common } : { isValid: false, ...(invalidReason ? { invalidReason } : {}), ...common };
 }
 
 function settlementFromWire(data: unknown): Settlement {
-  if (!isRecord(data) || typeof data.success !== "boolean") throw new Error("invalid_settlement_response");
+  if (!isJsonRecord(data) || typeof data.success !== "boolean") throw new Error("invalid_settlement_response");
   const transaction = asString(data.transaction);
   const network = asString(data.network);
   const payer = asString(data.payer);
   const errorReason = asString(data.errorReason);
   const extensions = isRecord(data.extensions) ? data.extensions : undefined;
   const paymentResponseHeader = asString(data.paymentResponseHeader);
-  return {
-    success: data.success,
-    ...(transaction ? { transaction } : {}),
-    ...(network ? { network } : {}),
-    ...(payer ? { payer } : {}),
-    ...(errorReason ? { errorReason } : {}),
-    ...(extensions ? { extensions } : {}),
-    ...(paymentResponseHeader ? { paymentResponseHeader } : {}),
-  };
+  const common = { ...(network ? { network } : {}), ...(payer ? { payer } : {}), ...(extensions ? { extensions } : {}) };
+  if (!data.success) return { success: false, ...(errorReason ? { errorReason } : {}), ...common };
+  if (!transaction) throw new Error("invalid_settlement_response");
+  return { success: true, transaction, ...(paymentResponseHeader ? { paymentResponseHeader } : {}), ...common };
 }
 
 function requirementsMatch(a: PaymentRequirements, b: PaymentRequirements): boolean {
-  return a.scheme === b.scheme && a.network === b.network && a.amount === b.amount && a.asset === b.asset && a.payTo === b.payTo && a.maxTimeoutSeconds === b.maxTimeoutSeconds && invoiceIdOf(a) === invoiceIdOf(b);
+  return a.scheme === b.scheme && a.network === b.network && a.amount === b.amount && a.asset === b.asset && a.payTo === b.payTo && a.maxTimeoutSeconds === b.maxTimeoutSeconds && invoiceIdOf(a) === invoiceIdOf(b) && issuerOf(a) === issuerOf(b);
+}
+
+function issuerOf(reqs: PaymentRequirements): unknown {
+  return isRecord(reqs.extra) ? reqs.extra.issuer : undefined;
 }
 
 function invoiceIdOf(reqs: PaymentRequirements | undefined): string | undefined {
@@ -716,26 +711,29 @@ function decisionToken(verify: VerifyResult): string | undefined {
   return typeof secure.decisionToken === "string" && secure.decisionToken ? secure.decisionToken : undefined;
 }
 
-function transientVerify(err: unknown): {
-  error: string;
-  reason: string;
-  retryable: true;
-  retryAfter: number;
-  correlationId: string;
-  phase: "verify";
-  settlementAttempted: false;
-} | undefined {
+type Transient = { error: string; reason: string; retryable: true; retryAfter: number; correlationId: string; phase: "verify" | "settle"; settlementAttempted: false };
+
+/** A facilitator refusal that says nothing was attempted in `phase` and the request can be repeated. */
+function transientFailure(err: unknown, phase: Transient["phase"]): Transient | undefined {
   if (!(err instanceof FacilitatorHttpError) || !isRecord(err.body)) return undefined;
-  if (err.body.retryable !== true || err.body.phase !== "verify" || err.body.settlementAttempted !== false) return undefined;
+  if (err.body.retryable !== true || err.body.phase !== phase || err.body.settlementAttempted !== false) return undefined;
   const reason = typeof err.body.reason === "string" && err.body.reason ? err.body.reason : "facilitator_unavailable";
   const raw = err.headers.get("Retry-After") ?? err.body.retryAfter ?? 30;
   const parsed = Number(raw);
   const retryAfter = Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : 30;
   const correlationId = String(err.headers.get("X-Correlation-ID") ?? err.body.correlationId ?? "");
-  return { error: reason, reason, retryable: true, retryAfter, correlationId, phase: "verify", settlementAttempted: false };
+  return { error: reason, reason, retryable: true, retryAfter, correlationId, phase, settlementAttempted: false };
 }
 
-function legacyUnknown(reason: string | undefined): boolean {
+function transientResponse(c: Pick<Context, "header" | "json">, transient: Transient): Response {
+  c.header("Retry-After", String(transient.retryAfter));
+  if (transient.correlationId) c.header("X-Correlation-ID", transient.correlationId);
+  return c.json(transient, 503);
+}
+
+// Not confirmed against the facilitator's source (not vendored here): these prefixes are taken to be its
+// "transaction may have been submitted" reasons, so a `success: false` carrying one means the outcome is unknown.
+function outcomeUnknownReason(reason: string | undefined): boolean {
   return typeof reason === "string" && ["submit_failed:", "submit_missing_tx_hash", "validation_failed:"].some((prefix) => reason.startsWith(prefix));
 }
 
@@ -754,8 +752,23 @@ function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function isRecord(value: unknown): value is JsonRecord {
+function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isJsonValue(value: unknown): value is JsonValue {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) return value.every(isJsonValue);
+  return isRecord(value) && Object.values(value).every(isJsonValue);
+}
+
+function isJsonRecord(value: unknown): value is JsonRecord {
+  return isRecord(value) && isJsonValue(value);
+}
+
+function invoiceIdOfPayload(payload: JsonRecord): string | undefined {
+  return typeof payload.invoiceId === "string" ? payload.invoiceId : undefined;
 }
 
 function asString(value: unknown): string | undefined {

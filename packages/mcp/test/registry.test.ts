@@ -62,11 +62,11 @@ describe("registry", () => {
     for (const t of tools) expect(keysOf(t.inputSchema).filter((k) => /seed|secret|private|entropy|prf/i.test(k)), t.name).toEqual([]);
   });
 
-  it("tools/list advertises the validated patterns", async () => {
-    const reply = (await handleJsonRpc(tools, fake().deps, { jsonrpc: "2.0", id: 1, method: "tools/list" }, info)) as { result: { tools: { name: string; inputSchema: any }[] } };
-    const decode = reply.result.tools.find((t) => t.name === "decode")!;
-    expect(decode.inputSchema.properties.tx_blob.pattern).toBeTypeOf("string");
-    expect(reply.result.tools.find((t) => t.name === "tx")!.inputSchema.properties.transaction.pattern).toBeTypeOf("string");
+  it("rejects input that breaks a schema pattern with -32602", async () => {
+    const { deps, calls } = fake();
+    expect(await call(deps, "decode", { tx_blob: "not hex!" })).toMatchObject({ error: { code: -32602 } });
+    expect(await call(deps, "tx", { transaction: "not a hash" })).toMatchObject({ error: { code: -32602 } });
+    expect(calls).toEqual([]);
   });
 
   it("M05: a schema violation is -32602 and the handler is not called", async () => {

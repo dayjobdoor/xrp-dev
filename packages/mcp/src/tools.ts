@@ -16,7 +16,7 @@ import {
 } from "xrp-dev/effect";
 import { Effect, Result, Schema as S } from "effect";
 
-/** `client(undefined)` is the transport's default network (testnet for the agent, `--network` for stdio). */
+/** `client(undefined)` is the transport's default network: testnet, or the `--network` flag of the stdio server. */
 export interface Deps {
   client(network?: Network): RpcClient | PromiseRpcClient;
 }
@@ -120,7 +120,7 @@ export const tools: readonly Tool[] = [
       tag: S.optionalKey(UInt32.annotate(d("Destination tag"))),
       test: S.optionalKey(S.Boolean.annotate(d("Test network (T... prefix); default false"))),
     }),
-    handler: ({ address, tag, test }) => classicToXAddress(address, tag ?? false, test ?? false),
+    handler: ({ address, tag, test }) => classicToXAddress({ address, tag: tag ?? false, test: test ?? false }),
   }),
   defineTool({
     name: "x_address_to_classic",

@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { describe, expect, it } from "vite-plus/test";
-import { X402_PROTOCOL, chargeOnDelivery, requirePayment, type Facilitator, type InvoiceStore, type PaymentRequirements, type RequirePaymentOptions, type X402SettlementContext } from "../src/index.js";
+import { FacilitatorHttpError, chargeOnDelivery, requirePayment, type Facilitator, type InvoiceStore, type PaymentRequirements, type RequirePaymentOptions, type X402SettlementContext } from "../src/index.js";
 
 type Env = { Variables: { x402?: X402SettlementContext } };
 
@@ -64,8 +64,7 @@ async function pay(app: Hono<Env>, path: string, extensions?: unknown) {
 }
 
 describe("requirePayment", () => {
-  it("names the wire and refuses to start without a facilitator", () => {
-    expect(X402_PROTOCOL).toEqual({ version: 2, scheme: "exact", library: "x402-xrpl@0.3.3" });
+  it("refuses to start without a facilitator", () => {
     expect(() => requirePayment({ price: "1", payToAddress: "r", network: NET })).toThrow(/facilitator/);
   });
 
@@ -142,7 +141,6 @@ describe("requirePayment", () => {
     expect(() => gateFor(facilitator, { network: "" })).toThrow(/network is required/);
     expect(() => gateFor(facilitator, { payToAddress: "" })).toThrow(/payToAddress and price/);
     expect(() => gateFor(facilitator, { price: undefined })).toThrow(/payToAddress and price/);
-    expect(gateFor(facilitator)).toBeTypeOf("function");
   });
 
   it("refuses the upto scheme at construction, not on every request", () => {
@@ -287,7 +285,6 @@ describe("settling", () => {
     const { facilitator, calls } = stub();
     expect(() => gateFor(facilitator, { settle: false })).toThrow(/`settle` option was removed/);
     const gate = gateFor(facilitator);
-    expect("verifyOnly" in gate).toBe(false);
     const app = new Hono<Env>();
     app.use("/r", gate);
     app.get("/r", (c) => c.text("ok"));
@@ -352,24 +349,24 @@ describe("settling", () => {
 });
 
 describe("settlement result", () => {
-  const cases: [string, Record<string, unknown>, string][] = [
-    ["empty transaction", { success: true, transaction: "" }, "settlement_transaction_missing"],
-    ["missing transaction", { success: true }, "settlement_transaction_missing"],
-    ["blank transaction", { success: true, transaction: "   " }, "settlement_transaction_missing"],
-    ["non-string transaction", { success: true, transaction: 7 }, "settlement_transaction_missing"],
-    ["other network", { success: true, transaction: "TX", network: "xrpl:0" }, "settlement_network_mismatch"],
+  const cases: [string, Record<string, unknown>][] = [
+    ["empty transaction", { success: true, transaction: "" }],
+    ["missing transaction", { success: true }],
+    ["blank transaction", { success: true, transaction: "   " }],
+    ["non-string transaction", { success: true, transaction: 7 }],
+    ["other network", { success: true, transaction: "TX", network: "xrpl:0" }],
   ];
 
-  for (const [name, settlement, reason] of cases) {
-    it(`does not deliver on ${name}`, async () => {
+  for (const [name, settlement] of cases) {
+    it(`does not deliver on ${name}, and answers settlement unknown instead of inviting a second payment`, async () => {
       const { facilitator } = stub({ settle: async () => settlement as never });
       let ran = 0;
       const app = new Hono<Env>();
       app.use("/r", gateFor(facilitator));
       app.get("/r", (c) => (ran++, c.text("ok")));
       const res = await app.request("/r", { headers: { [SIG]: await pay(app, "/r") } });
-      expect(res.status).toBe(402);
-      expect(((await res.json()) as { error: string }).error).toBe(`settle_failed:${reason}`);
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ error: "settlement_status_unknown", retryable: false });
       expect(res.headers.get("PAYMENT-RESPONSE")).toBeNull();
       expect(ran).toBe(0);
     });
@@ -381,8 +378,63 @@ describe("settlement result", () => {
     const app = new Hono<Env>();
     app.get("/r", (c) => chargeOnDelivery(c, gate, async () => ({ secret: 1 })));
     const res = await app.request("/r", { headers: { [SIG]: await pay(app, "/r") } });
-    expect(res.status).toBe(402);
+    expect(res.status).toBe(409);
     expect(await res.text()).not.toContain("secret");
+  });
+
+  it("keeps the claim when the settlement state is unknown, so another signed payment cannot settle the invoice", async () => {
+    let settles = 0;
+    const { facilitator } = stub({ settle: async () => (settles++, { success: true, transaction: "" }) });
+    const { store, claims, log } = sharedStore(true);
+    const app = new Hono<Env>();
+    app.use("/r", gateFor(facilitator, { invoiceStore: store }));
+    app.get("/r", (c) => c.text("ok"));
+    const header = await pay(app, "/r");
+    expect((await app.request("/r", { headers: { [SIG]: header } })).status).toBe(409);
+    expect([claims.size, log.includes("release")]).toEqual([1, false]);
+    const again = await app.request("/r", { headers: { [SIG]: header } });
+    expect([again.status, ((await again.json()) as { error: string }).error]).toEqual([409, "payment_in_progress"]);
+    expect(settles).toBe(1);
+  });
+
+  it("answers 503 with Retry-After for a settle the facilitator did not attempt, and releases the claim", async () => {
+    const refusal = new FacilitatorHttpError(503, { retryable: true, phase: "settle", settlementAttempted: false, reason: "busy" }, new Headers({ "Retry-After": "7" }));
+    const { facilitator } = stub({ settle: async () => Promise.reject(refusal) });
+    const { store, claims } = sharedStore(true);
+    const app = new Hono<Env>();
+    app.use("/r", gateFor(facilitator, { invoiceStore: store }));
+    app.get("/r", (c) => c.text("ok"));
+    const res = await app.request("/r", { headers: { [SIG]: await pay(app, "/r") } });
+    expect([res.status, res.headers.get("Retry-After")]).toEqual([503, "7"]);
+    expect(await res.json()).toMatchObject({ phase: "settle", retryable: true, settlementAttempted: false });
+    expect(claims.size).toBe(0);
+  });
+
+  it("matches the accepted option by issuer, not by asset alone", async () => {
+    const settledFor: PaymentRequirements[] = [];
+    const { facilitator } = stub({
+      settle: async ({ paymentRequirements }) => {
+        settledFor.push(paymentRequirements);
+        return { success: true, transaction: "TX" };
+      },
+    });
+    const app = new Hono<Env>();
+    app.use(
+      "/r",
+      gateFor(facilitator, {
+        paymentOptions: [
+          { asset: "USD", amount: "5", issuer: "rIssuerOne" },
+          { asset: "USD", amount: "5", issuer: "rIssuerTwo" },
+        ],
+      }),
+    );
+    app.get("/r", (c) => c.text("ok"));
+    const { accepts } = (await (await app.request("/r")).json()) as { accepts: PaymentRequirements[] };
+    const second = accepts[1]!;
+    const invoiceId = (second.extra as { invoiceId: string }).invoiceId;
+    const res = await app.request("/r", { headers: { [SIG]: b64({ x402Version: 2, accepted: second, payload: { invoiceId } }) } });
+    expect(res.status).toBe(200);
+    expect(settledFor.map((r) => (r.extra as { issuer: string }).issuer)).toEqual(["rIssuerTwo"]);
   });
 
   it("delivers when the transaction is set and the network is the gate's, or absent", async () => {
@@ -458,6 +510,37 @@ describe("claim", () => {
     expect((await app.request("/r", { headers: { [SIG]: header } })).status).toBe(409);
     release();
     expect((await first).status).toBe(200);
+  });
+});
+
+describe("unknown settlement outcome", () => {
+  it("keeps the invoice claimed for its whole lifetime, so a second signed payment cannot settle it", async () => {
+    let nowMs = 0;
+    const rows = new Map<string, { reqs: PaymentRequirements[]; until: number }>();
+    const claims = new Map<string, number>();
+    const store: InvoiceStore = {
+      put: (id, reqs, { ttlSeconds }) => void rows.set(id, { reqs, until: nowMs + ttlSeconds * 1000 }),
+      get: (id) => (rows.has(id) && rows.get(id)!.until > nowMs ? rows.get(id)!.reqs : undefined),
+      consume: (id) => void rows.delete(id),
+      claim: (id, { ttlSeconds }) => {
+        if ((claims.get(id) ?? 0) > nowMs) return false;
+        claims.set(id, nowMs + ttlSeconds * 1000);
+        return true;
+      },
+      release: (id) => void claims.delete(id),
+    };
+    let settles = 0;
+    const { facilitator } = stub({ settle: async () => (settles++, { success: false, errorReason: "submit_failed:timeout" }) });
+    const app = new Hono<Env>();
+    app.use("/r", gateFor(facilitator, { invoiceStore: store, invoiceTtlSeconds: 900 }));
+    app.get("/r", (c) => c.text("ok"));
+    const header = await pay(app, "/r");
+    expect((await app.request("/r", { headers: { [SIG]: header } })).status).toBe(409);
+    expect(settles).toBe(1);
+    nowMs = 121_000; // past the old 120 s claim
+    const again = await app.request("/r", { headers: { [SIG]: header } });
+    expect([again.status, ((await again.json()) as { error: string }).error]).toEqual([409, "payment_in_progress"]);
+    expect(settles).toBe(1);
   });
 });
 

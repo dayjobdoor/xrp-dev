@@ -39,7 +39,7 @@ describe("stdio server", () => {
     expect(byId(null)).toMatchObject({ error: { code: -32700 } });
   }, 30_000);
 
-  it("runs a computation tool without touching the network", async () => {
+  it("answers a computation tool", async () => {
     const { replies } = await talk([{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "is_valid_address", arguments: { address: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh" } } }]);
     expect(replies[0].result.content[0].text).toBe("true");
   }, 30_000);
@@ -47,12 +47,6 @@ describe("stdio server", () => {
   it("answers a final message that has no trailing newline", async () => {
     const { replies } = await talk([{ jsonrpc: "2.0", id: 7, method: "ping" }], [], "");
     expect(replies).toEqual([{ jsonrpc: "2.0", id: 7, result: {} }]);
-  }, 30_000);
-
-  it("rejects an unknown --network", async () => {
-    const { code, err } = await talk([], ["--network", "moonnet"]);
-    expect(code).toBe(2);
-    expect(err).toContain("usage");
   }, 30_000);
 
   it.each([
@@ -64,7 +58,7 @@ describe("stdio server", () => {
     expect(JSON.parse(replies[0].result.content[0].text).url).toBe(PUBLIC_RPC_URLS[network as "mainnet" | "testnet"]);
   }, 30_000);
 
-  it.each([["--netwrok", "mainnet"], ["--network"], ["mainnet"]])("exits 2 on the bad arguments %j instead of serving testnet", async (...args) => {
+  it.each([["--netwrok", "mainnet"], ["--network", "moonnet"], ["--network"], ["mainnet"]])("exits 2 on the bad arguments %j instead of serving testnet", async (...args) => {
     const { code, err } = await talk([], args);
     expect(code).toBe(2);
     expect(err).toContain("usage");
