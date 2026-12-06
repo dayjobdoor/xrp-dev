@@ -9,6 +9,8 @@ import { Effect } from "effect";
 import type { SubmittableTransaction } from "xrpl";
 import type { AccountInfo, ConnectOptions, NetworkInfo, ReconnectOptions, SignedMessage, SignedTransaction, SubmittedTransaction, WalletAdapter, WalletCapabilities } from "xrpl-connect";
 
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+
 /** The xrpl-connect types a consumer of this adapter needs. Type-only: no runtime dependency on xrpl-connect. */
 export type { AccountInfo, ConnectOptions, NetworkInfo, SignedMessage, SignedTransaction, SubmittedTransaction, WalletAdapter, WalletCapabilities } from "xrpl-connect";
 export type { SubmittableTransaction } from "xrpl";
@@ -83,6 +85,7 @@ const prfFirst = (credential: Credential | null): Uint8Array | undefined => {
 const signedResult = (signed: TxJson) => {
   const signature = signed.TxnSignature;
   if (typeof signature !== "string") throw new PasskeyError("the signed transaction carries no TxnSignature");
+  // The cast: xrpl's SubmittableTransaction is a closed union of known shapes; the blob was encoded from `signed`, so it is one.
   return { tx_json: signed as unknown as SubmittableTransaction, signature };
 };
 
@@ -121,6 +124,7 @@ const walletOpts = (algorithm: Algorithm, derivation?: PrfDerivation) => ({
 });
 
 type PkcStatics = { getClientCapabilities?: () => Promise<Record<string, boolean>>; signalUnknownCredential?: (o: { rpId: string; credentialId: string }) => Promise<void> };
+// The cast: lib.dom does not declare the newer statics; each one is feature-checked before it is called.
 const pkc = () => (globalThis as { PublicKeyCredential?: PkcStatics }).PublicKeyCredential;
 
 const prfSupportCache = new WeakMap<object, boolean>();
@@ -151,13 +155,13 @@ const addressMatchesKey = (address: string, publicKey: string): boolean =>
  * refused the call (no focus, no active tab). Naming only the first hid the others from the user and from bug reports.
  */
 const dismissed = (cause: unknown) => {
-  const reason = (cause as { message?: unknown } | null)?.message;
+  const reason = isRecord(cause) ? cause.message : undefined;
   return typeof reason === "string" && reason !== "" ? `the passkey prompt was dismissed or timed out (${reason})` : "the passkey prompt was dismissed or timed out";
 };
 
 /** Rethrows a WebAuthn rejection; `NotAllowedError` becomes a `PasskeyError`. */
 const rethrowCeremony = (cause: unknown): never => {
-  if ((cause as { name?: unknown } | null)?.name === "NotAllowedError") throw new PasskeyError(dismissed(cause), { cause });
+  if (isRecord(cause) && cause.name === "NotAllowedError") throw new PasskeyError(dismissed(cause), { cause });
   throw cause;
 };
 
@@ -222,7 +226,7 @@ export const registerPasskey = async (opts: {
   ).catch(rethrowCeremony);
   if (!isPublicKeyCredential(credential)) throw new PasskeyError("passkey was not created");
   const credentialId = new Uint8Array(credential.rawId);
-  const rpId = opts.rp.id ?? (globalThis as { location?: { hostname?: string } }).location?.hostname;
+  const rpId = opts.rp.id ?? globalThis.location?.hostname;
   const drop = async (error: unknown): Promise<never> => {
     if (rpId) await pkc()?.signalUnknownCredential?.({ rpId, credentialId: toBase64url(credentialId) }).catch(() => undefined);
     throw error;

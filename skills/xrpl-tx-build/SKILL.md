@@ -14,7 +14,7 @@ Flow: **build JSON → autofill → sign (user's side) → submit → confirm va
 - Amounts: XRP is a string of drops (`"1000000"` = 1 XRP). Issued currency is `{ currency, issuer, value }` with `value` a decimal string.
 - `submit` returning `tesSUCCESS` only means "applied to the open ledger". It is final only after `tx` reports `validated: true`.
 
-Snippets below create the client with one line, `const client = createRpcClient({ url: ... })`. Keep that line as written (testnet URL); the test suite replaces it with a fake.
+Snippets below create the client with one line, `const client = createRpcClient({ url: ... })`. Keep that line as written (testnet URL); the test suite runs each snippet with `fetch` answered by an offline rippled (`test/fake-rippled.ts`), so a snippet must reach the node through `createRpcClient`, not a WebSocket.
 
 ## 1. Build and autofill
 

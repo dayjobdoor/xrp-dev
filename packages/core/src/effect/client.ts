@@ -214,7 +214,7 @@ export const createRpcClient = (opts: {
 };
 
 interface Pending {
-  resolve(v: unknown): void;
+  resolve(v: Record<string, unknown>): void;
   reject(e: ClientError): void;
 }
 
@@ -308,7 +308,7 @@ export const createWsClient = (opts: {
               if (++silentTimeouts >= DEAD_AFTER_TIMEOUTS) recycle();
             }, timeoutMs);
             pending.set(id, {
-              resolve: (v) => (clearTimeout(timer), resolve(v as Record<string, unknown>)),
+              resolve: (v) => (clearTimeout(timer), resolve(v)),
               reject: (e) => (clearTimeout(timer), reject(e)),
             });
             interrupt.addEventListener("abort", settle, { once: true });
