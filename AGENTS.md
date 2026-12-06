@@ -11,15 +11,15 @@ XRPL SDK for workerd, Bun, browsers and Node, published as one npm package, `xrp
 ## Docs
 
 - Read `AGENTS.md`, then only the matching `docs/*`: what ships in `docs/requirements.md`, duties and frozen specs in `docs/architecture.md`, stack choices and rejected options in `docs/tech.md`, which test proves what in `docs/testing.md`, the release procedure in `docs/maintenance.md`; planned work in `ROADMAP.md`.
-- Intent lives in `docs/`; runtime facts live in code, manifests and CI. When they disagree the code wins: fix the doc in the same change.
+- `docs/` holds intent; code, manifests and CI hold runtime facts. When they disagree, the code wins, and you fix the doc in the same change.
 - Adding or removing a requirement is a human decision; syncing a doc to the code is not.
 
 ## Conventions
 
-- Layering (plain core, Effect adapters, the client, the wallet, dist): `docs/architecture.md` (Layering). Read it before touching `src/effect/*`, `packages/wallet/src/effect.ts` or the return type of a public entry.
+- For layering (plain core, Effect adapters, the client, the wallet, dist), read `docs/architecture.md` (Layering) before touching `src/effect/*`, `packages/wallet/src/effect.ts` or the return type of a public entry.
 - Never change the key derivation constants in `packages/wallet/src/prf.ts`; rules in `docs/architecture.md` (Signing, Passkey).
-- `signingRefusal` messages of `xrp-dev/wallet` stay Japanese: they are behavior, covered by tests.
-- Types say only what the runtime checks: an answer from a node, a server or a hand-written client is `unknown` until a guard narrows it, and failure is the library's error; no `as T` on it. A type assertion carries its reason at that line and lives in one guard. An adapter's declared error type is true (`lift(CodecError)(f)`: `f` throws nothing else).
+- `signingRefusal` messages of `xrp-dev/wallet` stay Japanese. They are behavior covered by tests.
+- Types say only what the runtime checks. An answer from a node, a server or a hand-written client is `unknown` until a guard narrows it, and failure is the library's error; no `as T` on it. A type assertion carries its reason at that line and lives in one guard. An adapter's declared error type is true (`lift(CodecError)(f)`: `f` throws nothing else).
 - Comments say why, never narrate a change ("now", "no longer", "was"); history is in the commit and `CHANGELOG.md`. A sentence naming a mechanism (Effect, WebCrypto, a peer dependency) is re-read when the mechanism changes. Plain functions "throw", Effect entries "fail", the Promise client "rejects".
 - Tests check behavior; no tests of types, wiring or mirrors of the implementation. A test added with a fix fails without the fix.
 - A change updates `CHANGELOG.md` under the next version heading in the same commit, with what a user sees or must do (the pre-commit hook only checks the file changed; `SKIP_CHANGELOG=1` when no user could notice). Bundle sizes in it come from `scripts/check-bundles.ts`.
@@ -29,8 +29,8 @@ XRPL SDK for workerd, Bun, browsers and Node, published as one npm package, `xrp
 
 `mise run check` is the gate (its tasks are in `mise.toml`; the `check` job of `ci.yml` and the `verify` job of `publish.yml` run the same commands; `ci.yml` also has a `changelog` job and a run of the packed tarball on Node 20.19). It also packs the tarball, runs publint and attw, installs it into a throwaway project and runs the consumer probe (`scripts/check-packages.ts`).
 
-`bun run build` builds core, wallet, mcp and x402 and assembles them (also what `prepare` runs). `bun.lock` and the hoisted linker (`bunfig.toml`) are required: `check-packages.ts` reads the peers' and `effect`'s locked versions (an `effect` override pins the consumer) from the root `node_modules`.
+`bun run build` builds core, wallet, mcp and x402 and assembles them (also what `prepare` runs). `bun.lock` and the hoisted linker (`bunfig.toml`) are required. `check-packages.ts` reads the peers' and `effect`'s locked versions (an `effect` override pins the consumer) from the root `node_modules`.
 
 ## Release
 
-Keyless, through `publish.yml`; agents never run `npm publish`. Procedure: `docs/maintenance.md`.
+Keyless, through `publish.yml`; agents never run `npm publish`. The procedure is in `docs/maintenance.md`.

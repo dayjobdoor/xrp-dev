@@ -14,7 +14,7 @@ Which test proves which requirement, and the fixed vectors and oracles the tests
 
 `bun run test` runs `vp test` in every package; `bun run test:bun` runs core, wallet and the root `test/` under Bun (Bun 1.4). Tests import `vite-plus/test` so one file runs under both. Tests reach `xrp-dev/*` through `packages/core/dist`, built first by both scripts.
 
-workerd (P04): the test bundles a runner Worker with `bun build` and runs it with `workerd serve` (`packages/core/test/workerd.ts`), passing it the fixed vectors and expected values produced on the host from xrpl.js's libraries; it expects 0 failures.
+For workerd (P04), the test bundles a runner Worker with `bun build` and runs it with `workerd serve` (`packages/core/test/workerd.ts`), passing it the fixed vectors and expected values produced on the host from xrpl.js's libraries; it expects 0 failures.
 
 ## Oracles
 
@@ -30,7 +30,7 @@ DevDependencies only; none is a runtime dependency (P02 fails on one in a bundle
 | Wycheproof `ecdsa_secp256k1_sha256`, `ed25519` | vendored | W-E02 |
 | RFC 8032 section 7.1 | vendored | W-E01 |
 
-Vendored vectors live in `packages/core/test/vectors/`; its `README.md` records the source commit and license of each file.
+Vendored vectors are in `packages/core/test/vectors/`; its `README.md` records the source commit and license of each file.
 
 ## Fixed vectors
 
@@ -118,7 +118,7 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | ID | Proves |
 | --- | --- |
 | K02 | `isAvailable()` is false when `navigator.credentials` is missing or there is no PRF result |
-| K03 | connect and sign: a fake `credentials.get` returns a fixed PRF output; the address matches W-W06 and the `tx_blob` verifies |
+| K03 | connect and sign; a fake `credentials.get` returns a fixed PRF output, the address matches W-W06 and the `tx_blob` verifies |
 | K04 | after `disconnect` the key is forgotten: `getAccount()` is null and `sign` fails |
 | K05 | the adapter runs under the real xrpl-connect `WalletManager` |
 | K06 | a WebAuthn call waits for the window's focus (Firefox refuses it without) |

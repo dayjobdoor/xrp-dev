@@ -11,7 +11,7 @@ One npm package, `xrp-dev`, built from four source packages: `packages/core` (pu
 | `xrp-dev`, `/crypto`, `/address`, `/codec`, `/client` | hashing, secp256k1 / ed25519, classic and X-addresses, seed codecs, the binary codec, a JSON-RPC / WebSocket client. No key storage |
 | `xrp-dev/effect`, `/effect/crypto`, `/effect/address`, `/effect/codec`, `/effect/client`, `/effect/wallet` | the same functions as Effects that fail with the same error classes |
 | `xrp-dev/xahau` | codec tables for Xahau and types for its transactions |
-| `xrp-dev/auth` | wallet sign-in: a server-issued challenge, signed by the wallet |
+| `xrp-dev/auth` | wallet sign-in with a server-issued challenge that the wallet signs |
 | `xrp-dev/name`, `/name/server` | one unique name per account |
 | `xrp-dev/wallet` | seeds, Secret Numbers (XLS-12), keys derived from a passkey PRF output, signing |
 | `xrp-dev/passkey` | an xrpl-connect `WalletAdapter` over the wallet |
@@ -26,14 +26,14 @@ The MCP tools are `encode`, `decode`, `hash_transaction`, `derive_address`, `cla
 
 The same code runs on Cloudflare Workers (workerd, without `nodejs_compat`), Bun, browsers and Node. `engines.node` is `>=20.19` in core, wallet and mcp.
 
-Only Web Standard APIs are used: ES2022, `Uint8Array` / `DataView`, `TextEncoder` / `TextDecoder`, `fetch`, `WebSocket`, `crypto.subtle` / `crypto.getRandomValues`, `AbortSignal`, `BigInt`. Not used: `node:*`, `Buffer`, `process`, `require`, `ws`, conditional exports. The bin of `xrp-dev-mcp` starts with `#!/usr/bin/env node` and runs under Node and Bun.
+Core uses only Web Standard APIs: ES2022, `Uint8Array` / `DataView`, `TextEncoder` / `TextDecoder`, `fetch`, `WebSocket`, `crypto.subtle` / `crypto.getRandomValues`, `AbortSignal`, `BigInt`. It does not use `node:*`, `Buffer`, `process`, `require`, `ws` or conditional exports. The bin of `xrp-dev-mcp` starts with `#!/usr/bin/env node` and runs under Node and Bun.
 
 Browsers need a secure context for WebAuthn and `crypto.subtle`. A passkey wallet needs an authenticator that supports the PRF extension. A passkey whose PRF output is lost cannot restore its address, so an app that derives keys from a passkey shows a Secret Numbers backup when it creates the account.
 
 ## Boundaries
 
-- Only `packages/wallet` holds keys. No API outside it accepts or returns a seed or a private key. The main entry keeps only the raw primitives the wallet builds on (`crypto`'s `sign` / `getPublicKey` / `addScalars` / `isValidPrivateKey`, the seed codecs in `address`).
-- The MCP server reads, computes and prepares. It never signs and never submits; no tool takes a seed, private key, entropy or PRF output.
+- Only `packages/wallet` holds keys. No API outside it accepts or returns a seed or a private key. The main entry keeps only the raw functions the wallet builds on (`crypto`'s `sign` / `getPublicKey` / `addScalars` / `isValidPrivateKey`, the seed codecs in `address`).
+- The MCP server reads and computes, and prepares unsigned transactions. It never signs or submits. No tool takes a seed, private key, entropy or PRF output.
 - A plain entry (`crypto`, `address`, `codec`, `auth`, `name`, `wallet`) loads no `effect`.
 - A package imports its dependencies, never another package's `src/`.
 - Runtime dependencies of core are `@noble/curves`, `@noble/hashes` and `effect`. `xrpl`, `xrpl-connect` and `hono` are optional peers: `xrpl` and `xrpl-connect` only for types of `xrp-dev/passkey`, `hono` for `xrp-dev/x402`.
