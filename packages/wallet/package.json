@@ -34,13 +34,13 @@
   "devDependencies": {
     "@types/node": "26.6.11",
     "@xrplf/secret-numbers": "^3.0.0",
-    "effect": "^4.1.7",
+    "effect": "^4.2.0",
     "fast-check": "^4.11.0",
     "ripple-keypairs": "^3.1.0",
     "vite": "catalog:",
     "vite-plus": "catalog:",
-    "workerd": "1.20261128.1",
-    "xrpl": "^5.3.0",
+    "workerd": "1.20261203.1",
+    "xrpl": "^5.4.0",
     "xrpl-connect": "1.0.0"
   },
   "scripts": {
