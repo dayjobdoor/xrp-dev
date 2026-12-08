@@ -1,9 +1,10 @@
 # Changelog
 
-## 0.1.0-beta.1 (2026-12-06)
+## 0.1.0-beta.1 (2026-12-09)
 
 - **Fix (`xrp-dev/x402`)**: with the built-in facilitator (`facilitatorUrl`), a settle answer of `success: true` without a `transaction` returned 502 `settle_http_error`. It returns 409 `settlement_status_unknown`, as with a custom facilitator, and the invoice stays claimed until it expires.
 - **Fix (`xrp-dev/x402`)**: the in-memory invoice store deletes expired claims. A claim kept after an unknown settlement is never released, so these claims stayed in memory.
+- **Dependencies (`xrp-dev`)**: the `effect` dependency is `^4.2.0` (was `^4.0.2`); a project pinning an older `effect` 4 through an override must move to 4.2 or later.
 
 ## 0.1.0-beta.0 (2026-12-06)
 
