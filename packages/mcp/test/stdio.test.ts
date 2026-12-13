@@ -55,8 +55,9 @@ describe("stdio server", () => {
     [[], "testnet"],
   ])("serves the network chosen by %j", async (args, network) => {
     const { replies } = await talk([accountInfo], args, "\n", { FAKE_DELAY_MS: "0" });
-    expect(replies).toMatchObject([{ result: { content: [{ text: expect.any(String) }] } }]);
-    const [{ result }] = replies as [{ result: { content: [{ text: string }] } }]; // shape asserted on the line above
+    // A reply of another shape throws on this access and fails the test. Not toMatchObject with
+    // expect.any first: bun test then hands back the matcher in place of the text.
+    const [{ result }] = replies as [{ result: { content: [{ text: string }] } }];
     expect(JSON.parse(result.content[0].text)).toMatchObject({ url: PUBLIC_RPC_URLS[network as "mainnet" | "testnet"] });
   }, 30_000);
 
