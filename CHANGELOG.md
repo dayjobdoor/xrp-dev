@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-beta.3 (2026-12-14)
 
 - **Dependencies (`xrp-dev/x402`)**: the optional `hono` peer accepts Hono 5 (`^4.0.0 || ^5.0.0`; was `^4.0.0`), and the gate is tested with `hono` 5.0.2. `xrp-dev/x402` imports only Hono's types, so nothing changes at runtime and Hono 4 keeps working. Hono 5 itself needs Node 22.12 or later.
 - **Dependencies**: the lockfile moves `@noble/curves` and `@noble/hashes` to 2.5.0 (the range `^2.4.0` is unchanged, so a fresh install already got it), `effect` 4.2.1, `vite-plus` 1.10.0 (clears two high advisories in the build tool), `cross-spawn` 7.1.2 and `ws` 8.23.2 (one critical and three high advisories, in the private mcp package's tree and the test oracles; neither is in the published `dist`), `workerd` 1.20261210.1, `xrpl-connect` 1.1.0 (tests), `@types/node` 26.6.12. The repo's Node is 26 (was 24). `bun audit` reports none.
