@@ -7,11 +7,11 @@ Why the stack is what it is, what constrains it, and what was rejected. Layers a
 | Choice | Value | Source |
 | --- | --- | --- |
 | Language | TypeScript 7 (`^7.0.2`), strict, `types: []`, ES2022 + DOM lib | `package.json`, `packages/tsconfig.base.json` |
-| Runtime and package manager | Bun 1.4; Node 24 for builds and as a consumer | `mise.toml` |
+| Runtime and package manager | Bun 1.4; Node 26 for builds and as a consumer | `mise.toml` |
 | Build and test | Vite+ (`vp pack`, `vp test`, `vp lint`); the core, wallet and root `test/` files also run under `bun test` (`test:bun`) | `package.json` |
 | Install | `bun.lock` and the hoisted linker; the consumer probe reads the peers' and `effect`'s locked versions from the root `node_modules` | `bunfig.toml` |
 | Curves and hashes | `@noble/curves`, `@noble/hashes` `^2.4.0` | `packages/core/package.json` |
-| Effect | `effect` `^4.0.2`, a regular dependency of core | `packages/core/package.json` |
+| Effect | `effect` `^4.2.0`, a regular dependency of core | `packages/core/package.json` |
 | Output | ESM only, `sideEffects: false`, `types` before `default` in `exports` | package manifests |
 | Release | tarball from `bun pm pack`, published with npm trusted publishing (OIDC), no rebuild in the publish job | `AGENTS.md`, `publish.yml` |
 
@@ -23,7 +23,7 @@ Why the stack is what it is, what constrains it, and what was rejected. Layers a
 - **One npm package, four source packages (D5, D7, 2026-10-11).** The earlier shape was separate packages (`@xrp-dev/passkey`, `@xrp-dev/codemode`, then a wallet, an MCP and a core package). They were merged because MCP and Code Mode each had a tool implementation and the two diverged (argument names, signing target). A server must also not import the key package, so `verifyTransaction` and `signerMatchesAccount` live in core.
 - **The MCP server has its own JSON-RPC, no MCP SDK.** `xrp-dev/mcp` implements `initialize`, `ping`, `tools/list` and `tools/call`, with batches. `@modelcontextprotocol/sdk` is a devDependency of `packages/mcp` only, as the real client in test M01.
 - **No server-side submit.** A design of 2026-10-11 (D1) allowed one authenticated MCP `submit` tool that takes only signed blobs. It is not in this repository: the MCP server never signs or submits (`AGENTS.md`), every tool is read-only (M02), and a signed blob is sent by the caller's own code or by `PasskeyAdapter.signAndSubmit` from the browser.
-- **workerd run directly, not through `@cloudflare/vitest-pool-workers`.** That pool requires vitest `^4.1` and cannot be combined with Vitest 5, so P04 bundles a runner Worker with `bun build` and runs it with `workerd serve` (no `nodejs_compat`, `compatibilityDate` 2026-09-25). The `workerd` devDependency of core and wallet is at one version, and there is no Miniflare.
+- **workerd run directly, not through `@cloudflare/vitest-pool-workers`.** That pool requires vitest `^4.1` and cannot be combined with Vitest 5, so P04 bundles a runner Worker with `bun build` and runs it with `workerd serve` (no `nodejs_compat`, `compatibilityDate` 2026-09-25). The `workerd` devDependency of core, wallet and x402 is at one version, and there is no Miniflare.
 - **`xrpl` and `xrpl-connect` are types only.** `xrp-dev/passkey` implements xrpl-connect's `WalletAdapter` and imports only its types from optional peers; nothing of them is bundled. The key is created on the device from the PRF output, without a host (xrpl-connect has an adapter for GHOSTSIG, a hosted passkey wallet, which differs here).
 - **Only the wallet's own copies are wiped.** Zeroing covers what the wallet allocates; BigInts, strings and noble's internal buffers are not covered (see architecture.md).
 - **Bundle size is a checked budget.** Each built entry is held to its measured size plus 3 % (`scripts/bundle-budgets.json`), because a stray top-level call in an adapter pulls the curves into `client`.

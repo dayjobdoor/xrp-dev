@@ -47,7 +47,7 @@ With Bun: `"command": "bunx", "args": ["--bun", "--package", "xrp-dev", "xrp-dev
 bun add xrp-dev effect@^4   # or: npm i xrp-dev effect@^4
 ```
 
-`effect` (`^4.0.2`) is a dependency of `xrp-dev`; list it in your own package too, since a tool's `handler` returns an `Effect` and `Deps.client` returns a client from `xrp-dev/client` (Promises) or `xrp-dev/effect/client`. `xrp-dev/mcp` exports the tool registry and a transport-agnostic JSON-RPC handler (batches included; an array in gives an array of replies out).
+`effect` (`^4.2.0`) is a dependency of `xrp-dev`; list it in your own package too, since a tool's `handler` returns an `Effect` and `Deps.client` returns a client from `xrp-dev/client` (Promises) or `xrp-dev/effect/client`. `xrp-dev/mcp` exports the tool registry and a transport-agnostic JSON-RPC handler (batches included; an array in gives an array of replies out).
 
 ```ts run
 import { createRpcClient, PUBLIC_RPC_URLS } from "xrp-dev/client";

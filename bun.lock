@@ -14,7 +14,7 @@
     },
     "packages/core": {
       "name": "xrp-dev",
-      "version": "0.1.0-beta.3",
+      "version": "0.1.0-beta.4",
       "bin": {
         "xrp-dev-mcp": "dist/mcp/mcp.js",
       },
@@ -47,7 +47,7 @@
     },
     "packages/mcp": {
       "name": "xrp-dev-mcp",
-      "version": "0.1.0-beta.3",
+      "version": "0.1.0-beta.4",
       "dependencies": {
         "xrp-dev": "workspace:^",
       },
@@ -60,12 +60,12 @@
         "xrp-dev-wallet": "workspace:*",
       },
       "peerDependencies": {
-        "effect": "^4.0.2",
+        "effect": "^4.2.0",
       },
     },
     "packages/wallet": {
       "name": "xrp-dev-wallet",
-      "version": "0.1.0-beta.3",
+      "version": "0.1.0-beta.4",
       "dependencies": {
         "xrp-dev": "workspace:^",
       },
@@ -82,7 +82,7 @@
         "xrpl-connect": "1.1.0",
       },
       "peerDependencies": {
-        "effect": "^4.0.2",
+        "effect": "^4.2.0",
         "xrpl": "^4.0.0 || ^5.0.0",
         "xrpl-connect": "^1.0.0",
       },
@@ -93,7 +93,7 @@
     },
     "packages/x402": {
       "name": "xrp-dev-x402",
-      "version": "0.1.0-beta.3",
+      "version": "0.1.0-beta.4",
       "devDependencies": {
         "hono": "5.0.2",
         "mppx": "0.22.14",

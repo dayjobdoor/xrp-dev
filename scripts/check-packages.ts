@@ -10,7 +10,6 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
-const PACKAGES = ["core"];
 // The four sources ship as one version: the bin inlines mcp's, wallet depends on core's, and `publish.yml` reads core's alone.
 const versions = await Promise.all(["core", "wallet", "mcp", "x402"].map(async (dir) => [dir, (await Bun.file(join(ROOT, "packages", dir, "package.json")).json()).version as string] as const));
 if (new Set(versions.map(([, v]) => v)).size !== 1) throw new Error(`packages/*/package.json versions differ: ${versions.map(([d, v]) => `${d} ${v}`).join(", ")}`);
@@ -31,36 +30,28 @@ const tmp = await mkdtemp(join(tmpdir(), "xrp-dev-pack-"));
 const packDir = process.env.PACK_DIR ?? tmp;
 try {
   await mkdir(packDir, { recursive: true });
-  const tarballs: string[] = [];
-  const specifiers: string[] = [];
-  const names: string[] = [];
-  const hashes = new Map<string, string>();
-  for (const dir of PACKAGES) {
-    const cwd = join(ROOT, "packages", dir);
-    const pkg = await Bun.file(join(cwd, "package.json")).json();
-    await $`bun pm pack --destination ${packDir} --quiet`.cwd(cwd);
-    const tgz = join(packDir, `${pkg.name.replace("/", "-")}-${pkg.version}.tgz`);
-    tarballs.push(tgz);
-    hashes.set(tgz, await sha256(tgz));
-    names.push(pkg.name);
-    for (const sub of Object.keys(pkg.exports)) if (sub !== "./package.json") specifiers.push(pkg.name + sub.slice(1));
-    console.log(`\n== ${pkg.name}`);
-    await $`bunx --bun publint@0.3.25 ${tgz} --strict`;
-    await $`bunx @arethetypeswrong/cli@0.18.5 ${tgz} --profile esm-only --ignore-rules cjs-resolves-to-esm`;
-    // `bun pm pack` keeps a manifest as written but `npm publish` rewrites it (it drops a `bin` given as "./path"), so ask npm.
-    // Only the rewrite notice fails the check: a registry or network error here says nothing about the manifest.
-    const dry = await $`npm publish --dry-run --tag check ${tgz} 2>&1`.cwd(cwd).nothrow().text();
-    if (dry.includes("auto-corrected")) throw new Error(`npm would rewrite ${pkg.name}'s package.json (run \`npm pkg fix\`):\n${dry}`);
-  }
+  const cwd = join(ROOT, "packages", "core");
+  const pkg = await Bun.file(join(cwd, "package.json")).json();
+  await $`bun pm pack --destination ${packDir} --quiet`.cwd(cwd);
+  const tgz = join(packDir, `${pkg.name.replace("/", "-")}-${pkg.version}.tgz`);
+  const hash = await sha256(tgz);
+  const specifiers = Object.keys(pkg.exports).filter((sub) => sub !== "./package.json").map((sub) => pkg.name + sub.slice(1));
+  console.log(`\n== ${pkg.name}`);
+  await $`bunx --bun publint@0.3.25 ${tgz} --strict`;
+  await $`bunx @arethetypeswrong/cli@0.18.5 ${tgz} --profile esm-only --ignore-rules cjs-resolves-to-esm`;
+  // `bun pm pack` keeps a manifest as written but `npm publish` rewrites it (it drops a `bin` given as "./path"), so ask npm.
+  // Only the rewrite notice fails the check: a registry or network error here says nothing about the manifest.
+  const dry = await $`npm publish --dry-run --tag check ${tgz} 2>&1`.cwd(cwd).nothrow().text();
+  if (dry.includes("auto-corrected")) throw new Error(`npm would rewrite ${pkg.name}'s package.json (run \`npm pkg fix\`):\n${dry}`);
 
   const app = join(tmp, "consumer");
   await mkdir(app);
-  // bun pm pack rewrites workspace:* to the version, which is not on the registry yet: point it at the tarballs.
-  const overrides = { ...Object.fromEntries(names.map((name, i) => [name, `file:${tarballs[i]}`])), effect: EFFECT };
+  // bun pm pack rewrites workspace:* to the version, which is not on the registry yet: point it at the tarball.
+  const overrides = { [pkg.name]: `file:${tgz}`, effect: EFFECT };
   await Bun.write(join(app, "package.json"), JSON.stringify({ name: "consumer", private: true, type: "module", overrides }));
   console.log("\n== consumer");
   // Fresh cache: a cached tarball of the same name and version from an earlier build must not be reused.
-  await $`bun add ${tarballs} ${PEERS} ${TSC}`.cwd(app).env({ ...process.env, BUN_INSTALL_CACHE_DIR: join(tmp, "cache") });
+  await $`bun add ${tgz} ${PEERS} ${TSC}`.cwd(app).env({ ...process.env, BUN_INSTALL_CACHE_DIR: join(tmp, "cache") });
 
   // Importing proves the entry points load; calling proves the bundles work: sign a Payment, check the signature.
   const probe = `const mods = ${JSON.stringify(specifiers)};
@@ -106,10 +97,10 @@ console.log("signed and verified a Payment");`;
     await $`./node_modules/.bin/tsc -p ${config}`.cwd(app);
   }
   // publint, attw and the consumer install run code that bun.lock does not pin next to these files. A tarball that
-  // changed since it was packed must never reach `npm publish`, so the hashes are taken before they run and checked after.
-  for (const [tgz, hash] of hashes) if ((await sha256(tgz)) !== hash) throw new Error(`${basename(tgz)} changed while it was being checked`);
-  if (process.env.PACK_DIR) await Bun.write(join(packDir, "SHA256SUMS"), [...hashes].map(([tgz, hash]) => `${hash}  ${basename(tgz)}\n`).join(""));
-  console.log(`\nok: ${specifiers.length} entry points, ${tarballs.length} tarballs${process.env.PACK_DIR ? ` kept in ${packDir}` : ""}`);
+  // changed since it was packed must never reach `npm publish`, so the hash is taken before they run and checked after.
+  if ((await sha256(tgz)) !== hash) throw new Error(`${basename(tgz)} changed while it was being checked`);
+  if (process.env.PACK_DIR) await Bun.write(join(packDir, "SHA256SUMS"), `${hash}  ${basename(tgz)}\n`);
+  console.log(`\nok: ${specifiers.length} entry points${process.env.PACK_DIR ? `, tarball kept in ${packDir}` : ""}`);
 } finally {
   await rm(tmp, { recursive: true, force: true });
 }

@@ -3,22 +3,6 @@
   "private": true,
   "version": "0.1.0-beta.4",
   "description": "XRPL tool registry for MCP servers, plus a stdio server (xrp-dev-mcp) for Node and Bun. Reads and prepares; never signs.",
-  "keywords": [
-    "xrpl",
-    "xrp",
-    "mcp",
-    "model-context-protocol",
-    "cloudflare-workers",
-    "effect",
-    "agent"
-  ],
-  "homepage": "https://github.com/dayjobdoor/xrp-dev/tree/main/packages/mcp#readme",
-  "bugs": "https://github.com/dayjobdoor/xrp-dev/issues",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/dayjobdoor/xrp-dev.git",
-    "directory": "packages/mcp"
-  },
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -39,16 +23,11 @@
       "onFail": "error"
     }
   },
-  "files": [
-    "dist",
-    "README.md",
-    "LICENSE"
-  ],
   "dependencies": {
     "xrp-dev": "workspace:^"
   },
   "peerDependencies": {
-    "effect": "^4.0.2"
+    "effect": "^4.2.0"
   },
   "scripts": {
     "build": "rm -rf dist && vp pack",

@@ -46,7 +46,7 @@ Browsers need a secure context for WebAuthn and `crypto.subtle`. A passkey walle
 
 A change is done when `mise run check` passes. It runs lint, typecheck, the tests under `vp test` and `bun test`, the bundle budget check and the package check; the `check` job of `ci.yml` and the `verify` job of `publish.yml` run the same commands.
 
-- The entries P02 bundles (core's `crypto`, `address`, `codec`, `client`, `effect`, main, `auth`, `name`, `name/server`, `xahau`; wallet's `index`, `effect`, `passkey`) carry no Node trace and no test oracle; the plain ones (`crypto`, `address`, `codec`, `auth`, `name`, and the wallet's `index`) also import no `effect` (P03). `mcp` and `x402` are outside both.
+- The entries P02 bundles (core's `crypto`, `address`, `codec`, `client`, `effect`, main, `auth`, `name`, `name/server`, `xahau`; wallet's `index`, `effect`, `passkey`) carry no Node trace and no test oracle; the plain ones (`crypto`, `address`, `codec`, `auth`, `name`, and the wallet's `index`) also import no `effect` (P03). P02 also bundles `mcp` and `x402`, which are outside P03; x402 also runs on workerd (P04).
 - Fixed vectors and differential tests against xrpl.js's libraries pass on Node and Bun, and the portability runner passes on workerd (P04, W-\*).
 - Every built entry stays within its size budget in `scripts/bundle-budgets.json`; `client`, `effect/client`, `name` and `x402` carry no secp256k1 curve.
 - The packed tarball passes publint and attw, installs into a throwaway project, and a consumer probe imports every subpath and runs the bin (`scripts/check-packages.ts`). `ci.yml` runs the probe also on Node 20.19.

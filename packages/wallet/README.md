@@ -97,7 +97,7 @@ const { address } = await walletManager.connect("xrp-dev-passkey");
 
 ### Runtime
 
-Browsers need a secure context (HTTPS or localhost) and an authenticator with the PRF extension; `isAvailable()` says false without WebAuthn. `PUBLIC_RPC_URLS.mainnet` and `.testnet` in `xrp-dev` are CORS-enabled (`xrplcluster.com`, `testnet.xrpl-labs.com`), so a browser can call them directly. Devnet's public JSON-RPC has no CORS: in a browser use `createWsClient` or a same-origin proxy.
+Browsers need a secure context (HTTPS or localhost) and an authenticator with the PRF extension; `isAvailable()` says false without WebAuthn. Which public nodes a browser can call directly (CORS) is in the core README, [Runtime](../core/README.md#runtime).
 
 ## WalletError reasons
 

@@ -50,7 +50,7 @@ Plan B fits because the wallet key is derived on the client from the passkey PRF
 ### Steps (in order)
 
 0. Go/no-go check. Count the eTLD+1 labels and test the cap in Chrome and Safari. If over the cap, drop to plan A (one parent domain).
-1. In xrp-dev, add `renameName` and tests; drop the "immutable" wording in `registerPasskeyAccount`'s doc comment, `xrp-dev/name`'s README section and `NameStore`.
+1. In xrp-dev, add `renameName` and tests; drop the "immutable" wording in `registerPasskeyAccount`'s doc comment and `xrp-dev/name`'s README section.
 2. In xrpeco, add a rename endpoint, UI and URL resolution; run on a dev stage.
 3. Pick the RP ID domain; publish `/.well-known/webauthn`; set `rpId` in each app.
 4. Ledger service and `NameStore` HTTP adapter; migrate each app to it.

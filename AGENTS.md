@@ -17,12 +17,12 @@ XRPL SDK for workerd, Bun, browsers and Node, published as one npm package, `xrp
 ## Conventions
 
 - For layering (plain core, Effect adapters, the client, the wallet, dist), read `docs/architecture.md` (Layering) before touching `src/effect/*`, `packages/wallet/src/effect.ts` or the return type of a public entry.
-- Never change the key derivation constants in `packages/wallet/src/prf.ts`; rules in `docs/architecture.md` (Signing, Passkey).
+- Never change the key derivation constants in `packages/wallet/src/prf.ts`; rules in `docs/architecture.md` (Signing).
 - `signingRefusal` messages of `xrp-dev/wallet` stay Japanese. They are behavior covered by tests.
 - Types say only what the runtime checks. An answer from a node, a server or a hand-written client is `unknown` until a guard narrows it, and failure is the library's error; no `as T` on it. A type assertion carries its reason at that line and lives in one guard. An adapter's declared error type is true (`lift(CodecError)(f)`: `f` throws nothing else).
 - Comments say why, never narrate a change ("now", "no longer", "was"); history is in the commit and `CHANGELOG.md`. A sentence naming a mechanism (Effect, WebCrypto, a peer dependency) is re-read when the mechanism changes. Plain functions "throw", Effect entries "fail", the Promise client "rejects".
 - Tests check behavior; no tests of types, wiring or mirrors of the implementation. A test added with a fix fails without the fix.
-- A change updates `CHANGELOG.md` under the next version heading in the same commit, with what a user sees or must do (the pre-commit hook only checks the file changed; `SKIP_CHANGELOG=1` when no user could notice). Bundle sizes in it come from `scripts/check-bundles.ts`.
+- A change updates `CHANGELOG.md` under the next version heading in the same commit, with what a user sees or must do (the pre-commit hook and CI only check the file changed; when no user could notice, `SKIP_CHANGELOG=1` for the hook and the `skip-changelog` label on the pull request). Bundle sizes in it come from `scripts/check-bundles.ts`.
 - The READMEs keep their not-audited warning (`docs/requirements.md`, Boundaries).
 
 ## Verify

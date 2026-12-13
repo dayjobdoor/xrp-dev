@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
   workflow_dispatch:
@@ -14,9 +15,9 @@ permissions:
   contents: read
 
 jobs:
-  # Pull requests only: a change to a package's src/ carries a CHANGELOG.md entry.
+  # Pull requests only: a change to a package's src/ carries a CHANGELOG.md entry. The `skip-changelog` label skips it.
   changelog:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'skip-changelog')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -48,7 +49,7 @@ jobs:
       - run: bun run test:bun
       - run: bun run check
 
-  # `engines.node` is >=20.19: build on 24 (the build tool needs it), then run the packed-tarball consumer smoke test on the floor.
+  # `engines.node` is >=20.19: build on 26 (the build tool needs it), then run the packed-tarball consumer smoke test on the floor.
   node-floor:
     runs-on: ubuntu-latest
     timeout-minutes: 20

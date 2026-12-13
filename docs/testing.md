@@ -6,13 +6,13 @@ Which test proves which requirement, and the fixed vectors and oracles the tests
 
 | Layer | Proves | Files | Run |
 | --- | --- | --- | --- |
-| P | portability: no Node traces in a bundle, plain entries load no `effect`, the same results on workerd | `packages/core/test/portability.test.ts`, `packages/wallet/test/portability.test.ts` (runners in `portability/runner.ts`; the bundling helper `packages/core/test/bundle.ts`, which wallet's test shares) | `vp test` |
+| P | portability: no Node traces in a bundle, plain entries load no `effect`, the same results on workerd | `packages/{core,wallet,mcp,x402}/test/portability.test.ts` (runners in `portability/runner.ts`, and x402's `runner-mpp.ts`; the bundling helper `packages/core/test/bundle.ts` is shared by all four, the workerd helper `packages/core/test/workerd.ts` by core, wallet and x402) | `vp test` |
 | W | library behavior: fixed vectors, differential tests against xrpl.js's libraries, property tests | `packages/core/test`, `packages/wallet/test/wallet.test.ts` | `vp test`, and the same files under `bun test` |
 | K | the passkey adapter | `packages/wallet/test/passkey.test.ts` | `vp test` |
 | M | the MCP registry and stdio server | `packages/mcp/test/registry.test.ts`, `stdio.test.ts` | `vp test` |
 | S | the skills' frontmatter and code blocks | `test/skills.test.ts` | `bun test` |
 
-`bun run test` runs `vp test` in every package; `bun run test:bun` runs core, wallet and the root `test/` under Bun (Bun 1.4). Tests import `vite-plus/test` so one file runs under both. Tests reach `xrp-dev/*` through `packages/core/dist`, built first by both scripts.
+`bun run test` runs `vp test` in every package; `bun run test:bun` runs core, wallet and the root `test/` under Bun (Bun 1.4). Package tests import `vite-plus/test` so one file runs under both; the root `test/` files import `bun:test` and run under Bun only. Tests reach `xrp-dev/*` through `packages/core/dist`, built first by both scripts.
 
 For workerd (P04), the test bundles a runner Worker with `bun build` and runs it with `workerd serve` (`packages/core/test/workerd.ts`, default compatibility flags), passing it the fixed vectors and expected values produced on the host from xrpl.js's libraries; it expects 0 failures. The Worker's outbound fetches go to a stand-in node in the same workerd, so the runner also checks that `createRpcClient` sends a request and does not follow a 3xx.
 
@@ -22,10 +22,13 @@ DevDependencies only; none is a runtime dependency (P02 fails on one in a bundle
 
 | Oracle | Version range | Used for |
 | --- | --- | --- |
-| `ripple-binary-codec` | `^2.11.0` | codec encode / decode, signing blobs, definitions |
+| `ripple-binary-codec` | `^2.11.1` | codec encode / decode, signing blobs, definitions |
 | `ripple-keypairs` | `^3.1.0` | seeds, keys, signatures |
 | `ripple-address-codec` | `^5.0.1` | addresses and X-addresses |
 | `@xrplf/secret-numbers` | `^3.0.0` | Secret Numbers |
+| `xrpl` | `^5.4.0` | multi-signing (W-W04), transaction hashes (W-K11), wallets in the auth, name and verify tests |
+| `xrpl-connect` | `1.1.0` | the real `WalletManager` around the passkey adapter (K05) |
+| `mppx` | `0.22.14` | the real MPP server and client beside the x402 gate; only the Stripe API is a stub |
 | `fast-check` | `^4.11.0` | property tests |
 | Wycheproof `ecdsa_secp256k1_sha256`, `ed25519` | vendored | W-E02 |
 | RFC 8032 section 7.1 | vendored | W-E01 |
@@ -86,13 +89,13 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | W-K08 | unknown fields and type mismatches | `unknown_field`, `bad_type`; never dropped |
 | W-K09 | serialization for signing | starts with `53545800`, no `TxnSignature`, matches the oracle |
 | W-K10 | serialization for multi-signing | starts with `534D5400`, ends with the signer's AccountID, matches the oracle |
-| W-K11 | transaction hash | matches the fixture's hash |
-| W-K12 | the definitions snapshot is the pinned one | SHA-256 of `definitions.json`; every field, enum value and result code of the pinned ripple-binary-codec is in it |
+| W-K11 | transaction hash | matches xrpl.js's `hashes.hashSignedTx` on the fixtures |
+| W-K12 | the definitions snapshot is the pinned one | SHA-256 of `definitions.json`; every field, enum value and result code of the pinned ripple-binary-codec is in it, except the four fields the snapshot's node does not have (`notLiveOnOurNode` in the test) |
 | W-K13 | every serialized field type | a sample of each type per field in `definitions.json`, matching the oracle; fails when a type has no sample |
 | W-K14 | Number | matches the oracle in encode and decode; rounding near 2^63, 10^18; invalid strings and short data are errors |
 | W-K15 | Int32 | matches the oracle including both ends; out of range, decimals, strings are errors |
 | W-K16 | MPT amounts and Issue | 0 to 2^63−1 matches the oracle; negatives, decimals, 2^63, extra keys, wrong-length IDs are errors; decode rejects a negative sign, extra flags, out-of-range values |
-| W-K17 | real transactions of the newer types | VaultCreate, VaultDeposit, LoanSet, MPTokenIssuanceCreate, MPT Payment, OfferCreate, Loan and Vault entries match the oracle |
+| W-K17 | hand-built transactions of the newer types | VaultCreate, VaultDeposit, LoanSet, MPTokenIssuanceCreate, MPT Payment, OfferCreate, Loan and Vault entries match the oracle |
 | W-K18 | `FeeAmountDelta` is a signed XRP delta | matches the oracle's `SignedAmount` |
 | W-R01 | shape of the RPC request | a fake `fetch` receives a POST of `{ method, params: [params] }` |
 | W-R02 | errors inside a 200 response | `result.status = "error"` is `rippled_error`; a missing result is `no_result` |
@@ -109,9 +112,9 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | W-W03 | ed25519 signing | signs the serialization itself, not a hash; matches ripple-keypairs |
 | W-W04 | multi-signing | `SigningPubKey` empty, signature in `Signers`; same blob as xrpl.js's multisign |
 | W-W05 | Secret Numbers | fixed vectors, per-block checksums, the position of a wrong block in the error, round trip, differential against `@xrplf/secret-numbers` |
-| W-W06 | derivation from a PRF output | the same output gives the same address, a one-bit difference another, a different salt another; HKDF matches `crypto.subtle.deriveBits` |
+| W-W06 | derivation from a PRF output | the same output gives the same address, a one-bit difference another, a different salt another; HKDF matches values derived with Node's `hkdfSync` |
 | W-W07 | secrets do not leak | `JSON.stringify(wallet)`, `String(wallet)` and error messages contain neither the seed nor the private key hex |
-| W-W08 | `destroy()` | all private-key bytes are 0 and `sign` fails with `destroyed` |
+| W-W08 | `destroy()` | `sign` fails with `destroyed`; that the private-key bytes are 0 is checked in `zeroing.test.ts` |
 
 ### K: passkey adapter
 
@@ -154,4 +157,5 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | `packages/core/test/auth.test.ts`, `name.test.ts` | sign-in challenge and login verification; name rules and server helpers |
 | `packages/core/test/xahau.test.ts` | Xahau definitions and `autofill` with them |
 | `packages/x402/test/gate.test.ts` | the x402 gate: payment requirement, invoice binding, settlement |
+| `packages/x402/test/mpp.test.ts` | MPP beside x402: one 402 with both offers, a card paid through mppx, a forged credential refused, the card page for a browser, `chargeOnDelivery` offering x402 alone |
 | `test/readme.test.ts` | each README example fenced `ts run` type-checks and runs with `test/snippet.ts` against `test/fake-rippled.ts` |

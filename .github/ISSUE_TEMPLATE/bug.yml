@@ -6,7 +6,7 @@ body:
     id: version
     attributes:
       label: Package version
-      placeholder: 0.1.0-alpha.6
+      description: The output of `npm ls xrp-dev`
     validations:
       required: true
   - type: input

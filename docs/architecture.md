@@ -27,7 +27,7 @@ A package reaches another through its public name (`xrp-dev/*`), never through i
 
 `crypto`, `address`, `codec`, `auth`, `name` and `wallet` are plain TypeScript. A function returns its value or throws `CryptoError` / `AddressError` / `CodecError` / `WalletError`. Those are plain `Error`s with `_tag`, `reason` and an optional `cause` (`packages/core/src/errors.ts`, `packages/wallet/src/errors.ts`). None of them imports `effect`.
 
-- Tests and scripts enforce this. `portability.test.ts` (P03, in core and in wallet) bundles each plain entry with `effect` left external and fails on an import of it (in the wallet, only `index.ts`; its `effect` and `passkey` entries use `effect` by design). `scripts/check-bundles.ts` prints raw and gzip sizes and fails when one of the 19 built entries (core, `effect/*`, wallet, mcp, x402) outgrows its budget, or when `client`, `effect/client`, `name` or `x402` carries the secp256k1 curve.
+- Tests and scripts enforce this. `portability.test.ts` (P03, in core and in wallet) bundles each plain entry with `effect` left external and fails on an import of it (in the wallet, only `index.ts`; its `effect` and `passkey` entries use `effect` by design). `scripts/check-bundles.ts` prints raw and gzip sizes and fails when a built entry (every `exports` entry: core, `effect/*`, wallet, mcp, x402) outgrows its budget, or when `client`, `effect/client`, `name` or `x402` carries the secp256k1 curve.
 - Only `crypto.subtle` is asynchronous: HKDF in the wallet's passkey path (`Wallet.fromPrf`, `entropyFromPrf` return Promises) and the HMAC of `auth`.
 - Key material: the wallet zeroes in a `finally` every `Uint8Array` it allocates itself (key, entropy, PRF output, the hash digests it derives keys from), however the call ends (`packages/wallet/test/zeroing.test.ts` looks for copies that survive). Do not keep one longer. Not covered: BigInts and strings, buffers inside `@noble/curves` while it signs, and the entropy copies inside core's `decodeSeed` (`Wallet.fromSeed`).
 - A `Wallet` does not expose its secrets through `toJSON()` or `toString()`; `destroy()` zeroes the private key and every later `sign` fails with reason `destroyed`.
@@ -43,7 +43,7 @@ A package reaches another through its public name (`xrp-dev/*`), never through i
 
 ### Where Effect is the implementation
 
-- `packages/core/src/effect/client.ts` is the JSON-RPC and WebSocket client (timeouts, interruption, socket bookkeeping). `src/client.ts` wraps it with `Effect.runPromise` for the Promise API (`Client`, `{ signal, timeoutMs }`); `submitAndWait` exists only there, written as Promise code over a `RpcClient`.
+- `packages/core/src/effect/client.ts` is the JSON-RPC and WebSocket client (timeouts, interruption, socket bookkeeping). `src/client.ts` wraps it with `Effect.runPromise` for the Promise API (`Client`, `{ signal, timeoutMs }`); `submitAndWait` exists only there, written as Promise code over the Promise `RpcClient` of `src/client.ts` (the Effect one in `effect/client.ts` has the same name).
 - `toEffectClient` turns a Promise client or an Effect client into the Effect one; `PasskeyAdapter`, `xrp-dev/mcp` and the Effect `autofill` / `submit` accept either.
 - `xrp-dev/passkey` and the MCP tools are written in Effect and use the `xrp-dev/effect/*` entries.
 - The client defaults to a 10 second deadline (`timeoutMs`) and a 5 MiB response cap (`maxBodyBytes`), and an error inside a 200 response becomes a typed `ClientError`. `autofill` fills only missing fields, sets LastLedgerSequence to the current ledger + 20, and fails when the fee exceeds `maxFeeDrops` (default 100000 drops). `submit` accepts only signed blobs.
@@ -87,7 +87,7 @@ The account ID is `ripemd160(sha256(publicKey))`. `publicKeyToAddress` rejects a
 
 ### Codec
 
-- Definitions are committed (`definitions.json` from rippled's `server_definitions`, `definitions.xahau.json` for Xahau), updated by `packages/core/scripts/definitions.ts`; tests run offline.
+- Definitions are committed (`definitions.json` from rippled's `server_definitions`, `definitions.xahau.json` for Xahau), updated by `packages/core/scripts/definitions.ts`; tests run offline. A regeneration also moves `XRPL_PROTOCOL.capturedOn` (`src/protocol.ts`, or `XAHAU_PROTOCOL.capturedOn` in `src/xahau.ts`) and the SHA-256 pinned by W-K12 (`docs/testing.md`, Fixed vectors).
 - Fields are ordered ascending by (type code, field code). A field ID is 1 byte if both codes are below 16, 2 bytes if one is 16 or more, 3 bytes if both are.
 - Variable-length prefix: 0 to 192 is 1 byte, 193 to 12,480 is 2 bytes, 12,481 to 918,744 is 3 bytes; anything longer is `bad_length`.
 - XRP amount: 64 bits, leading bit 0, the next bit the sign, at most 10^17 drops.

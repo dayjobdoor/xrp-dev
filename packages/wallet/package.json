@@ -3,10 +3,6 @@
   "private": true,
   "version": "0.1.0-beta.4",
   "description": "The only key-holding package of xrp-dev: XRPL wallets from entropy and secret numbers, plus an xrpl-connect passkey adapter.",
-  "keywords": ["xrpl", "xrp", "wallet", "passkey", "webauthn", "xrpl-connect", "effect", "cloudflare-workers"],
-  "homepage": "https://github.com/dayjobdoor/xrp-dev/tree/main/packages/wallet#readme",
-  "bugs": "https://github.com/dayjobdoor/xrp-dev/issues",
-  "repository": { "type": "git", "url": "git+https://github.com/dayjobdoor/xrp-dev.git", "directory": "packages/wallet" },
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -18,12 +14,11 @@
   },
   "engines": { "node": ">=20.19" },
   "devEngines": { "runtime": { "name": "node", "version": "^22.18.0 || ^24.11.0 || >=26.0.0", "onFail": "error" } },
-  "files": ["dist", "README.md", "LICENSE"],
   "dependencies": {
     "xrp-dev": "workspace:^"
   },
   "peerDependencies": {
-    "effect": "^4.0.2",
+    "effect": "^4.2.0",
     "xrpl": "^4.0.0 || ^5.0.0",
     "xrpl-connect": "^1.0.0"
   },
