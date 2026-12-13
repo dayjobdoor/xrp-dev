@@ -66,7 +66,8 @@ type Settlement =
 export type X402SettlementContext = {
   invoiceId: string;
   paymentRequirements: PaymentRequirements;
-  settlement: Settlement;
+  /** Set only after a successful settlement, so `success` is always `true` and `transaction` is present. */
+  settlement: Extract<Settlement, { success: true }>;
   payer?: string;
 };
 
@@ -181,7 +182,7 @@ async function withClaim<T>(invoices: InvoiceStore, ttlSeconds: number, invoiceI
 }
 
 /** 402s, errors and paid responses depend on the payment header and must never come out of a shared cache. */
-function markUncacheable(c: { header(name: string, value: string, options?: { append?: boolean }): unknown }): void {
+function markUncacheable(c: Pick<Context, "header">): void {
   if (uncacheable.has(c)) return;
   uncacheable.add(c);
   c.header("Cache-Control", "no-store");
@@ -332,7 +333,7 @@ export function createFacilitator(baseUrl: string, headers: Record<string, strin
 type Verified = {
   invoiceId: string;
   selected: PaymentRequirements;
-  verify: VerifyResult;
+  verify: Extract<VerifyResult, { isValid: true }>;
   paymentSignature: string;
 };
 
@@ -398,14 +399,14 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
         const { rows: stored, fingerprint: issuedFor } = unstamp(issued);
         // An invoice opens only the gate, and the resource, it was issued for, at the price this request asks today.
         if (!issuedFor || issuedFor !== (await fingerprintOf(requirementsFor(cfg), resourceOf(c, params)))) {
-          return challenge(c, cfg, undefined, "invoice_not_for_this_resource");
+          return challenge(c, cfg, { error: "invoice_not_for_this_resource" });
         }
         const selected = stored.find((row) => requirementsMatch(row, payload.accepted));
         if (!selected) return c.json({ error: "payment_requirements_mismatch" }, 402);
 
         const paidSecure = isRecord(payload.extensions) ? payload.extensions[X402_SECURE] : undefined;
         if (params.x402SecurePolicyId && !isRecord(paidSecure)) {
-          return challenge(c, cfg, stored, "x402_secure_extension_required");
+          return challenge(c, cfg, { existing: stored, error: "x402_secure_extension_required" });
         }
 
         let verify: VerifyResult;
@@ -417,11 +418,11 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
           return c.json({ error: `verify_http_error:${messageOf(err)}` }, 502);
         }
         if (!verify.isValid) {
-          return challenge(c, cfg, stored, `verify_failed:${verify.invalidReason ?? ""}`);
+          return challenge(c, cfg, { existing: stored, error: `verify_failed:${verify.invalidReason ?? ""}` });
         }
         // With a secure policy the facilitator's decision token is the proof the policy ran: no token, no settle.
         if (params.x402SecurePolicyId && !decisionToken(verify)) {
-          return challenge(c, cfg, stored, "x402_secure_decision_token_missing");
+          return challenge(c, cfg, { existing: stored, error: "x402_secure_decision_token_missing" });
         }
         const verified = { invoiceId, selected, verify, paymentSignature: signature };
         cache.set(c, verified);
@@ -506,7 +507,7 @@ async function finishSettle<E extends GateEnv>(c: Context<E>, next: () => Promis
       keepClaim.add(c);
       return settlementUnknown(c);
     }
-    return challenge(c, cfg, [verified.selected], `settle_failed:${settlement.errorReason ?? ""}`);
+    return challenge(c, cfg, { existing: [verified.selected], error: `settle_failed:${settlement.errorReason ?? ""}` });
   }
   // The facilitator did settle something, just not what this invoice asked for (or a custom one returned what the type
   // forbids): a 402 here would invite a second payment on an unconsumed invoice.
@@ -592,7 +593,12 @@ function unstamp(stored: PaymentRequirements[]): { rows: PaymentRequirements[]; 
   return { rows, ...(fingerprints.size === 1 && typeof only === "string" && only ? { fingerprint: only } : {}) };
 }
 
-async function challenge<E extends GateEnv>(c: Context<E>, cfg: GateConfig, existing?: PaymentRequirements[], error = `${HEADER_PAYMENT_SIGNATURE} header is required`): Promise<Response> {
+/** `existing`: re-offer an issued invoice instead of issuing a new one. */
+async function challenge<E extends GateEnv>(
+  c: Context<E>,
+  cfg: GateConfig,
+  { existing, error = `${HEADER_PAYMENT_SIGNATURE} header is required` }: { existing?: PaymentRequirements[]; error?: string } = {},
+): Promise<Response> {
   const { params, facilitator, invoices } = cfg;
   const invoiceId = existing ? invoiceIdOf(existing[0]) : (params.invoiceIdFactory ?? defaultInvoiceId)();
   const reqs = existing ?? requirementsFor(cfg, invoiceId);
@@ -666,7 +672,7 @@ function requirementsFromWire(data: unknown): PaymentRequirements {
   const invoiceId = asString(data.invoiceId ?? data.invoice_id);
   let extra = isRecord(data.extra) ? { ...data.extra } : data.extra === null ? null : undefined;
   if (issuer || invoiceId) {
-    const bag = extra && extra !== null ? { ...extra } : {};
+    const bag = extra ?? {};
     if (issuer && bag.issuer == null) bag.issuer = issuer;
     if (invoiceId && bag.invoiceId == null) bag.invoiceId = invoiceId;
     extra = bag;
@@ -706,7 +712,8 @@ function issuerOf(reqs: PaymentRequirements): unknown {
 }
 
 function invoiceIdOf(reqs: PaymentRequirements | undefined): string | undefined {
-  const id = reqs?.extra && isRecord(reqs.extra) ? reqs.extra.invoiceId : undefined;
+  const extra = reqs?.extra;
+  const id = isRecord(extra) ? extra.invoiceId : undefined;
   return typeof id === "string" && id ? id : undefined;
 }
 
@@ -742,7 +749,7 @@ function outcomeUnknownReason(reason: string | undefined): boolean {
   return typeof reason === "string" && ["submit_failed:", "submit_missing_tx_hash", "validation_failed:"].some((prefix) => reason.startsWith(prefix));
 }
 
-function settlementUnknown(c: { header(name: string, value: string): void; json(body: JsonRecord, status: 409): Response }, err?: FacilitatorHttpError): Response {
+function settlementUnknown(c: Pick<Context, "header" | "json">, err?: FacilitatorHttpError): Response {
   const body = err && isRecord(err.body) ? err.body : {};
   const correlationId = String(err?.headers.get("X-Correlation-ID") ?? body.correlationId ?? "");
   if (correlationId) c.header("X-Correlation-ID", correlationId);
