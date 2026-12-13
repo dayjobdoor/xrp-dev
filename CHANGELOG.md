@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Added (`xrp-dev/address`, `xrp-dev/effect/address`, `xrp-dev`)**: `parseClassicAddress(address)` returns the address as the branded type `ClassicAddress` once its checksum, version byte and length decode, and throws `AddressError` otherwise (the Effect entry fails with it). `isValidClassicAddress` is a type guard for `ClassicAddress`, so code that checked an address keeps the proof in its type.
+- **Types (`xrp-dev/address`, `xrp-dev`)**: `publicKeyToAddress`, `encodeAccountId` and `xAddressToClassic(...).classicAddress` return `ClassicAddress`, a `string` with a brand, so existing code that takes a `string` keeps compiling. Parameters still take any `string`. Nothing changes at runtime.
+
 ## 0.1.0-beta.3 (2026-12-14)
 
 - **Dependencies (`xrp-dev/x402`)**: the optional `hono` peer accepts Hono 5 (`^4.0.0 || ^5.0.0`; was `^4.0.0`), and the gate is tested with `hono` 5.0.2. `xrp-dev/x402` imports only Hono's types, so nothing changes at runtime and Hono 4 keeps working. Hono 5 itself needs Node 22.12 or later.

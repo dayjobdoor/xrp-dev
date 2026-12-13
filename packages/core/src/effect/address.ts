@@ -3,7 +3,7 @@ import { AddressError } from "../errors.js";
 import { lift, liftTotal } from "./lift.js";
 
 export { AddressError };
-export type { Algorithm } from "../address.js";
+export type { Algorithm, ClassicAddress } from "../address.js";
 
 const fails = /* @__PURE__ */ lift(AddressError);
 
@@ -14,6 +14,8 @@ export const publicKeyToAddress = /* @__PURE__ */ fails(plain.publicKeyToAddress
 export const encodeAccountId = /* @__PURE__ */ fails(plain.encodeAccountId);
 export const decodeAccountId = /* @__PURE__ */ fails(plain.decodeAccountId);
 export const isValidClassicAddress = /* @__PURE__ */ liftTotal(plain.isValidClassicAddress);
+/** The address itself, branded, once it decodes; anything else fails with `AddressError`. */
+export const parseClassicAddress = /* @__PURE__ */ fails(plain.parseClassicAddress);
 export const encodeSeed = /* @__PURE__ */ fails(plain.encodeSeed);
 /** `sEd…` is ed25519, any other `s…` seed is secp256k1. */
 export const decodeSeed = /* @__PURE__ */ fails(plain.decodeSeed);

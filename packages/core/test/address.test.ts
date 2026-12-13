@@ -10,6 +10,7 @@ import {
   encodeAccountId,
   encodeSeed,
   isValidClassicAddress,
+  parseClassicAddress,
   xAddressToClassic,
 } from "../src/effect/address.js";
 import { base58CheckEncode, hexToBytes } from "../src/effect/crypto.js";
@@ -100,6 +101,11 @@ describe("W-A03 invalid addresses", () => {
     ["a seed passed as an address", "snoPBrXtMeMyMHUVTgbuqAfg1SUTb"],
   ])("%s", async (_, address) => {
     expect(await run(isValidClassicAddress(address))).toBe(false);
+    expect((await run(Effect.flip(parseClassicAddress(address))))._tag).toBe("AddressError");
+  });
+
+  it("parse returns a valid address unchanged", async () => {
+    expect(await run(parseClassicAddress(GENESIS))).toBe(GENESIS);
   });
 });
 

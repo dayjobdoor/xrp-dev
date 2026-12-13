@@ -18,6 +18,9 @@ const MAX_TAG = 0xffffffff;
 
 export type Algorithm = "secp256k1" | "ed25519";
 
+/** A classic address (`r…`) whose base58 checksum, version byte and length were checked. */
+export type ClassicAddress = string & { readonly __brand: "ClassicAddress" };
+
 // base58 and hex failures are CryptoErrors; an address caller sees them as AddressErrors, the original kept as `cause`.
 const asAddressError = (e: CryptoError, reason: AddressError["reason"]) => new AddressError({ reason, message: e.message, cause: e });
 
@@ -34,7 +37,7 @@ const checkedDecode = (text: string): Uint8Array => {
 export const deriveAccountId = (publicKey: Uint8Array): Uint8Array => ripemd160(sha256(publicKey));
 
 /** Account address of a 33-byte key: `0xED` + ed25519 key, or a compressed secp256k1 point on the curve. Anything else throws `AddressError`. */
-export const publicKeyToAddress = (publicKey: string | Uint8Array): string => {
+export const publicKeyToAddress = (publicKey: string | Uint8Array): ClassicAddress => {
   let bytes: Uint8Array;
   if (typeof publicKey === "string") {
     try {
@@ -62,13 +65,22 @@ const decodeVersioned = (text: string, version: Uint8Array, length: number, what
   return raw.slice(version.length);
 };
 
-export const encodeAccountId = (accountId: Uint8Array): string => encodeVersioned(ACCOUNT_ID, accountId, 20, "AccountID");
+// The version byte, the 20-byte length check and the checksum make every output decode: the brand holds by construction.
+export const encodeAccountId = (accountId: Uint8Array): ClassicAddress =>
+  encodeVersioned(ACCOUNT_ID, accountId, 20, "AccountID") as ClassicAddress;
 export const decodeAccountId = (address: string): Uint8Array => decodeVersioned(address, ACCOUNT_ID, 20, "classic address");
 
+/** The address itself, branded, once it decodes; anything else throws `AddressError`. */
+export const parseClassicAddress = (address: string): ClassicAddress => {
+  decodeAccountId(address);
+  // Checked by the decode above.
+  return address as ClassicAddress;
+};
+
 /** Never throws for a string: anything that does not decode is `false`. */
-export const isValidClassicAddress = (address: string): boolean => {
+export const isValidClassicAddress = (address: string): address is ClassicAddress => {
   try {
-    decodeAccountId(address);
+    parseClassicAddress(address);
     return true;
   } catch (e) {
     if (e instanceof AddressError) return false;
@@ -99,7 +111,7 @@ export const classicToXAddress = ({ address, tag, test }: { address: string; tag
   return base58CheckEncode(concatBytes(test ? X_TEST : X_MAIN, accountId, flags));
 };
 
-export const xAddressToClassic = (xAddress: string): { classicAddress: string; tag: number | false; test: boolean } => {
+export const xAddressToClassic = (xAddress: string): { classicAddress: ClassicAddress; tag: number | false; test: boolean } => {
   const raw = checkedDecode(xAddress);
   if (raw.length !== 31) throw new AddressError({ reason: "bad_length", message: "X-address payload must be 31 bytes" });
   const prefix = raw.slice(0, 2);
