@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Dependencies (`xrp-dev/x402`)**: the optional `hono` peer accepts Hono 5 (`^4.0.0 || ^5.0.0`; was `^4.0.0`), and the gate is tested with `hono` 5.0.2. `xrp-dev/x402` imports only Hono's types, so nothing changes at runtime and Hono 4 keeps working. Hono 5 itself needs Node 22.12 or later.
+- **Dependencies**: the lockfile moves `@noble/curves` and `@noble/hashes` to 2.5.0 (the range `^2.4.0` is unchanged, so a fresh install already got it), `effect` 4.2.1, `vite-plus` 1.10.0 (clears two high advisories in the build tool), `cross-spawn` 7.1.2 and `ws` 8.23.2 (one critical and three high advisories, in the private mcp package's tree and the test oracles; neither is in the published `dist`), `workerd` 1.20261210.1, `xrpl-connect` 1.1.0 (tests), `@types/node` 26.6.12. The repo's Node is 26 (was 24). `bun audit` reports none.
+- **Size** (minified, from `scripts/check-bundles.ts`): `@noble` 2.5.0 adds 16 to 18 KB to every entry that signs or hashes. `crypto` 77,499 B (+16.4 KB), `address` 78,519 B (+16.3 KB), `xrp-dev` 189,363 B (+17.9 KB), `codec` 135,254 B (+16.3 KB), `passkey` 184,220 B (+17.6 KB), `mcp` 252,578 B (+17.4 KB). `client`, `name`, `xahau` and `x402` do not change.
+
 ## 0.1.0-beta.2 (2026-12-13)
 
 - **Fix (`xrp-dev/client`, `xrp-dev/effect`)**: `createRpcClient` (and `Client` with an `http(s)` URL) failed every request on Cloudflare Workers unless the Worker set the `fetch_redirect_error` compatibility flag, because it passed `redirect: "error"` to `fetch`. It passes `redirect: "manual"` and fails a 3xx answer as an `http` error, so a request still never follows a redirect. In a browser the error message reads `HTTP redirect`.
