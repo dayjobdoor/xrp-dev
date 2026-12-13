@@ -157,9 +157,9 @@ Repository and issues: <https://github.com/dayjobdoor/xrp-dev>. MIT.
 
 A Hono gate for x402 v2 `exact` payments on XRPL. It needs the optional `hono` peer; it has no Express and no xrpl.js dependency.
 
-```ts
+```ts run
 import { Hono } from "hono";
-import { chargeOnDelivery, requirePayment } from "xrp-dev/x402";
+import { chargeOnDelivery, requirePayment, type X402SettlementContext } from "xrp-dev/x402";
 
 const gate = requirePayment({
   network: "xrpl:1", // required: "xrpl:0" mainnet, "xrpl:1" testnet, "xrpl:2" devnet. There is no default.
@@ -168,7 +168,8 @@ const gate = requirePayment({
   facilitatorUrl: "https://facilitator.example",
 });
 
-const app = new Hono();
+// The gate stores the settlement in `c.var.x402`; `chargeOnDelivery` needs the app typed with it.
+const app = new Hono<{ Variables: { x402?: X402SettlementContext } }>();
 app.use("/api/premium", gate); // the gate is plain middleware: it gates what `app.use` mounts it on
 app.get("/api/premium", (c) => c.json({ ok: true }));
 

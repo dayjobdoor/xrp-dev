@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { checkSnippet } from "./snippet.ts";
 
 // A README example runs as written when its fence says `ts run`. Examples that need a browser, a database or a
-// framework stay plain `ts`.
+// listening server stay plain `ts`.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../");
 const READMES = ["packages/core/README.md", "packages/wallet/README.md", "packages/mcp/README.md"];
 const tmp = mkdtempSync(join(root, "test/.skills-readme-"));
