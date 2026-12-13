@@ -1,6 +1,7 @@
 // P04 runner Worker: bundled by the test, run in workerd without nodejs_compat.
 // Fixed vectors are hard-coded here; xrpl.js-derived expectations arrive in the request body.
 import { classicToXAddress, xAddressToClassic } from "xrp-dev/address";
+import { createRpcClient } from "xrp-dev/client";
 import { decode, encode, verifyTransaction, type TxJson } from "xrp-dev/codec";
 import { bytesToHex, ripemd160, sha256, sha512 } from "xrp-dev/crypto";
 
@@ -42,6 +43,14 @@ export default {
       await check(`codec encode #${i}`, async () => encode(f.json), f.binary);
       await check(`codec round trip #${i}`, async () => encode(decode(f.binary)), f.binary);
     }
+
+    // Outbound fetches reach the stand-in node of `workerd.ts`.
+    await check("rpc request", async () => createRpcClient({ url: "http://node/" }).request("server_info"), { status: "success" });
+    await check(
+      "rpc 3xx is not followed",
+      () => createRpcClient({ url: "http://node/redirect" }).request("server_info").then(() => "followed", (e: unknown) => (e as { reason?: string }).reason),
+      "http",
+    );
 
     return Response.json({ failures, ran });
   },

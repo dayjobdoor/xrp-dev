@@ -195,9 +195,11 @@ export const createRpcClient = (opts: {
               headers: { "content-type": "application/json" },
               body: JSON.stringify({ method, params: [params] }),
               signal: AbortSignal.any([interrupt, timeout]),
-              redirect: "error", // a node must not bounce a signed request to another host
+              // A node must not bounce a signed request to another host. "manual", not "error": workerd rejects "error"
+              // without the fetch_redirect_error flag. The 3xx (a status-0 opaqueredirect in browsers) fails as `http`.
+              redirect: "manual",
             });
-            if (!res.ok) throw err("http", `${method}: HTTP ${res.status}`);
+            if (!res.ok) throw err("http", `${method}: HTTP ${res.type === "opaqueredirect" ? "redirect" : res.status}`);
             const text = await readText(res, maxBodyBytes);
             let body: unknown;
             try {

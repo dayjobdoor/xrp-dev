@@ -1,5 +1,9 @@
 # Changelog
 
+## unreleased
+
+- **Fix (`xrp-dev/client`, `xrp-dev/effect`)**: `createRpcClient` (and `Client` with an `http(s)` URL) failed every request on Cloudflare Workers unless the Worker set the `fetch_redirect_error` compatibility flag, because it passed `redirect: "error"` to `fetch`. It passes `redirect: "manual"` and fails a 3xx answer as an `http` error, so a request still never follows a redirect. In a browser the error message reads `HTTP redirect`.
+
 ## 0.1.0-beta.1 (2026-12-09)
 
 - **Fix (`xrp-dev/x402`)**: with the built-in facilitator (`facilitatorUrl`), a settle answer of `success: true` without a `transaction` returned 502 `settle_http_error`. It returns 409 `settlement_status_unknown`, as with a custom facilitator, and the invoice stays claimed until it expires.

@@ -14,7 +14,7 @@ Which test proves which requirement, and the fixed vectors and oracles the tests
 
 `bun run test` runs `vp test` in every package; `bun run test:bun` runs core, wallet and the root `test/` under Bun (Bun 1.4). Tests import `vite-plus/test` so one file runs under both. Tests reach `xrp-dev/*` through `packages/core/dist`, built first by both scripts.
 
-For workerd (P04), the test bundles a runner Worker with `bun build` and runs it with `workerd serve` (`packages/core/test/workerd.ts`), passing it the fixed vectors and expected values produced on the host from xrpl.js's libraries; it expects 0 failures.
+For workerd (P04), the test bundles a runner Worker with `bun build` and runs it with `workerd serve` (`packages/core/test/workerd.ts`, default compatibility flags), passing it the fixed vectors and expected values produced on the host from xrpl.js's libraries; it expects 0 failures. The Worker's outbound fetches go to a stand-in node in the same workerd, so the runner also checks that `createRpcClient` sends a request and does not follow a 3xx.
 
 ## Oracles
 

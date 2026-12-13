@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { Effect, Fiber } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import { ClientError } from "../src/errors.js";
@@ -73,10 +75,20 @@ describe("rpc client", () => {
   });
 
   it("never follows a redirect with a signed request", async () => {
-    let seen: RequestInit | undefined;
-    const c = createRpcClient({ url: "http://x/", fetch: fakeFetch((_u, init) => ((seen = init), json({ result: { ok: 1 } }))) });
-    await Effect.runPromise(c.request("m"));
-    expect(seen!.redirect).toBe("error");
+    let followed = 0;
+    const server = createServer((req, res) => {
+      if (req.url === "/") return res.writeHead(307, { location: "/other" }).end();
+      followed++;
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ result: { ok: 1 } }));
+    });
+    await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+    try {
+      const c = createRpcClient({ url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/` });
+      expect((await run(c.request("submit", { tx_blob: "00" }))).reason).toBe("http");
+      expect(followed).toBe(0);
+    } finally {
+      server.close();
+    }
   });
 
   it("W-R03 oversize body fails before fully read", async () => {
