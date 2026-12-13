@@ -15,7 +15,7 @@ Gaps found by reading one consuming app against `0.1.0-alpha.7`. The app works a
 | 10 | No Ripple-epoch or drops helpers | none | Own `rippleTime` (~20 call sites) and XRP/drops formatting | `toRippleTime`/`fromRippleTime`, `dropsToXrp`/`xrpToDrops` on `bigint` | ~30 lines |
 | 11 | PRF evaluation is internal, and Secret Numbers parsing is reachable only through `Wallet.fromSecretNumbers` | `prfExtension` and `PasskeyAdapter` in `packages/wallet/src/passkey.ts`; `fromSecretNumbers` in `packages/wallet/src/secretNumbers.ts` (only `toSecretNumbers` and `Wallet.fromSecretNumbers` are public) | Repeating the WebAuthn PRF call and the Secret Numbers parsing | Export `evaluatePrf(credentialId, derivation)` and `fromSecretNumbers(input)` | ~10 lines each |
 
-Done after `0.1.0-beta.1` (unreleased): #2, `createRpcClient` sends `redirect: "manual"` instead of `"error"`.
+In `0.1.0-beta.2`: #2, `createRpcClient` sends `redirect: "manual"` instead of `"error"`, and a WebSocket client kept in module scope on Workers opens a socket per request instead of failing.
 
 Already in `0.1.0-beta.0`: publishing to the `latest` dist-tag (on 2026-12-06 it still shows `0.1.0-alpha.0` while `alpha` is `0.1.0-alpha.7`), and `submitAndWait` looking a resubmission's `tefPAST_SEQ` / `tefNO_TICKET` up for 5 more validated ledgers instead of rejecting it on the first missed lookup.
 
