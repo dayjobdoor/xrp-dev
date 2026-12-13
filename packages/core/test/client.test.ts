@@ -108,17 +108,17 @@ describe("rpc client", () => {
 
 class FakeWS {
   static last: FakeWS;
-  sent: any[] = [];
+  sent: { id: number; command: string; [field: string]: unknown }[] = [];
   closed = false;
-  private l: Record<string, ((e: any) => void)[]> = {};
+  private l: Record<string, ((e: object) => void)[]> = {};
   constructor(public url: string) {
     FakeWS.last = this;
     queueMicrotask(() => this.emit("open", {}));
   }
-  addEventListener(t: string, f: (e: any) => void) {
+  addEventListener(t: string, f: (e: object) => void) {
     (this.l[t] ??= []).push(f);
   }
-  emit(t: string, e: any) {
+  emit(t: string, e: object) {
     this.l[t]?.forEach((f) => f(e));
   }
   send(s: string) {
@@ -208,7 +208,7 @@ describe("ws client", () => {
   // Opens only when the test says so, like a socket still connecting.
   class Gated extends FakeWS {
     gated = true;
-    emit(t: string, e: any) {
+    emit(t: string, e: object) {
       if (t === "open" && this.gated) return;
       super.emit(t, e);
     }
@@ -268,7 +268,7 @@ describe("ws client", () => {
     expect((await slow).reason).toBe("timeout");
     expect(sock.closed).toBe(false);
     // "fast" has about 300 ms of its own budget left; the node answers inside it.
-    sock.emit("message", { data: JSON.stringify({ id: sock.sent.find((m) => m.command === "fast").id, status: "success", result: { ok: 1 } }) });
+    sock.emit("message", { data: JSON.stringify({ id: sock.sent.find((m) => m.command === "fast")?.id, status: "success", result: { ok: 1 } }) });
     expect(await fast).toEqual({ ok: 1 });
     expect(sock.closed).toBe(false);
   });

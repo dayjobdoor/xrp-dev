@@ -17,7 +17,7 @@ const PRF = new Uint8Array(32).fill(9);
 const ADDRESS_FOR_PRF_9 = "rKGPScxUfLBjQDP6ZWudDHTirv8k2pMZBP";
 const OTHER_PRF = new Uint8Array(32).fill(7);
 
-type Seen = { get: any[]; submit: unknown[]; prf: ArrayBufferLike[] };
+type Seen = { get: unknown[]; submit: unknown[]; prf: ArrayBufferLike[] };
 /** `prf` may be a function of the 0-based `credentials.get` call number, to model the user picking another passkey later. */
 const fakes = (prf: Uint8Array | undefined | ((call: number) => Uint8Array | undefined), extra: Partial<PasskeyAdapterOptions> = {}) => {
   const seen: Seen = { get: [], submit: [], prf: [] };
@@ -333,7 +333,7 @@ describe("registerPasskey leaves no orphan passkey", () => {
   const user = { id: new Uint8Array([1]), name: "a", displayName: "a" };
   const rp = { id: "example.com", name: "xrp-dev" };
   const store = (created: Credential, asserted?: Credential) => {
-    const calls = { create: 0, get: [] as any[] };
+    const calls = { create: 0, get: [] as unknown[] };
     return { calls, credentials: { create: async () => (calls.create++, created), get: async (o: unknown) => (calls.get.push(o), asserted ?? none) } };
   };
 
@@ -351,8 +351,7 @@ describe("registerPasskey leaves no orphan passkey", () => {
     const out = await registerPasskey({ rp, user, credentials });
     expect(out.account.address).toBe(ADDRESS_FOR_PRF_9);
     expect(calls.get).toHaveLength(1);
-    expect(calls.get[0].publicKey.allowCredentials[0].id).toEqual(new Uint8Array([1, 2, 3]));
-    expect(calls.get[0].publicKey.rpId).toBe("example.com");
+    expect(calls.get[0]).toMatchObject({ publicKey: { rpId: "example.com", allowCredentials: [{ id: new Uint8Array([1, 2, 3]) }] } });
     expect(signalled).toEqual([]);
   });
 
@@ -418,10 +417,8 @@ describe("every signature is its own passkey ceremony", () => {
     expect(seen.get).toHaveLength(3);
     await adapter.signMessage("hello");
     expect(seen.get).toHaveLength(4);
-    for (const asked of seen.get.slice(1)) {
-      expect(asked.publicKey.userVerification).toBe("required");
-      expect(asked.publicKey.allowCredentials).toEqual([{ type: "public-key", id: new Uint8Array([1, 2, 3]) }]);
-    }
+    for (const asked of seen.get.slice(1))
+      expect(asked).toMatchObject({ publicKey: { userVerification: "required", allowCredentials: [{ type: "public-key", id: new Uint8Array([1, 2, 3]) }] } });
   });
 
   it("signMessage signs as the connected account", async () => {

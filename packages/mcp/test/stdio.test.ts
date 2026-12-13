@@ -10,7 +10,7 @@ const accountInfo = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { nam
 
 // One child per test: writes the requests, closes stdin, and collects the newline-delimited replies.
 const talk = (requests: unknown[], args: string[] = [], end = "\n", env: Record<string, string> = {}) =>
-  new Promise<{ replies: any[]; err: string; code: number | null }>((resolve) => {
+  new Promise<{ replies: unknown[]; err: string; code: number | null }>((resolve) => {
     const child = spawn("bun", env.FAKE_DELAY_MS === undefined ? [BIN, ...args] : ["--preload", FAKE_RIPPLED, BIN, ...args], { env: { ...process.env, ...env } });
     let out = "";
     let err = "";
@@ -31,17 +31,17 @@ describe("stdio server", () => {
     ]);
     expect(replies).toHaveLength(3);
     // Replies are written as each request finishes, so match by id, not by position.
-    const byId = (id: number | null) => replies.find((r) => r.id === id);
+    const byId = (id: number | null) => replies.find((r) => typeof r === "object" && r !== null && "id" in r && r.id === id);
     expect(byId(1)).toMatchObject({ result: { serverInfo: { name: "xrp-dev-mcp" } } });
-    const names = byId(2).result.tools.map((t: { name: string }) => t.name);
-    expect(names).toContain("prepare_payment");
-    expect(names).not.toContain("submit");
+    const tool = (name: string) => ({ result: { tools: expect.arrayContaining([expect.objectContaining({ name })]) } });
+    expect(byId(2)).toMatchObject(tool("prepare_payment"));
+    expect(byId(2)).not.toMatchObject(tool("submit"));
     expect(byId(null)).toMatchObject({ error: { code: -32700 } });
   }, 30_000);
 
   it("answers a computation tool", async () => {
     const { replies } = await talk([{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "is_valid_address", arguments: { address: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh" } } }]);
-    expect(replies[0].result.content[0].text).toBe("true");
+    expect(replies).toMatchObject([{ result: { content: [{ text: "true" }] } }]);
   }, 30_000);
 
   it("answers a final message that has no trailing newline", async () => {
@@ -55,7 +55,9 @@ describe("stdio server", () => {
     [[], "testnet"],
   ])("serves the network chosen by %j", async (args, network) => {
     const { replies } = await talk([accountInfo], args, "\n", { FAKE_DELAY_MS: "0" });
-    expect(JSON.parse(replies[0].result.content[0].text).url).toBe(PUBLIC_RPC_URLS[network as "mainnet" | "testnet"]);
+    expect(replies).toMatchObject([{ result: { content: [{ text: expect.any(String) }] } }]);
+    const [{ result }] = replies as [{ result: { content: [{ text: string }] } }]; // shape asserted on the line above
+    expect(JSON.parse(result.content[0].text)).toMatchObject({ url: PUBLIC_RPC_URLS[network as "mainnet" | "testnet"] });
   }, 30_000);
 
   it.each([["--netwrok", "mainnet"], ["--network", "moonnet"], ["--network"], ["mainnet"]])("exits 2 on the bad arguments %j instead of serving testnet", async (...args) => {
@@ -66,12 +68,12 @@ describe("stdio server", () => {
 
   it("reports the manifest version", async () => {
     const { replies } = await talk([{ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } }]);
-    expect(replies[0].result.serverInfo.version).toBe(pkg.version);
+    expect(replies).toMatchObject([{ result: { serverInfo: { version: pkg.version } } }]);
   }, 30_000);
 
   it("answers ping while a slow tool call is still running", async () => {
     const { replies } = await talk([accountInfo, { jsonrpc: "2.0", id: 2, method: "ping" }], [], "\n", { FAKE_DELAY_MS: "1500" });
-    expect(replies.map((r) => r.id)).toEqual([2, 1]);
+    expect(replies).toMatchObject([{ id: 2 }, { id: 1 }]);
   }, 30_000);
 
   it("answers a JSON-RPC batch with one array", async () => {

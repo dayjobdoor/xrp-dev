@@ -528,14 +528,16 @@ describe("W-K12 definitions snapshot", () => {
   });
 
   it("every field, enum value and result code of the pinned ripple-binary-codec is in definitions.json", () => {
-    const theirs = createRequire(import.meta.url)("ripple-binary-codec/dist/enums/definitions.json") as Record<string, any>;
-    const ours = definitions as unknown as Record<string, any>;
+    type Tables = { FIELDS: [string, unknown][] } & Record<(typeof tables)[number], Record<string, number>>;
+    const tables = ["TYPES", "TRANSACTION_TYPES", "LEDGER_ENTRY_TYPES", "TRANSACTION_RESULTS"] as const;
+    // Both are the same definitions.json format; the comparison below fails on any shape it does not expect.
+    const theirs: Tables = createRequire(import.meta.url)("ripple-binary-codec/dist/enums/definitions.json");
+    const ours = definitions as unknown as Tables;
     // Fields of an amendment that is not live on the node definitions.json was taken from (all UInt32, serialized).
     const notLiveOnOurNode = new Set(["IssuerKeyEpoch", "AuditorKeyEpoch", "IssuerKeyMirrorEpoch", "AuditorKeyMirrorEpoch"]);
-    const ourFields = new Map<string, unknown>(ours.FIELDS);
-    const missing = (theirs.FIELDS as [string, unknown][]).map(([n]) => n).filter((n) => !ourFields.has(n) && !notLiveOnOurNode.has(n));
-    for (const table of ["TYPES", "TRANSACTION_TYPES", "LEDGER_ENTRY_TYPES", "TRANSACTION_RESULTS"])
-      for (const [name, code] of Object.entries(theirs[table] as Record<string, number>)) if (ours[table][name] !== code) missing.push(`${table}.${name}`);
+    const ourFields = new Map(ours.FIELDS);
+    const missing = theirs.FIELDS.map(([n]) => n).filter((n) => !ourFields.has(n) && !notLiveOnOurNode.has(n));
+    for (const table of tables) for (const [name, code] of Object.entries(theirs[table])) if (ours[table][name] !== code) missing.push(`${table}.${name}`);
     expect(missing).toEqual([]);
   });
 });
