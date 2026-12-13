@@ -340,6 +340,39 @@ describe("ws client", () => {
     expect(await p).toEqual({ from: "fresh" });
   });
 
+  // workerd: a socket opened while serving one request throws on send and close in every later one.
+  it("a socket that throws on send is left to its own requests, and the request goes out on a new one", async () => {
+    const c = ws();
+    const first = Effect.runPromise(c.request("a"));
+    await tick();
+    const foreign = FakeWS.last;
+    foreign.send = () => {
+      throw new Error("Cannot perform I/O on behalf of a different request.");
+    };
+    foreign.close = () => {
+      throw new Error("Cannot perform I/O on behalf of a different request.");
+    };
+    const second = Effect.runPromise(c.request("b"));
+    await tick();
+    const fresh = FakeWS.last;
+    expect(fresh).not.toBe(foreign);
+    expect(fresh.sent).toMatchObject([{ command: "b" }]);
+    // Each socket answers only what it carried, whatever the id says.
+    foreign.emit("message", { data: JSON.stringify({ id: fresh.sent[0].id, status: "success", result: { from: "foreign" } }) });
+    fresh.emit("message", { data: JSON.stringify({ id: fresh.sent[0].id, status: "success", result: { from: "fresh" } }) });
+    foreign.emit("message", { data: JSON.stringify({ id: 1, status: "success", result: { from: "foreign" } }) });
+    expect(await second).toEqual({ from: "fresh" });
+    expect(await first).toEqual({ from: "foreign" });
+    // The foreign socket closing later fails nothing of the new one's.
+    const third = Effect.runPromise(c.request("c"));
+    await tick();
+    foreign.emit("close", {});
+    fresh.emit("message", { data: JSON.stringify({ id: fresh.sent[1].id, status: "success", result: { from: "fresh" } }) });
+    expect(await third).toEqual({ from: "fresh" });
+    await Effect.runPromise(c.close());
+    expect(fresh.closed).toBe(true);
+  });
+
   describe("message size cap", () => {
     const capped = (maxBodyBytes: number) =>
       createWsClient({ url: "ws://x", WebSocket: FakeWS as unknown as typeof WebSocket, maxBodyBytes, timeoutMs: 1000 });

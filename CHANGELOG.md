@@ -1,9 +1,10 @@
 # Changelog
 
-## unreleased
+## 0.1.0-beta.2 (2026-12-13)
 
 - **Fix (`xrp-dev/client`, `xrp-dev/effect`)**: `createRpcClient` (and `Client` with an `http(s)` URL) failed every request on Cloudflare Workers unless the Worker set the `fetch_redirect_error` compatibility flag, because it passed `redirect: "error"` to `fetch`. It passes `redirect: "manual"` and fails a 3xx answer as an `http` error, so a request still never follows a redirect. In a browser the error message reads `HTTP redirect`.
-- **Changed (`xrp-dev/client`, `xrp-dev/effect`)**: `NETWORK_PRESETS["xrpl:mainnet"].ws` is `wss://s1.ripple.com/` (Ripple's node; was `wss://xrplcluster.com`). On 2026-12-13 `xrplcluster.com` answered requests from a Cloudflare Worker with a rippled error while the same requests from elsewhere succeeded. `.rpc` and `PUBLIC_RPC_URLS.mainnet` stay `https://xrplcluster.com/`: `s1.ripple.com` sends no CORS headers, so browsers could not use it. In a Worker, use the `ws` preset or `createRpcClient({ url: "https://s1.ripple.com/" })` (core README, Runtime).
+- **Fix (`xrp-dev/client`, `xrp-dev/effect`)**: on Cloudflare Workers, a WebSocket client (`createWsClient`, or `Client` with a `ws(s)` URL) kept in module scope failed every request after the first one with `Cannot perform I/O on behalf of a different request`, because a socket belongs to the request that opened it. A request that finds another request's socket opens its own, and each socket answers only the requests sent on it. Requests on the old socket are not affected.
+- **Changed (`xrp-dev/client`, `xrp-dev/effect`)**: `NETWORK_PRESETS["xrpl:mainnet"].ws` is `wss://s1.ripple.com/` (Ripple's node; was `wss://xrplcluster.com`). `xrplcluster.com` rate-limits by IP address, and on 2026-12-13 every request from a Cloudflare Worker failed with the rippled error `rate limit: units quota (500000 per 3600s) exhausted`: Workers share the addresses their requests leave from. The same requests from elsewhere succeeded. `.rpc` and `PUBLIC_RPC_URLS.mainnet` stay `https://xrplcluster.com/`: `s1.ripple.com` sends no CORS headers, so browsers could not use it. In a Worker, use the `ws` preset or `createRpcClient({ url: "https://s1.ripple.com/" })` (core README, Runtime).
 - **Docs (`xrp-dev/x402`)**: the README example did not type-check: `chargeOnDelivery` needs the Hono app typed with the gate's variable, `new Hono<{ Variables: { x402?: X402SettlementContext } }>()`. The example now type-checks and runs in the README test.
 
 ## 0.1.0-beta.1 (2026-12-09)

@@ -7,16 +7,24 @@ import { join } from "node:path";
 
 const workerdBin: string = createRequire(import.meta.url)("workerd").default;
 
-// The Worker's outbound fetches all reach this stand-in node: `/redirect` answers 302, anything else a rippled success.
-const node = `export default { fetch: (r) => new URL(r.url).pathname === "/redirect"
-  ? new Response(null, { status: 302, headers: { location: "http://node/" } })
-  : Response.json({ result: { status: "success" } }) };`;
+// The Worker's outbound fetches all reach this stand-in node: `/redirect` answers 302, `/ws` is a WebSocket answering
+// every command with a rippled success, anything else a JSON-RPC rippled success.
+const node = `export default { fetch(r) {
+  const path = new URL(r.url).pathname;
+  if (path === "/redirect") return new Response(null, { status: 302, headers: { location: "http://node/" } });
+  if (path !== "/ws") return Response.json({ result: { status: "success" } });
+  const [client, server] = Object.values(new WebSocketPair());
+  server.accept();
+  server.addEventListener("message", (ev) => server.send(JSON.stringify({ id: JSON.parse(ev.data).id, type: "response", status: "success", result: { status: "success" } })));
+  return new Response(null, { status: 101, webSocket: client });
+} };`;
 
 /**
- * Runs `script` (an ESM Worker, no nodejs_compat, default compatibility flags) in workerd, POSTs `body`, returns the
- * parsed JSON reply.
+ * Runs `script` (an ESM Worker, no nodejs_compat, default compatibility flags) in workerd, POSTs `body` `runs` times to
+ * the same isolate, returns the parsed JSON reply of the last one. A later run catches state that one request leaves
+ * behind for the next, such as a socket kept in module scope.
  */
-export const runInWorkerd = async (script: string, body: unknown): Promise<unknown> => {
+export const runInWorkerd = async (script: string, body: unknown, runs = 1): Promise<unknown> => {
   const port = await new Promise<number>((ok) => {
     const s = createServer().listen(0, "127.0.0.1", () => {
       const p = (s.address() as { port: number }).port;
@@ -43,12 +51,18 @@ const config :Workerd.Config = (
   try {
     for (let i = 0; ; i++) {
       if (exited || i > 200) throw new Error(`workerd did not start: ${err}`);
+      let res: Response;
       try {
-        const res = await globalThis.fetch(`http://127.0.0.1:${port}/`, { method: "POST", body: JSON.stringify(body) });
-        return await res.json();
+        res = await globalThis.fetch(`http://127.0.0.1:${port}/`, { method: "POST", body: JSON.stringify(body) });
       } catch {
         await new Promise((r) => setTimeout(r, 50));
+        continue;
       }
+      for (let run = 1; run < runs; run++) {
+        await res.body?.cancel();
+        res = await globalThis.fetch(`http://127.0.0.1:${port}/`, { method: "POST", body: JSON.stringify(body) });
+      }
+      return await res.json();
     }
   } finally {
     proc.kill();

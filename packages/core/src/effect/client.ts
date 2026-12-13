@@ -42,8 +42,8 @@ export type NetworkPreset<K extends NetworkKey = NetworkKey> = {
 /**
  * Public networks. mainnet and testnet `rpc` answer the CORS preflight, so browsers can use them. Ripple's own
  * s1.ripple.com / s.altnet.rippletest.net answer it with 400 and send no CORS headers, so they cannot be `rpc`. WebSocket
- * is not subject to CORS, so mainnet `ws` is Ripple's s1.ripple.com: xrplcluster.com answered a request from a
- * Cloudflare Worker with a rippled error on 2026-12-13 while the same request from elsewhere succeeded. devnet has no
+ * is not subject to CORS, so mainnet `ws` is Ripple's s1.ripple.com: xrplcluster.com rate-limits by IP, and on
+ * 2026-12-13 the addresses Cloudflare Workers share had used up its hourly quota. devnet has no
  * CORS-enabled public JSON-RPC: in a browser use `createWsClient` or a same-origin proxy.
  */
 export const NETWORK_PRESETS: { readonly [K in NetworkKey]: NetworkPreset<K> } = {
@@ -219,6 +219,8 @@ export const createRpcClient = (opts: {
 interface Pending {
   resolve(v: Record<string, unknown>): void;
   reject(e: ClientError): void;
+  /** The socket the request went out on; unset until it is sent. */
+  on?: WebSocket;
 }
 
 /** True when a WebSocket message is over `max` bytes, without copying a string that cannot be. */
@@ -246,20 +248,33 @@ export const createWsClient = (opts: {
   // Request timeouts in a row on `current` with no message of any kind heard in between.
   let silentTimeouts = 0;
 
+  // Fails the requests sent on `ws`, plus, for the current socket, those still waiting for it. A request on another socket
+  // is that socket's to settle, and one waiting for the next socket is not a replaced socket's.
+  const failOn = (ws: WebSocket | undefined, reason: ClientError["reason"], message: string, unsent = false) => {
+    for (const [id, p] of pending) {
+      if (p.on === undefined ? !unsent : p.on !== ws) continue;
+      pending.delete(id);
+      p.reject(err(reason, message));
+    }
+  };
+
   const failAll = (reason: ClientError["reason"], message: string) => {
+    const ws = current;
     socket = undefined;
     current = undefined;
     silentTimeouts = 0;
-    const all = [...pending.values()];
-    pending.clear();
-    for (const p of all) p.reject(err(reason, message));
+    failOn(ws, reason, message, true);
   };
 
   // Drops the socket and fails everything waiting on it; the next request opens a new one.
   const recycle = (reason: ClientError["reason"] = "closed", message = "websocket closed") => {
     const ws = current;
     failAll(reason, message);
-    ws?.close();
+    try {
+      ws?.close();
+    } catch {
+      // workerd: a socket opened while serving another request cannot be closed from this one; that request's end closes it.
+    }
   };
 
   const connect = (): Promise<WebSocket> =>
@@ -270,9 +285,9 @@ export const createWsClient = (opts: {
       silentTimeouts = 0;
       ws.addEventListener("open", () => resolve(ws));
       ws.addEventListener("message", (ev) => {
-        // A replaced socket may still deliver; its words say nothing about the current one.
-        if (current !== ws) return;
-        if (overCap(ev.data, maxBodyBytes)) return recycle("too_large", `websocket message exceeds ${maxBodyBytes} bytes`);
+        // A replaced socket may still deliver, but only to the requests it carried, and its words say nothing about the current one.
+        const stale = current !== ws;
+        if (overCap(ev.data, maxBodyBytes)) return stale ? failOn(ws, "too_large", `websocket message exceeds ${maxBodyBytes} bytes`) : recycle("too_large", `websocket message exceeds ${maxBodyBytes} bytes`);
         let msg: unknown;
         try {
           msg = JSON.parse(String(ev.data));
@@ -280,16 +295,17 @@ export const createWsClient = (opts: {
           return;
         }
         // Any parsed message shows the node is alive, even a late reply to a request that already timed out.
-        silentTimeouts = 0;
+        if (!stale) silentTimeouts = 0;
         if (!isRecord(msg) || typeof msg.id !== "number") return;
         const p = pending.get(msg.id);
-        if (!p) return;
+        if (p?.on !== ws) return;
         pending.delete(msg.id);
         p.resolve(msg);
       });
       const down = () => {
-        // A stale socket (replaced after close()) must not tear down its successor.
+        // A stale socket (replaced after close()) must not tear down its successor, only fail what it carried.
         if (current === ws) failAll("closed", "websocket closed");
+        else failOn(ws, "closed", "websocket closed");
         reject(err("closed", "websocket closed"));
       };
       ws.addEventListener("error", down);
@@ -310,14 +326,34 @@ export const createWsClient = (opts: {
               // Only this request fails, unless the socket looks dead: a slow answer to one call is not a broken connection.
               if (++silentTimeouts >= DEAD_AFTER_TIMEOUTS) recycle();
             }, timeoutMs);
-            pending.set(id, {
+            const entry: Pending = {
               resolve: (v) => (clearTimeout(timer), resolve(v)),
               reject: (e) => (clearTimeout(timer), reject(e)),
-            });
+            };
+            pending.set(id, entry);
             interrupt.addEventListener("abort", settle, { once: true });
+            // The request may have timed out or been interrupted while connecting; sending then would broadcast a submit the caller was told failed.
+            const send = (ws: WebSocket) => {
+              if (!pending.has(id)) return;
+              ws.send(JSON.stringify({ ...params, id, command: method }));
+              entry.on = ws;
+            };
             connect()
-              // The request may have timed out or been interrupted while connecting; sending then would broadcast a submit the caller was told failed.
-              .then((ws) => pending.has(id) && ws.send(JSON.stringify({ ...params, id, command: method })))
+              .then((ws) => {
+                try {
+                  send(ws);
+                } catch {
+                  // A send that throws sent nothing, so one retry on a new socket cannot broadcast twice. On workerd a socket
+                  // opened while serving one request throws here in every later one (a Client kept in module scope), and
+                  // cannot be closed from it either: leave it to the requests it carries and open one for this request.
+                  if (current === ws) {
+                    socket = undefined;
+                    current = undefined;
+                    silentTimeouts = 0;
+                  }
+                  return connect().then(send);
+                }
+              })
               .catch((e) => (settle(), reject(e)));
           });
           return unwrap(method, msg.result, msg) as T;

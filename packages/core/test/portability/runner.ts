@@ -1,7 +1,7 @@
 // P04 runner Worker: bundled by the test, run in workerd without nodejs_compat.
 // Fixed vectors are hard-coded here; xrpl.js-derived expectations arrive in the request body.
 import { classicToXAddress, xAddressToClassic } from "xrp-dev/address";
-import { createRpcClient } from "xrp-dev/client";
+import { createRpcClient, createWsClient } from "xrp-dev/client";
 import { decode, encode, verifyTransaction, type TxJson } from "xrp-dev/codec";
 import { bytesToHex, ripemd160, sha256, sha512 } from "xrp-dev/crypto";
 
@@ -12,6 +12,8 @@ interface Expected {
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const GENESIS = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
+// Kept in module scope, as a Worker would keep it: its socket belongs to the request that opened it.
+const kept = createWsClient({ url: "ws://node/ws", timeoutMs: 5000 });
 
 export default {
   async fetch(request: Request): Promise<Response> {
@@ -51,6 +53,15 @@ export default {
       () => createRpcClient({ url: "http://node/redirect" }).request("server_info").then(() => "followed", (e: unknown) => (e as { reason?: string }).reason),
       "http",
     );
+    await check("ws request", async () => {
+      const ws = createWsClient({ url: "ws://node/ws", timeoutMs: 5000 });
+      try {
+        return await ws.request("server_info");
+      } finally {
+        await ws.close();
+      }
+    }, { status: "success" });
+    await check("ws client kept in module scope", () => kept.request("server_info"), { status: "success" });
 
     return Response.json({ failures, ran });
   },

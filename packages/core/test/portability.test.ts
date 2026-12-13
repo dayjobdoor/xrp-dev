@@ -65,7 +65,8 @@ describe("P04 workerd", () => {
     const codec = [...sample(fixtures.transactions!), ...sample(fixtures.accountState!)];
     expect(codec.length).toBeGreaterThan(0);
 
-    const body = (await runInWorkerd(bundle(path("./portability/runner.ts")), { payments, codec })) as { failures: string[]; ran: number };
+    // Two runs: the second finds the module-scope socket the first one opened.
+    const body = (await runInWorkerd(bundle(path("./portability/runner.ts")), { payments, codec }, 2)) as { failures: string[]; ran: number };
     expect(body.failures).toEqual([]);
     expect(body.ran).toBeGreaterThan(0);
   });
