@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-beta.5 (2026-12-14)
 
 - **Breaking (`xrp-dev/client`, `xrp-dev/effect`)**: `request` on `Client`, `RpcClient` and `PromiseRpcClient` returns `unknown` instead of a caller-chosen `T`: the node's answer is not checked, so the type no longer claims a shape. Narrow what you read (`client.request<AccountInfo>(…)` no longer compiles). `SubmitResult`'s `tx_json`, `accepted`, `applied` and `broadcast` are `unknown` for the same reason.
 - **Breaking (`xrp-dev/x402`)**: `requirePayment` throws at construction when `network` is not `xrpl:<number>` (such as core's `"xrpl:testnet"`), when a number `price` is not a non-negative safe integer (`String(1e-7)` is `"1e-7"`), when `scheme` is anything but `"exact"` (its type is `"exact"`), and when both `facilitator` and `facilitatorUrl` are set (one was ignored). An `invoiceIdFactory` that returns `""` throws instead of sending an invoice nobody can pay.
