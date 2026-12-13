@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-beta.4 (2026-12-14)
 
 - **Added (`xrp-dev/x402`)**: `requirePayment({ ..., mpp })` takes an mppx route, such as `mppx.charge({ amount: "1", currency: "usd", decimals: 2 })` with `stripe.spt(...)`, so one route takes XRPL x402 payments and MPP payments such as cards ([Accept card payments](https://mpp.dev/guides/accept-card-payments)). The 402 carries both offers (`PAYMENT-REQUIRED` and `WWW-Authenticate: Payment`; a browser gets mppx's card page when `stripe.spt` has `html`), and an `Authorization: Payment` credential is charged through mppx before the handler runs, which gets a `Payment-Receipt`. `c.var.x402` stays unset for an MPP payment. `chargeOnDelivery` offers x402 alone, since an MPP charge settles before anything is produced. `xrp-dev` does not depend on mppx; tested with mppx 0.22.14, also on workerd. `x402` grows to 15,637 B minified (+1.0 KB, from `scripts/check-bundles.ts`).
 - **Added (`xrp-dev/address`, `xrp-dev/effect/address`, `xrp-dev`)**: `parseClassicAddress(address)` returns the address as the branded type `ClassicAddress` once its checksum, version byte and length decode, and throws `AddressError` otherwise (the Effect entry fails with it). `isValidClassicAddress` is a type guard for `ClassicAddress`, so code that checked an address keeps the proof in its type.
