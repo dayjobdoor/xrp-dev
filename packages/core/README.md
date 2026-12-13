@@ -180,6 +180,34 @@ app.get("/api/report", (c) => chargeOnDelivery(c, gate, async () => ({ report: "
 
 `requirePayment` throws at construction when `network`, `payToAddress`, `price` or a facilitator is missing.
 
+### Cards and other MPP methods (`mpp`)
+
+Pass an [mppx](https://mpp.dev/guides/accept-card-payments) route as `mpp` and the same route also takes MPP payments, such as cards through Stripe's Shared Payment Tokens. `xrp-dev` does not depend on mppx: install `mppx` (and `stripe`) yourself.
+
+```ts
+import Stripe from "stripe";
+import { Mppx, stripe } from "mppx/server";
+
+const mppx = Mppx.create({
+  methods: [stripe.spt({ client: new Stripe(env.STRIPE_SECRET_KEY), networkId: env.STRIPE_NETWORK_ID, paymentMethodTypes: ["card"] })],
+  secretKey: env.MPP_SECRET_KEY,
+});
+
+const gate = requirePayment({
+  network: "xrpl:0",
+  payToAddress: "rYourAddress...",
+  price: "1000000",
+  facilitatorUrl: "https://facilitator.example",
+  mpp: mppx.charge({ amount: "1", currency: "usd", decimals: 2 }), // $1.00 by card
+});
+app.use("/api/premium", gate);
+```
+
+- The `402` carries both offers: x402 in `PAYMENT-REQUIRED` (and the JSON body), MPP in `WWW-Authenticate: Payment`. With `html` on `stripe.spt`, a browser gets mppx's card page instead of the JSON body, with the x402 header still on it.
+- A request with `Authorization: Payment ...` is charged through mppx before the handler runs; the response gets mppx's `Payment-Receipt`. `c.var.x402` stays unset, since no XRPL settlement happened. A request with `PAYMENT-SIGNATURE` takes the x402 path.
+- `chargeOnDelivery` offers x402 alone: an MPP charge settles at once, so it cannot wait for `produce()`.
+- It runs on Cloudflare Workers too: mppx imports `node:util`, which workerd provides (tested under its default compatibility flags).
+
 ### Mounting
 
 Mount the gate with `app.use(path, gate)`. It works the same under `app.route("/api", sub)`.

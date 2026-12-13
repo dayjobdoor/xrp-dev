@@ -9,7 +9,7 @@ Read the Layering sections before changing `packages/core/src/effect/*`, `packag
 | `packages/core` (`xrp-dev`) | crypto, address, codec, client, auth, name, xahau, the `effect/*` adapters. Holds no keys beyond the raw functions the wallet builds on | `@noble/curves`, `@noble/hashes`, `effect` |
 | `packages/wallet` | seeds, Secret Numbers, PRF derivation, signing, `signingRefusal`, the xrpl-connect passkey adapter. The only package that holds keys | `xrp-dev` |
 | `packages/mcp` | one tool registry and a JSON-RPC handler (`initialize`, `ping`, `tools/list`, `tools/call`); the stdio launcher is `bin/mcp.ts` | `xrp-dev` |
-| `packages/x402` | a Hono gate for x402 v2 `exact` payments | `hono` (optional peer) |
+| `packages/x402` | a Hono gate for x402 v2 `exact` payments, and MPP beside it through an mppx route the caller passes | `hono` (optional peer); mppx is the caller's, never imported |
 
 The flow of a transaction crosses the key boundary once:
 

@@ -112,6 +112,13 @@ export type RequirePaymentOptions = {
   merchantId?: string;
   origin?: string;
   routeId?: string;
+  /**
+   * An MPP route made by mppx, such as `mppx.charge({ amount: "1", currency: "usd", decimals: 2 })` with `stripe.spt(...)`
+   * for cards. The middleware then also offers MPP (`WWW-Authenticate: Payment`, or mppx's payment page to a browser) in
+   * its 402, and pays an `Authorization: Payment` credential through it. `chargeOnDelivery` offers x402 alone: an MPP
+   * charge settles at once, before anything is produced.
+   */
+  mpp?: (request: Request) => Promise<unknown>;
 };
 
 type GateEnv = { Variables: { x402?: X402SettlementContext } };
@@ -149,6 +156,27 @@ const keepClaim = new WeakSet<object>();
 
 /** Per-request timeout for each facilitator call. */
 const FACILITATOR_TIMEOUT_MS = 30_000;
+
+const MPP_CREDENTIAL = /^Payment\s/i;
+
+/** What an mppx route answers; `rejection` (an identity refusal) is ignored, the x402 offer stands. */
+type MppResult = { status: 402; challenge: Response } | { status: 200; withReceipt(response: Response): Response };
+
+function mppResultOf(value: unknown): MppResult {
+  if (isRecord(value) && value.status === 402 && value.challenge instanceof Response) return { status: 402, challenge: value.challenge };
+  if (isRecord(value) && value.status === 200 && typeof value.withReceipt === "function") {
+    const withReceipt = value.withReceipt;
+    return {
+      status: 200,
+      withReceipt(response) {
+        const stamped: unknown = withReceipt.call(value, response);
+        if (!(stamped instanceof Response)) throw new Error("invalid_mpp_receipt_response");
+        return stamped;
+      },
+    };
+  }
+  throw new Error("invalid_mpp_result");
+}
 
 /**
  * One request at a time per invoice: in this process through `inflight`, and across processes through the store's
@@ -378,9 +406,14 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
       // Mounted twice on one route (say "*" and "/r"): the outer gate has settled, the inner one lets the request through.
       if (settle && cfg.settled.has(c)) return next();
       markUncacheable(c);
+      const mpp = settle ? params.mpp : undefined;
+      if (mpp) c.header("Vary", "Authorization", { append: true });
 
       const signature = c.req.header(HEADER_PAYMENT_SIGNATURE);
-      if (!signature) return challenge(c, cfg);
+      if (!signature) {
+        if (mpp && MPP_CREDENTIAL.test(c.req.header("Authorization") ?? "")) return payWithMpp(c, next, cfg, mpp);
+        return challenge(c, cfg, { mpp });
+      }
 
       const cached = cache.get(c);
       if (cached && settle) return finishSettle(c, next, cfg, cached);
@@ -451,9 +484,8 @@ export async function chargeOnDelivery<E extends GateEnv>(
   if (!internals) throw new Error("chargeOnDelivery needs a gate made by requirePayment");
   if (internals.settled(c)) throw new Error("chargeOnDelivery: this gate is also mounted as middleware on the route and has already settled the request; use one or the other");
   const signature = c.req.header(HEADER_PAYMENT_SIGNATURE);
-  if (!signature) {
-    return (await gate(c, async () => {})) ?? c.json({}, 402);
-  }
+  // verifyOnly, not the gate: the gate would also offer, and charge, MPP before produce() ran.
+  if (!signature) return (await internals.verifyOnly(c, async () => {})) ?? c.json({}, 402);
   markUncacheable(c);
   // Hold the invoice across verify, produce and settle so a duplicate request cannot run produce() a second time.
   let claimId: string | undefined;
@@ -539,6 +571,15 @@ async function finishSettle<E extends GateEnv>(c: Context<E>, next: () => Promis
   if (c.finalized) stampPaid(c, header);
 }
 
+/** mppx verifies and charges in one call, so the handler runs only after the money moved, like the x402 middleware. */
+async function payWithMpp<E extends GateEnv>(c: Context<E>, next: () => Promise<void>, cfg: GateConfig, mpp: NonNullable<RequirePaymentOptions["mpp"]>): Promise<Response | void> {
+  const result = mppResultOf(await mpp(c.req.raw.clone()));
+  if (result.status === 402) return result.challenge;
+  cfg.settled.add(c);
+  await next();
+  if (c.finalized) c.res = result.withReceipt(c.res);
+}
+
 function resourceOf(c: Context, params: RequirePaymentOptions): string {
   return params.resource ?? new URL(c.req.url).href;
 }
@@ -593,11 +634,11 @@ function unstamp(stored: PaymentRequirements[]): { rows: PaymentRequirements[]; 
   return { rows, ...(fingerprints.size === 1 && typeof only === "string" && only ? { fingerprint: only } : {}) };
 }
 
-/** `existing`: re-offer an issued invoice instead of issuing a new one. */
+/** `existing`: re-offer an issued invoice instead of issuing a new one. `mpp`: offer it beside x402. */
 async function challenge<E extends GateEnv>(
   c: Context<E>,
   cfg: GateConfig,
-  { existing, error = `${HEADER_PAYMENT_SIGNATURE} header is required` }: { existing?: PaymentRequirements[]; error?: string } = {},
+  { existing, error = `${HEADER_PAYMENT_SIGNATURE} header is required`, mpp }: { existing?: PaymentRequirements[]; error?: string; mpp?: RequirePaymentOptions["mpp"] } = {},
 ): Promise<Response> {
   const { params, facilitator, invoices } = cfg;
   const invoiceId = existing ? invoiceIdOf(existing[0]) : (params.invoiceIdFactory ?? defaultInvoiceId)();
@@ -635,6 +676,18 @@ async function challenge<E extends GateEnv>(
     extensions,
   };
   c.header(HEADER_PAYMENT_REQUIRED, base64Utf8(canonical(body)));
+  const offered = mpp ? mppResultOf(await mpp(c.req.raw.clone())) : undefined;
+  if (offered?.status === 402) {
+    const mppChallenge = offered.challenge;
+    const authenticate = mppChallenge.headers.get("WWW-Authenticate");
+    if (authenticate) c.header("WWW-Authenticate", authenticate);
+    // mppx answers a browser with its payment page (the `html` option of `stripe.spt`); x402 clients read the header.
+    const type = mppChallenge.headers.get("Content-Type") ?? "";
+    if (type.startsWith("text/html")) {
+      c.header("Content-Type", type);
+      return c.body(await mppChallenge.text(), 402);
+    }
+  }
   return c.json(body, 402);
 }
 

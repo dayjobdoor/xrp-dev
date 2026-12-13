@@ -16,7 +16,7 @@ One npm package, `xrp-dev`, built from four source packages: `packages/core` (pu
 | `xrp-dev/wallet` | seeds, Secret Numbers (XLS-12), keys derived from a passkey PRF output, signing |
 | `xrp-dev/passkey` | an xrpl-connect `WalletAdapter` over the wallet |
 | `xrp-dev/mcp`, bin `xrp-dev-mcp` | a tool registry, a JSON-RPC handler and a stdio server |
-| `xrp-dev/x402` | a Hono gate for x402 v2 `exact` payments on XRPL |
+| `xrp-dev/x402` | a Hono gate for x402 v2 `exact` payments on XRPL; with an mppx route (`mpp`), the same route also takes MPP payments such as Stripe cards |
 
 The codec is driven by definition tables (`definitions.json`, a snapshot of `server_definitions`; `definitions.xahau.json` for Xahau), so a new transaction or ledger-entry type needs only new definitions.
 

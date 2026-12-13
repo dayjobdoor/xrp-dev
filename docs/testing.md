@@ -56,7 +56,7 @@ These values are asserted in the tests named in the last column.
 | --- | --- | --- |
 | P02 | no Node traces in an entry: a bundle has no `node:`, `require(`, `Buffer`, `process.`, and no test oracle | bundles each entry for the browser and scans the output. Core: `crypto`, `address`, `codec`, `client`, `effect/index`, `index`, `auth`, `name`, `name-server`, `xahau`; wallet: `index`, `effect`, `passkey`; `mcp` (its library entry, `effect` left out: Effect's Base64 uses Node's `Buffer` only when it finds Node) and `x402` (`hono` left out, a peer). The stdio bin of `mcp` is a Node CLI |
 | P03 | the plain entries (core: `crypto`, `address`, `codec`, `auth`, `name`; wallet: `index.ts` only) import no `effect` | bundles each with `effect` external |
-| P04 | the fixed vectors and differential cases give the same results on workerd; the x402 gate challenges (402) and settles (200, `PAYMENT-RESPONSE`), as middleware and through `chargeOnDelivery`, in a Hono app on workerd | runner Worker under `workerd serve`, 0 failures; x402: `packages/x402/test/portability/runner.ts` with a stub facilitator |
+| P04 | the fixed vectors and differential cases give the same results on workerd; the x402 gate challenges (402) and settles (200, `PAYMENT-RESPONSE`), as middleware and through `chargeOnDelivery`, in a Hono app on workerd; with an mppx Stripe route it offers both protocols and takes a card (200, `Payment-Receipt`) | runner Worker under `workerd serve`, 0 failures; x402: `packages/x402/test/portability/runner.ts` (stub facilitator) and `runner-mpp.ts` (real mppx, stub Stripe API) |
 
 The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typecheck`, makes a Node global a type error; no test carries an ID for it.
 
