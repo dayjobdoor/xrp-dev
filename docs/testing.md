@@ -54,7 +54,7 @@ These values are asserted in the tests named in the last column.
 
 | ID | Proves | Method |
 | --- | --- | --- |
-| P02 | no Node traces in an entry: a bundle has no `node:`, `require(`, `Buffer`, `process.`, and no test oracle | bundles each entry for the browser and scans the output. Core: `crypto`, `address`, `codec`, `client`, `effect/index`, `index`, `auth`, `name`, `name-server`, `xahau`; wallet: `index`, `effect`, `passkey`. `mcp` and `x402` are not covered |
+| P02 | no Node traces in an entry: a bundle has no `node:`, `require(`, `Buffer`, `process.`, and no test oracle | bundles each entry for the browser and scans the output. Core: `crypto`, `address`, `codec`, `client`, `effect/index`, `index`, `auth`, `name`, `name-server`, `xahau`; wallet: `index`, `effect`, `passkey`; `mcp` (its library entry, `effect` left out: Effect's Base64 uses Node's `Buffer` only when it finds Node) and `x402` (`hono` left out, a peer). The stdio bin of `mcp` is a Node CLI |
 | P03 | the plain entries (core: `crypto`, `address`, `codec`, `auth`, `name`; wallet: `index.ts` only) import no `effect` | bundles each with `effect` external |
 | P04 | the fixed vectors and differential cases give the same results on workerd | runner Worker under `workerd serve`, 0 failures |
 
