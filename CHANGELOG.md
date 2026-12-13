@@ -3,10 +3,13 @@
 ## Unreleased
 
 - **Breaking (`xrp-dev/client`, `xrp-dev/effect`)**: `request` on `Client`, `RpcClient` and `PromiseRpcClient` returns `unknown` instead of a caller-chosen `T`: the node's answer is not checked, so the type no longer claims a shape. Narrow what you read (`client.request<AccountInfo>(…)` no longer compiles). `SubmitResult`'s `tx_json`, `accepted`, `applied` and `broadcast` are `unknown` for the same reason.
+- **Breaking (`xrp-dev/x402`)**: `requirePayment` throws at construction when `network` is not `xrpl:<number>` (such as core's `"xrpl:testnet"`), when a number `price` is not a non-negative safe integer (`String(1e-7)` is `"1e-7"`), when `scheme` is anything but `"exact"` (its type is `"exact"`), and when both `facilitator` and `facilitatorUrl` are set (one was ignored). An `invoiceIdFactory` that returns `""` throws instead of sending an invoice nobody can pay.
+- **Fix (`xrp-dev/x402`)**: a `__proto__` key in the client's payment payload reaches the facilitator; it was dropped.
 - **Fix (`xrp-dev/passkey`)**: `PasskeyAdapter` refuses Xahau `definitions` without a `networkId`, which left `NetworkID` out of every transaction. A restored session remembers the `derivation` inputs it was connected with and is refused by an adapter with other inputs, like a different `algorithm`; sessions stored by earlier versions still restore.
 - **Added (`xrp-dev/passkey`)**: `registerPasskey` returns the account's `algorithm` beside its Secret Numbers. The numbers hold only the entropy: an ed25519 account restored from them without its algorithm comes back as a different, secp256k1 address.
 - **Added (`xrp-dev/client`, `xrp-dev/effect/client`)**: `NETWORK_ID_REQUIRED_ABOVE` (1024), the NetworkID above which `autofill` adds `NetworkID`. `xrp-dev/codec` exports `type RawDefinitions`, the parameter of `makeDefinitions`.
 - **Changed (`xrp-dev/name`)**: name rules with `min` above `max` throw a `RangeError`; no name could pass them.
+- **Size** (minified, from `scripts/check-bundles.ts`): `x402` 16,207 B (+0.6 KB, the option checks), `passkey` 184,747 B (+0.5 KB, the derivation fingerprint).
 
 ## 0.1.0-beta.4 (2026-12-14)
 

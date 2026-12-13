@@ -148,6 +148,49 @@ describe("requirePayment", () => {
     expect(() => gateFor(facilitator, { scheme: "upto" })).toThrow(/`upto` scheme is not supported/);
   });
 
+  it("refuses at construction what it could only answer wrongly later", () => {
+    const { facilitator } = stub();
+    expect(() => gateFor(facilitator, { scheme: "flat" })).toThrow(/only "exact"/);
+    expect(() => gateFor(facilitator, { network: "eip155:1" })).toThrow(/xrpl:<number>/);
+    expect(() => gateFor(facilitator, { network: "xrpl:" })).toThrow(/xrpl:<number>/);
+    expect(() => gateFor(facilitator, { price: 1e-7 })).toThrow(/safe integer/);
+    expect(() => gateFor(facilitator, { price: -1 })).toThrow(/safe integer/);
+    expect(() => gateFor(facilitator, { facilitatorUrl: "https://f.example" })).toThrow(/not both/);
+    expect(() => gateFor(facilitator, { price: 10 })).not.toThrow();
+  });
+
+  it("throws instead of answering an unpayable 402 when invoiceIdFactory returns an empty id", async () => {
+    const { facilitator } = stub();
+    const app = new Hono<Env>();
+    app.use("/r", gateFor(facilitator, { invoiceIdFactory: () => "" }));
+    app.onError((err, c) => c.text(err.message, 500));
+    const res = await app.request("/r");
+    expect([res.status, await res.text()]).toEqual([500, "invoiceIdFactory returned an empty invoice id"]);
+  });
+
+  it("forwards the client's __proto__ key to an HTTP facilitator unchanged", async () => {
+    const bodies: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: string, init: RequestInit) => {
+      bodies.push(String(init.body));
+      return Response.json({ isValid: false, invalidReason: "stop" });
+    }) as typeof fetch;
+    try {
+      const app = new Hono<Env>();
+      app.use("/r", requirePayment({ price: "1", payToAddress: "rPay", network: NET, facilitatorUrl: "https://f.example" }));
+      const res = await app.request("/r");
+      const accepted = ((await res.json()) as { accepts: PaymentRequirements[] }).accepts[0]!;
+      const invoiceId = (accepted.extra as { invoiceId: string }).invoiceId;
+      const header = btoa(`{"x402Version":2,"accepted":${JSON.stringify(accepted)},"payload":{"invoiceId":"${invoiceId}","__proto__":{"x":1}}}`);
+      await app.request("/r", { headers: { [SIG]: header } });
+      const sent = JSON.parse(bodies[0]!) as { paymentPayload: { payload: Record<string, unknown> } };
+      expect(Object.hasOwn(sent.paymentPayload.payload, "__proto__")).toBe(true);
+      expect(sent.paymentPayload.payload["__proto__"]).toEqual({ x: 1 });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
   it("answers 402 with the configured network, never a default", async () => {
     const { facilitator } = stub();
     const app = new Hono<Env>();

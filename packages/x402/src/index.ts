@@ -89,7 +89,7 @@ export type Facilitator = {
 export type RequirePaymentOptions = {
   price: string | number;
   payToAddress: string;
-  scheme?: string;
+  scheme?: "exact";
   /** CAIP-2 id of the ledger the payment settles on, e.g. `xrpl:0` (mainnet) or `xrpl:1` (testnet). Required. */
   network: string;
   asset?: string;
@@ -242,7 +242,7 @@ function isCorsPreflight(c: Context): boolean {
 const MAX_MEMORY_INVOICES = 10_000;
 
 class MemoryInvoices implements InvoiceStore {
-  private readonly map = new Map<string, { expiresAtMs: number; reqs: PaymentRequirements[] }>();
+  private readonly map = new Map<string, { expiresAtMs: number; rows: PaymentRequirements[] }>();
   private readonly claims = new Map<string, number>();
 
   put(invoiceId: string, reqs: PaymentRequirements[], params: { ttlSeconds: number }): void {
@@ -254,7 +254,7 @@ class MemoryInvoices implements InvoiceStore {
       // Still full: drop the oldest (Map keeps insertion order) so unauthenticated 402s cannot grow memory without bound.
       while (this.map.size >= MAX_MEMORY_INVOICES) this.map.delete(this.map.keys().next().value as string);
     }
-    this.map.set(invoiceId, { expiresAtMs: now + params.ttlSeconds * 1000, reqs });
+    this.map.set(invoiceId, { expiresAtMs: now + params.ttlSeconds * 1000, rows: reqs });
   }
 
   get(invoiceId: string): PaymentRequirements[] | undefined {
@@ -264,7 +264,7 @@ class MemoryInvoices implements InvoiceStore {
       this.map.delete(invoiceId);
       return undefined;
     }
-    return item.reqs;
+    return item.rows;
   }
 
   consume(invoiceId: string): void {
@@ -380,17 +380,24 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
   if (!params.facilitator && !params.facilitatorUrl) {
     throw new Error("facilitator or facilitatorUrl is required");
   }
+  if (params.facilitator && params.facilitatorUrl) throw new Error("set facilitator or facilitatorUrl, not both");
   if ("path" in params) throw new Error("the `path` option was removed: mount the gate with app.use(path, gate)");
   if ("settle" in params) throw new Error("the `settle` option was removed: the gate always settles; use chargeOnDelivery to settle after producing");
-  if (params.scheme === "upto") throw new Error("the `upto` scheme is not supported: it settles after the handler, which this gate does not do");
+  // The type allows only "exact"; untyped callers still pass "upto", which deserves the specific reason.
+  const scheme: string | undefined = params.scheme;
+  if (scheme === "upto") throw new Error("the `upto` scheme is not supported: it settles after the handler, which this gate does not do");
+  if (scheme != null && scheme !== X402_PROTOCOL.scheme) throw new Error(`unsupported scheme ${JSON.stringify(scheme)}: only "exact" is supported`);
   if (!params.network) throw new Error('network is required, e.g. "xrpl:0" (mainnet) or "xrpl:1" (testnet)');
+  if (!/^xrpl:\d+$/.test(params.network)) throw new Error(`network must be a CAIP-2 XRPL id of the form "xrpl:<number>", e.g. "xrpl:0" (mainnet) or "xrpl:1" (testnet); got ${JSON.stringify(params.network)}`);
   if (!params.payToAddress || params.price == null || params.price === "") throw new Error("payToAddress and price are required");
+  // String(1e-7) is "1e-7": a number price must already be whole drops (or units) to serialize as an amount.
+  if (typeof params.price === "number" && !(Number.isSafeInteger(params.price) && params.price >= 0)) throw new Error(`price as a number must be a non-negative safe integer; got ${params.price}`);
   const cfg: GateConfig = {
     params,
     facilitator: params.facilitator ?? createFacilitator(params.facilitatorUrl ?? "", params.facilitatorHeaders),
     invoices: params.invoiceStore ?? new MemoryInvoices(),
     invoiceTtlSeconds: params.invoiceTtlSeconds ?? 900,
-    scheme: params.scheme ?? "exact",
+    scheme: params.scheme ?? X402_PROTOCOL.scheme,
     network: params.network,
     asset: params.asset ?? "XRP",
     maxTimeoutSeconds: params.maxTimeoutSeconds ?? 600,
@@ -418,28 +425,28 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
       const cached = cache.get(c);
       if (cached && settle) return finishSettle(c, next, cfg, cached);
 
-      let payload: ReturnType<typeof decodeSignature>;
+      let decoded: ReturnType<typeof decodeSignature>;
       try {
-        payload = decodeSignature(signature);
+        decoded = decodeSignature(signature);
       } catch (err) {
         return c.json({ error: `invalid_payment_signature_header:${messageOf(err)}` }, 400);
       }
-      const invoiceId = invoiceIdOfPayload(payload.payload);
+      const invoiceId = invoiceIdOfPayload(decoded.payload);
       if (!invoiceId) return c.json({ error: "missing_invoiceId" }, 400);
       return withClaim(invoices, cfg.invoiceTtlSeconds, invoiceId, c, async () => {
         const issued = await invoices.get(invoiceId);
         if (!issued?.length) return c.json({ error: "unknown_invoice_id" }, 400);
-        const { rows: stored, fingerprint: issuedFor } = unstamp(issued);
+        const { rows, fingerprint: issuedFor } = unstamp(issued);
         // An invoice opens only the gate, and the resource, it was issued for, at the price this request asks today.
         if (!issuedFor || issuedFor !== (await fingerprintOf(requirementsFor(cfg), resourceOf(c, params)))) {
           return challenge(c, cfg, { error: "invoice_not_for_this_resource" });
         }
-        const selected = stored.find((row) => requirementsMatch(row, payload.accepted));
+        const selected = rows.find((row) => requirementsMatch(row, decoded.accepted));
         if (!selected) return c.json({ error: "payment_requirements_mismatch" }, 402);
 
-        const paidSecure = isRecord(payload.extensions) ? payload.extensions[X402_SECURE] : undefined;
+        const paidSecure = isRecord(decoded.extensions) ? decoded.extensions[X402_SECURE] : undefined;
         if (params.x402SecurePolicyId && !isRecord(paidSecure)) {
-          return challenge(c, cfg, { existing: stored, error: "x402_secure_extension_required" });
+          return challenge(c, cfg, { existing: rows, error: "x402_secure_extension_required" });
         }
 
         let verify: VerifyResult;
@@ -451,11 +458,11 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
           return c.json({ error: `verify_http_error:${messageOf(err)}` }, 502);
         }
         if (!verify.isValid) {
-          return challenge(c, cfg, { existing: stored, error: `verify_failed:${verify.invalidReason ?? ""}` });
+          return challenge(c, cfg, { existing: rows, error: `verify_failed:${verify.invalidReason ?? ""}` });
         }
         // With a secure policy the facilitator's decision token is the proof the policy ran: no token, no settle.
         if (params.x402SecurePolicyId && !decisionToken(verify)) {
-          return challenge(c, cfg, { existing: stored, error: "x402_secure_decision_token_missing" });
+          return challenge(c, cfg, { existing: rows, error: "x402_secure_decision_token_missing" });
         }
         const verified = { invoiceId, selected, verify, paymentSignature: signature };
         cache.set(c, verified);
@@ -589,7 +596,7 @@ function requirementsFor(cfg: GateConfig, invoiceId?: string): PaymentRequiremen
   const { params, scheme, network, asset, maxTimeoutSeconds } = cfg;
   const options = params.paymentOptions?.length
     ? params.paymentOptions
-    : [{ asset, amount: String(params.price), ...(params.issuer ? { issuer: params.issuer } : {}), ...(params.extra ? { extra: params.extra } : {}) }];
+    : [{ asset, amount: String(params.price) }];
   return options.map((opt) => {
     const extra: JsonRecord = { ...(params.extra ?? {}), ...(opt.extra ?? {}) };
     const issuer = opt.issuer ?? params.issuer;
@@ -623,9 +630,9 @@ function stamp(rows: PaymentRequirements[], fingerprint: string): PaymentRequire
 }
 
 /** The rows as issued to the client, and the fingerprint they were stored with (absent unless every row agrees). */
-function unstamp(stored: PaymentRequirements[]): { rows: PaymentRequirements[]; fingerprint?: string } {
+function unstamp(stamped: PaymentRequirements[]): { rows: PaymentRequirements[]; fingerprint?: string } {
   const fingerprints = new Set<unknown>();
-  const rows = stored.map((row) => {
+  const rows = stamped.map((row) => {
     const { [FINGERPRINT_KEY]: fingerprint, ...extra } = row.extra ?? {};
     fingerprints.add(fingerprint);
     return { ...row, extra };
@@ -642,9 +649,10 @@ async function challenge<E extends GateEnv>(
 ): Promise<Response> {
   const { params, facilitator, invoices } = cfg;
   const invoiceId = existing ? invoiceIdOf(existing[0]) : (params.invoiceIdFactory ?? defaultInvoiceId)();
-  const reqs = existing ?? requirementsFor(cfg, invoiceId);
+  if (!existing && !invoiceId) throw new Error("invoiceIdFactory returned an empty invoice id");
+  const rows = existing ?? requirementsFor(cfg, invoiceId);
   const resourceUrl = resourceOf(c, params);
-  if (!existing && invoiceId) await invoices.put(invoiceId, stamp(reqs, await fingerprintOf(reqs, resourceUrl)), { ttlSeconds: cfg.invoiceTtlSeconds });
+  if (!existing && invoiceId) await invoices.put(invoiceId, stamp(rows, await fingerprintOf(rows, resourceUrl)), { ttlSeconds: cfg.invoiceTtlSeconds });
   let extensions: JsonRecord = {};
   if (params.x402SecurePolicyId) {
     if (!facilitator.createX402SecureRequirements) {
@@ -657,7 +665,7 @@ async function challenge<E extends GateEnv>(
       if (params.routeId) merchant.routeId = params.routeId;
       const response = await facilitator.createX402SecureRequirements({
         resource: { url: resourceUrl, description: params.description ?? "", mimeType: params.mimeType ?? "application/json" },
-        paymentRequirements: reqs,
+        paymentRequirements: rows,
         merchant,
         requestedPolicyId: params.x402SecurePolicyId,
       });
@@ -672,7 +680,7 @@ async function challenge<E extends GateEnv>(
     x402Version: X402_PROTOCOL.version,
     error,
     resource: { url: resourceUrl, description: params.description ?? "", mimeType: params.mimeType ?? "application/json" },
-    accepts: reqs,
+    accepts: rows,
     extensions,
   };
   c.header(HEADER_PAYMENT_REQUIRED, base64Utf8(canonical(body)));
@@ -696,7 +704,6 @@ function paymentVerifyBody(paymentHeader: string, paymentRequirements: PaymentRe
 }
 
 function decodeSignature(base64: string): {
-  x402Version: number;
   accepted: PaymentRequirements;
   payload: JsonRecord;
   extensions?: JsonRecord;
@@ -704,12 +711,11 @@ function decodeSignature(base64: string): {
 } {
   const data = JSON.parse(new TextDecoder().decode(base64ToBytes(base64))) as unknown;
   if (!isJsonRecord(data)) throw new Error("invalid_payment_payload");
-  const x402Version = asInt(data.x402Version);
-  if (x402Version !== 2) throw new Error("invalid_x402_version");
+  if (asInt(data.x402Version) !== 2) throw new Error("invalid_x402_version");
   const accepted = requirementsFromWire(data.accepted);
   if (!isRecord(data.payload)) throw new Error("invalid_payload");
   const extensions = data.extensions == null ? undefined : isRecord(data.extensions) ? data.extensions : undefined;
-  return { x402Version, accepted, payload: data.payload, ...(extensions ? { extensions } : {}), wire: data };
+  return { accepted, payload: data.payload, ...(extensions ? { extensions } : {}), wire: data };
 }
 
 function requirementsFromWire(data: unknown): PaymentRequirements {
@@ -760,12 +766,12 @@ function requirementsMatch(a: PaymentRequirements, b: PaymentRequirements): bool
   return a.scheme === b.scheme && a.network === b.network && a.amount === b.amount && a.asset === b.asset && a.payTo === b.payTo && a.maxTimeoutSeconds === b.maxTimeoutSeconds && invoiceIdOf(a) === invoiceIdOf(b) && issuerOf(a) === issuerOf(b);
 }
 
-function issuerOf(reqs: PaymentRequirements): unknown {
-  return isRecord(reqs.extra) ? reqs.extra.issuer : undefined;
+function issuerOf(row: PaymentRequirements): unknown {
+  return isRecord(row.extra) ? row.extra.issuer : undefined;
 }
 
-function invoiceIdOf(reqs: PaymentRequirements | undefined): string | undefined {
-  const extra = reqs?.extra;
+function invoiceIdOf(row: PaymentRequirements | undefined): string | undefined {
+  const extra = row?.extra;
   const id = isRecord(extra) ? extra.invoiceId : undefined;
   return typeof id === "string" && id ? id : undefined;
 }
@@ -861,7 +867,8 @@ function canonical(value: unknown): string {
 function sortKeys(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortKeys);
   if (!isRecord(value)) return value;
-  const out: Record<string, unknown> = {};
+  // A null-prototype target: assigning "__proto__" on a plain object would set its prototype and drop the key.
+  const out: Record<string, unknown> = Object.create(null);
   for (const key of Object.keys(value).sort()) out[key] = sortKeys(value[key]);
   return out;
 }
