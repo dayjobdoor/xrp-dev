@@ -2,7 +2,8 @@
 // Usage: bun scripts/definitions.ts [rpc-url] [--out <name>]   (default: https://s1.ripple.com:51234/, writes definitions.json;
 //        --out xahau writes definitions.xahau.json)
 // Same shape ripple-binary-codec ships: only the five tables the codec reads.
-// After a real change, set XRPL_PROTOCOL.capturedOn in src/protocol.ts to today's date.
+// After a real change, set XRPL_PROTOCOL.capturedOn in src/protocol.ts (for --out xahau, XAHAU_PROTOCOL.capturedOn in
+// src/xahau.ts) to today's date.
 // This file is run with `bun`, outside the package tsconfig, so the two globals are named here.
 declare const process: { argv: string[] };
 declare const Bun: { write(path: URL, data: string): Promise<number> };
@@ -17,8 +18,10 @@ if (outIdx >= 0 && (name === undefined || name.startsWith("--"))) throw new Erro
 const url = args[0] ?? "https://s1.ripple.com:51234/";
 const res = await fetch(url, { method: "POST", body: JSON.stringify({ method: "server_definitions" }) });
 if (!res.ok) throw new Error(`server_definitions: HTTP ${res.status}`);
-const { result } = (await res.json()) as { result: Record<string, unknown> & { status?: string } };
-if (result.status !== "success") throw new Error(`server_definitions: ${JSON.stringify(result)}`);
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const body: unknown = await res.json();
+const result = isRecord(body) && isRecord(body.result) ? body.result : undefined;
+if (result?.status !== "success") throw new Error(`server_definitions: ${JSON.stringify(body)}`);
 
 const out = Object.fromEntries(KEYS.map((k) => [k, result[k]]));
 const missing = KEYS.filter((k) => out[k] === undefined);

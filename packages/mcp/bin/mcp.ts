@@ -54,8 +54,9 @@ process.stdin.setEncoding("utf8");
 let buffer = "";
 let discarding = false; // inside an oversized line: skip up to its newline
 for await (const chunk of process.stdin as AsyncIterable<string>) {
+  const scanned = buffer.length; // the old tail held no newline
   buffer += chunk;
-  for (let end = buffer.indexOf("\n"); end !== -1; end = buffer.indexOf("\n")) {
+  for (let end = buffer.indexOf("\n", scanned); end !== -1; end = buffer.indexOf("\n")) {
     const line = buffer.slice(0, end);
     buffer = buffer.slice(end + 1);
     if (discarding) discarding = false;

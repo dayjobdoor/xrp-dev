@@ -97,7 +97,7 @@ export const verifyMessage = (params: { message: string; signature: string; publ
     return verifySignature(hexToBytes(params.signature), utf8(params.message), publicKey) ? publicKeyToAddress(publicKey) : undefined;
   });
 
-const hex = (text: string) => bytesToHex(utf8(text));
+const utf8Hex = (text: string) => bytesToHex(utf8(text));
 
 /**
  * For wallets that cannot sign messages (Xaman): a transaction the ledger can never apply (`Sequence` 0 and `Fee` 0
@@ -122,7 +122,7 @@ export const loginProofTx = (p: LoginScope & { account: string }): LoginProofTx 
   // that is near or past expiry, and xrpl-connect rejects a raise of more than 50 ledgers, so use the maximum: it never
   // expires. Being present also lets `autofill` skip every network call
   LastLedgerSequence: 4294967295,
-  Memos: [{ Memo: { MemoType: hex("login"), MemoData: hex(loginMessage(p)) } }],
+  Memos: [{ Memo: { MemoType: utf8Hex("login"), MemoData: utf8Hex(loginMessage(p)) } }],
 });
 
 /**
@@ -140,7 +140,7 @@ export const verifyProofTx = (blob: string, p: LoginScope): string | undefined =
       tx.Sequence === 0 &&
       tx.Fee === "0" &&
       typeof memo.MemoData === "string" &&
-      memo.MemoData.toUpperCase() === hex(loginMessage(p)) &&
+      memo.MemoData.toUpperCase() === utf8Hex(loginMessage(p)) &&
       tx.Signers === undefined &&
       signerMatchesAccount(blob) &&
       verifyTransaction(blob);
@@ -185,8 +185,8 @@ export type VerifyLoginParams = {
  * ```
  */
 export const verifyLogin = async (secret: string, p: VerifyLoginParams): Promise<{ address: string } | { code: LoginFailure }> => {
-  const credential = p.proof !== undefined || (p.signature !== undefined && p.publicKey !== undefined);
-  if (!credential) return { code: "invalid_request" };
+  const hasCredential = p.proof !== undefined || (p.signature !== undefined && p.publicKey !== undefined);
+  if (!hasCredential) return { code: "invalid_request" };
   const tooLong = (value: string | undefined, max: number) => value !== undefined && (typeof value !== "string" || value.length > max);
   if (tooLong(p.proof, MAX_PROOF) || tooLong(p.signature, MAX_SIGNATURE) || tooLong(p.publicKey, MAX_PUBLIC_KEY) || tooLong(p.name, MAX_NAME)) {
     return { code: "invalid_request" };
@@ -231,7 +231,7 @@ export type LoginWallet = {
 /**
  * Browser half. Fetches a challenge, has the connected wallet sign it (a message when the wallet can, else the proof
  * transaction) and posts it. `origin` defaults to `location.origin` and must be the one the server was configured with.
- * `name`, when given, is part of the signed text. The session cookie comes back on the response. A non-2xx answer throws a `LoginError` with its `message`.
+ * `name`, when given, is part of the signed text. The session cookie comes back on the response. A non-2xx answer rejects with a `LoginError` with its `message`.
  */
 export const login = async (
   adapter: LoginWallet,

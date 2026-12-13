@@ -15,6 +15,7 @@ const ED25519_SEED = Uint8Array.of(0x01, 0xe1, 0x4b);
 const X_MAIN = Uint8Array.of(0x05, 0x44);
 const X_TEST = Uint8Array.of(0x04, 0x93);
 const MAX_TAG = 0xffffffff;
+const ED25519_PREFIX = 0xed;
 
 export type Algorithm = "secp256k1" | "ed25519";
 
@@ -48,7 +49,7 @@ export const publicKeyToAddress = (publicKey: string | Uint8Array): ClassicAddre
     }
   } else bytes = publicKey;
   if (bytes.length !== 33) throw new AddressError({ reason: "bad_length", message: "public key must be 33 bytes" });
-  if (!(bytes[0] === 0xed ? isValidEd25519Key(bytes.subarray(1)) : (bytes[0] === 2 || bytes[0] === 3) && isValidPublicKey(bytes)))
+  if (!(bytes[0] === ED25519_PREFIX ? isValidEd25519Key(bytes.subarray(1)) : (bytes[0] === 2 || bytes[0] === 3) && isValidPublicKey(bytes)))
     throw new AddressError({ reason: "bad_key", message: "not an ed25519 (ED…) or valid compressed secp256k1 public key" });
   return encodeAccountId(deriveAccountId(bytes));
 };
@@ -107,8 +108,8 @@ export const classicToXAddress = ({ address, tag, test }: { address: string; tag
     throw new AddressError({ reason: "bad_tag", message: "tag must be an integer from 0 to 4294967295" });
   const accountId = decodeAccountId(address);
   const t = tag === false ? 0 : tag;
-  const flags = Uint8Array.of(tag === false ? 0 : 1, t & 0xff, (t >>> 8) & 0xff, (t >>> 16) & 0xff, (t >>> 24) & 0xff, 0, 0, 0, 0);
-  return base58CheckEncode(concatBytes(test ? X_TEST : X_MAIN, accountId, flags));
+  const tagField = Uint8Array.of(tag === false ? 0 : 1, t & 0xff, (t >>> 8) & 0xff, (t >>> 16) & 0xff, (t >>> 24) & 0xff, 0, 0, 0, 0);
+  return base58CheckEncode(concatBytes(test ? X_TEST : X_MAIN, accountId, tagField));
 };
 
 export const xAddressToClassic = (xAddress: string): { classicAddress: ClassicAddress; tag: number | false; test: boolean } => {

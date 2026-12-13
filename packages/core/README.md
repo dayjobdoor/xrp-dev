@@ -24,13 +24,13 @@ noble requires Node >= 20.19 and is ESM-only.
 bun add xrp-dev   # or: npm i xrp-dev
 ```
 
-`effect` (`^4.0.2`) is a regular dependency, installed with `xrp-dev` and shared with your own copy when the versions allow. You only touch it through `xrp-dev/effect`, `xrp-dev/mcp` and `xrp-dev/name/server` (`validateName` returns an Effect).
+`effect` (`^4.2.0`) is a regular dependency, installed with `xrp-dev` and shared with your own copy when the versions allow. You only touch it through `xrp-dev/effect`, `xrp-dev/mcp` and `xrp-dev/name/server` (`validateName` returns an Effect).
 
 ## Entry points
 
 | Import | What |
 | --- | --- |
-| `xrp-dev` | crypto, address, codec and client: plain functions that throw, and Promises for the client. No keys |
+| `xrp-dev` | crypto, address, codec and client: plain functions that throw, and Promises for the client. Also `XRPL_PROTOCOL` (the server and the day `definitions.json` was captured from it) and `XRPL_DEFINITION_COUNTS` (the sizes of its tables). No keys |
 | `xrp-dev/crypto` | sha256 / sha512Half / ripemd160, base58, secp256k1, ed25519 |
 | `xrp-dev/address` | classic addresses, X-addresses, seeds |
 | `xrp-dev/codec` | `encode`, `decode`, signing blobs, `hashTransaction`, `verifyTransaction`; each takes optional `defs` (codec tables) last |
@@ -70,7 +70,7 @@ try {
 await client.disconnect();
 ```
 
-`client.request("account_info", { account })` and xrpl.js' `client.request({ command: "account_info", account })` both resolve to the node's `result`. A `wss://` URL gives a WebSocket client; `"mainnet"`, `"testnet"` and `"devnet"` name the public nodes. Every call takes `{ signal }` to abort it (it rejects with `ClientError` reason `aborted`) and `autofill`, `submit`, `submitAndWait` take `{ timeoutMs }` to bound it (reason `timeout`). A client you write yourself is handed that `signal` as `request(method, params, { signal })`; ignore it and the call still stops waiting, but your request keeps running. A `WebSocket` client's `close()` / `disconnect()` is not final: a later request opens a new socket. On a WebSocket a timeout fails only the request that timed out; the socket is replaced after three timeouts in a row with nothing heard from the node in between. `maxBodyBytes` (default 5 MiB) caps one HTTP body or one WebSocket message; a WebSocket message over it fails the socket with `too_large`. `submitAndWait` takes `timeoutMs` as one deadline for the whole call; once the transaction is submitted, errors while polling are retried until that deadline, and a resubmitted blob the node answers `tefALREADY`, `tefPAST_SEQ` or `tefNO_TICKET` is looked up by hash and resolves with the ledger's result; `tefPAST_SEQ` and `tefNO_TICKET` are `rejected` only when the transaction is still not validated 5 validated ledgers later (or past its `LastLedgerSequence`).
+`client.request("account_info", { account })` and xrpl.js' `client.request({ command: "account_info", account })` both resolve to the node's `result`, typed `unknown`: check the fields you read before using them. A `wss://` URL gives a WebSocket client; `"mainnet"`, `"testnet"` and `"devnet"` name the public nodes. Every call takes `{ signal }` to abort it (it rejects with `ClientError` reason `aborted`) and `autofill`, `submit`, `submitAndWait` take `{ timeoutMs }` to bound it (reason `timeout`). A client you write yourself is handed that `signal` as `request(method, params, { signal })`; ignore it and the call still stops waiting, but your request keeps running. A `WebSocket` client's `close()` / `disconnect()` is not final: a later request opens a new socket. On a WebSocket a timeout fails only the request that timed out; the socket is replaced after three timeouts in a row with nothing heard from the node in between. `maxBodyBytes` (default 5 MiB) caps one HTTP body or one WebSocket message; a WebSocket message over it fails the socket with `too_large`. `submitAndWait` takes `timeoutMs` as one deadline for the whole call; once the transaction is submitted, errors while polling are retried until that deadline, and a resubmitted blob the node answers `tefALREADY`, `tefPAST_SEQ` or `tefNO_TICKET` is looked up by hash and resolves with the ledger's result; `tefPAST_SEQ` and `tefNO_TICKET` are `rejected` only when the transaction is still not validated 5 validated ledgers later (or past its `LastLedgerSequence`).
 
 Everything in `crypto`, `address` and `codec` is synchronous: a result is returned, and a failure throws the entry's error class (`AddressError`, `CodecError`, `CryptoError`). Only the client is asynchronous: its methods return Promises that reject with `ClientError` (`submitAndWait` rejects with `CodecError` for a blob that does not decode, before anything is sent; pass `{ definitions }` for a Xahau blob). The errors are plain `Error` subclasses with `_tag` and `reason`. `crypto`, `address`, `codec`, `auth`, `name` and `wallet` import no `effect`, so a bundle of those subpaths carries none of it; the client, the root `xrp-dev` entry (which re-exports the client) and `xrp-dev/name/server` do. For Effects, import from `xrp-dev/effect/...` instead; the functions and errors are the same, except that `Client` and `submitAndWait` exist only as Promise code (`xrp-dev/effect/client` has the Effect client). `PasskeyAdapter` and `xrp-dev/mcp` accept either client (`toEffectClient` from `xrp-dev/effect/client` converts one explicitly). 
 
@@ -151,8 +151,6 @@ app
 Codes are stable; the copy is the app's (`opts.messages` on the server, a `reason` lookup in the UI). A failure is `{ code, reason }`: `name_required` (428, `required`), `name_invalid` (400, `too_short` / `too_long` / `bad_charset` / `bad_edge` / `reserved`), `name_taken` (409, `taken`); the client adds `check_failed` (`NameError` only). `login()` sends `name` in the body and throws a `LoginError` on a non-2xx answer.
 
 **Lost race:** the passkey is created before the server sees the name, so someone can take it in between. `login()` then fails with `name_taken` (`nameErrorFrom(error)?.reason === "taken"`) and the passkey is left without an account. That is accepted: show the error and let the user choose another name (the same passkey signs in with the new one, nothing is lost); `createNameChecker` makes it rare.
-
-Repository and issues: <https://github.com/dayjobdoor/xrp-dev>. MIT.
 
 ## x402 gate (`xrp-dev/x402`)
 
@@ -244,3 +242,5 @@ type InvoiceStore = {
 A store shared by several processes **must implement `claim`**. It is an atomic test-and-set: the first caller for an id gets `true`, every other caller gets `false` until the claim is released or its TTL ends. With Redis that is `SET claim:<id> 1 NX EX <ttlSeconds>`. The gate passes the invoice's TTL (`invoiceTtlSeconds`) as `ttlSeconds`. It calls it for each paid request, in addition to its in-process lock, and answers `409 payment_in_progress` when it returns `false`. Without `claim`, two processes can both verify, produce and deliver the same payment.
 
 Implement `release` too (`DEL claim:<id>`): the gate calls it when the request ends, so a failed attempt can be retried at once instead of after the claim's TTL. A claim also ends with `consume`. After a settlement whose outcome is unknown the gate does not call `release`: the claim stays for the whole invoice TTL, so a different signed payment for the same invoice cannot settle again. A store without `claim` cannot hold it.
+
+Repository and issues: <https://github.com/dayjobdoor/xrp-dev>. MIT.

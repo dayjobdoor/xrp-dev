@@ -10,7 +10,7 @@ import { isRecord } from "./record.js";
 import { AddressError, CodecError, CryptoError } from "./errors.js";
 
 export { CodecError };
-export type { Definitions } from "./codec/definitions.js";
+export type { Definitions, RawDefinitions } from "./codec/definitions.js";
 export { XRPL_DEFINITIONS, makeDefinitions } from "./codec/definitions.js";
 
 /** Transaction / ledger object in rippled's JSON form. */
@@ -62,12 +62,12 @@ export const verifyTransaction = (blob: string, defs: Definitions = XRPL_DEFINIT
   // The signature is checked over the re-encoding, so a non-canonical blob would verify bytes other than the ones submitted.
   if (encode(tx, defs).toLowerCase() !== blob.toLowerCase()) return false;
   const { TxnSignature, Signers, ...rest } = tx;
-  const hex = (h: unknown) => (typeof h === "string" ? orEmpty(() => hexToBytes(h)) : new Uint8Array());
+  const bytesOrEmpty = (h: unknown) => (typeof h === "string" ? orEmpty(() => hexToBytes(h)) : new Uint8Array());
   const pubKey = typeof rest.SigningPubKey === "string" ? rest.SigningPubKey : "";
   const hasTxnSig = typeof TxnSignature === "string" && TxnSignature.length > 0;
   if (pubKey.length > 0) {
     if (!hasTxnSig || Signers !== undefined) return false;
-    return verifySignature(hex(TxnSignature), encodeForSigning(rest, defs), hex(pubKey));
+    return verifySignature(bytesOrEmpty(TxnSignature), encodeForSigning(rest, defs), bytesOrEmpty(pubKey));
   }
   if (hasTxnSig || !Array.isArray(Signers) || Signers.length === 0 || Signers.length > MAX_SIGNERS) return false;
   let previous = "";
@@ -80,7 +80,7 @@ export const verifyTransaction = (blob: string, defs: Definitions = XRPL_DEFINIT
     if (id <= previous) return false; // also rejects an undecodable (empty) account
     previous = id;
     const data = encodeForMultisigning(rest, account, defs);
-    if (!verifySignature(hex(s.TxnSignature), data, hex(s.SigningPubKey))) return false;
+    if (!verifySignature(bytesOrEmpty(s.TxnSignature), data, bytesOrEmpty(s.SigningPubKey))) return false;
   }
   return true;
 };

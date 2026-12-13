@@ -140,7 +140,7 @@ export const makeDefinitions = (raw: RawDefinitions): Definitions => {
 export const XRPL_DEFINITIONS: Definitions = makeDefinitions(xrplRaw);
 
 /** UInt64 fields rippled shows as decimal rather than hex. */
-export const decimalUInt64Fields: ReadonlySet<string> = new Set([
+export const DECIMAL_UINT64_FIELDS: ReadonlySet<string> = new Set([
   "MaximumAmount",
   "OutstandingAmount",
   "MPTAmount",

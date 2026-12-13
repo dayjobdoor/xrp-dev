@@ -1,7 +1,7 @@
 import { bytesToHex, concatBytes, equalBytes } from "../crypto/hex.js";
 import { type Definitions, type Field, XRPL_DEFINITIONS } from "./definitions.js";
 import { numberToJson } from "./number.js";
-import { HASH_BYTES, MAX_DEPTH, NO_ACCOUNT, accountString, amountToJson, amountWidth, currencyToJson, fail, isXrpCurrency, uint64ToJson } from "./values.js";
+import { HASH_BYTES, MAX_DEPTH, NO_ACCOUNT, accountString, amountToJson, amountWidth, currencyToJson, throwCodec, isXrpCurrency, uint64ToJson } from "./values.js";
 
 interface Reader {
   readonly bytes: Uint8Array;
@@ -12,7 +12,7 @@ interface Reader {
 const UINT_BYTES = { UInt8: 1, UInt16: 2, UInt32: 4 } as const;
 
 const take = (r: Reader, n: number, field = "binary"): Uint8Array => {
-  if (r.pos + n > r.bytes.length) return fail("bad_length", "unexpected end of data", field);
+  if (r.pos + n > r.bytes.length) return throwCodec("bad_length", "unexpected end of data", field);
   r.pos += n;
   return r.bytes.subarray(r.pos - n, r.pos);
 };
@@ -24,10 +24,10 @@ const readField = (r: Reader, d: Definitions): Field => {
   let type = first >> 4;
   let nth = first & 15;
   // A zero nibble means "next byte", which must then be >= 16 (anything else is non-canonical).
-  if (type === 0 && (type = u8(r)) < 16) return fail("bad_type", "non-canonical field id", "binary");
-  if (nth === 0 && (nth = u8(r)) < 16) return fail("bad_type", "non-canonical field id", "binary");
+  if (type === 0 && (type = u8(r)) < 16) return throwCodec("bad_type", "non-canonical field id", "binary");
+  if (nth === 0 && (nth = u8(r)) < 16) return throwCodec("bad_type", "non-canonical field id", "binary");
   const f = d.fieldByOrdinal.get(type * 65536 + nth);
-  return f ?? (fail("unknown_field", `unknown field (type ${type}, code ${nth})`, "binary"));
+  return f ?? (throwCodec("unknown_field", `unknown field (type ${type}, code ${nth})`, "binary"));
 };
 
 const readLength = (r: Reader): number => {
@@ -38,7 +38,7 @@ const readLength = (r: Reader): number => {
     const b2 = u8(r);
     return 12481 + (b1 - 241) * 65536 + b2 * 256 + u8(r);
   }
-  return fail("bad_length", "invalid variable-length prefix", "binary");
+  return throwCodec("bad_length", "invalid variable-length prefix", "binary");
 };
 
 /** An MPT issue is the issuer, the no-account marker and the little-endian sequence; its id is the sequence (big-endian) then the issuer. */
@@ -55,7 +55,7 @@ const issue = (r: Reader, field: string): { currency: string; issuer?: string } 
 
 const xchainBridge = (r: Reader, field: string): Record<string, unknown> => {
   const door = (): string => {
-    if (u8(r) !== 20) return fail("bad_length", "bridge door must be 20 bytes", field);
+    if (u8(r) !== 20) return throwCodec("bad_length", "bridge door must be 20 bytes", field);
     return accountString(take(r, 20, field), field);
   };
   return {
@@ -72,13 +72,13 @@ const pathSet = (r: Reader, field: string): unknown[][] => {
   for (;;) {
     const type = u8(r);
     if (type === 0x00 || type === 0xff) {
-      if (path.length === 0 && (type === 0xff || paths.length > 0)) return fail("bad_length", "empty path", field);
+      if (path.length === 0 && (type === 0xff || paths.length > 0)) return throwCodec("bad_length", "empty path", field);
       if (path.length > 0) paths.push(path);
       if (type === 0x00) return paths;
       path = [];
       continue;
     }
-    if (type & ~0x31) return fail("bad_type", `invalid path hop type 0x${type.toString(16)}`, field);
+    if (type & ~0x31) return throwCodec("bad_type", `invalid path hop type 0x${type.toString(16)}`, field);
     const hop: Record<string, string> = {};
     if (type & 0x01) hop.account = accountString(take(r, 20, field), field);
     if (type & 0x10) hop.currency = currencyToJson(take(r, 20, field));
@@ -92,7 +92,7 @@ const stArray = (r: Reader, field: string, d: Definitions): unknown[] => {
   for (;;) {
     const f = readField(r, d);
     if (f.name === "ArrayEndMarker") return out;
-    if (f.type !== "STObject" || f.name === "ObjectEndMarker") return fail("bad_type", `${f.name} cannot be an array element`, field);
+    if (f.type !== "STObject" || f.name === "ObjectEndMarker") return throwCodec("bad_type", `${f.name} cannot be an array element`, field);
     out.push({ [f.name]: decodeObject(r, true, d) });
   }
 };
@@ -102,13 +102,13 @@ const lengthPrefixed = (f: Field, data: Uint8Array): unknown => {
     case "Blob":
       return bytesToHex(data);
     case "AccountID":
-      return data.length === 20 ? accountString(data, f.name) : fail("bad_length", "AccountID must be 20 bytes", f.name);
+      return data.length === 20 ? accountString(data, f.name) : throwCodec("bad_length", "AccountID must be 20 bytes", f.name);
     case "Vector256":
       return data.length % 32 === 0
         ? Array.from({ length: data.length / 32 }, (_, i) => bytesToHex(data.subarray(i * 32, i * 32 + 32)))
-        : fail("bad_length", "Vector256 length must be a multiple of 32", f.name);
+        : throwCodec("bad_length", "Vector256 length must be a multiple of 32", f.name);
     default:
-      return fail("bad_type", `${f.type} fields are not supported`, f.name);
+      return throwCodec("bad_type", `${f.type} fields are not supported`, f.name);
   }
 };
 
@@ -121,7 +121,7 @@ const value = (f: Field, r: Reader, d: Definitions): unknown => {
       const n = take(r, UINT_BYTES[f.type], f.name).reduce((acc, b) => acc * 256 + b, 0);
       const names = d.enumByField.get(f.name);
       if (names === undefined) return n;
-      return names.name.get(n) ?? (fail("bad_type", `unknown ${f.name} code ${n}`, f.name));
+      return names.name.get(n) ?? (throwCodec("bad_type", `unknown ${f.name} code ${n}`, f.name));
     }
     case "Hash128":
     case "Hash160":
@@ -157,13 +157,13 @@ const value = (f: Field, r: Reader, d: Definitions): unknown => {
     case "AccountID":
     case "Vector256":
     case "Unsupported":
-      return fail("bad_type", `${f.name} has a type the codec cannot read here`, f.name);
+      return throwCodec("bad_type", `${f.name} has a type the codec cannot read here`, f.name);
   }
 };
 
 /** Nested objects end with an 0xE1 marker; the top level ends with the data. Fields must be strictly ascending. */
 const decodeObject = (r: Reader, nested: boolean, d: Definitions): Record<string, unknown> => {
-  if (nested && ++r.depth > MAX_DEPTH) return fail("bad_length", "objects nested too deeply", "binary");
+  if (nested && ++r.depth > MAX_DEPTH) return throwCodec("bad_length", "objects nested too deeply", "binary");
   const out: Record<string, unknown> = {};
   let last = -1;
   while (r.pos < r.bytes.length || nested) {
@@ -173,10 +173,10 @@ const decodeObject = (r: Reader, nested: boolean, d: Definitions): Record<string
         r.depth--;
         return out;
       }
-      return fail("bad_type", "unexpected object end marker", f.name);
+      return throwCodec("bad_type", "unexpected object end marker", f.name);
     }
-    if (f.name === "ArrayEndMarker") return fail("bad_type", "unexpected array end marker", f.name);
-    if (f.ordinal <= last) return fail("bad_type", "fields out of order or duplicated", f.name);
+    if (f.name === "ArrayEndMarker") return throwCodec("bad_type", "unexpected array end marker", f.name);
+    if (f.ordinal <= last) return throwCodec("bad_type", "fields out of order or duplicated", f.name);
     last = f.ordinal;
     out[f.name] = value(f, r, d);
   }

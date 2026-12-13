@@ -1,7 +1,5 @@
 import raw from "./codec/definitions.json" with { type: "json" };
 
-const fields = raw.FIELDS as readonly unknown[];
-
 /**
  * Which ledger this package encodes. `capturedOn` is the day `definitions.json` was taken from
  * `definitionsSource` (`server_definitions`). Change it in the same commit that regenerates the JSON.
@@ -17,7 +15,7 @@ export const XRPL_PROTOCOL = {
 
 /** Sizes of the four tables counted here. Derived, so they cannot drift from the JSON. */
 export const XRPL_DEFINITION_COUNTS = {
-  fields: fields.length,
+  fields: raw.FIELDS.length,
   transactionTypes: Object.keys(raw.TRANSACTION_TYPES).length,
   ledgerEntryTypes: Object.keys(raw.LEDGER_ENTRY_TYPES).length,
   transactionResults: Object.keys(raw.TRANSACTION_RESULTS).length,

@@ -1,4 +1,4 @@
-import { fail } from "./values.js";
+import { IOU_VALUE, throwCodec } from "./values.js";
 
 // STNumber as ripple-binary-codec has it: an 8-byte signed mantissa and a 4-byte signed exponent, both big-endian.
 // Normalisation, rounding and formatting follow that implementation step for step, so the bytes and strings agree.
@@ -10,7 +10,6 @@ const MAX_INT64 = (1n << 63n) - 1n;
 const MIN_EXPONENT = -32768;
 const MAX_EXPONENT = 32768;
 const ZERO_EXPONENT = -(2 ** 31); // zero is a zero mantissa with this exponent
-const NUMBER = /^([-+]?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$/;
 
 const toBytes = (mantissa: bigint, exponent: number): Uint8Array => {
   const out = new Uint8Array(12);
@@ -22,8 +21,8 @@ const toBytes = (mantissa: bigint, exponent: number): Uint8Array => {
 
 /** A decimal string ("12", "-1.5", "3e-7") as an STNumber; anything rippled's parser rejects, or that cannot be scaled into range, throws `CodecError`. */
 export const numberBytes = (value: unknown, field: string): Uint8Array => {
-  const match = typeof value === "string" ? NUMBER.exec(value) : null;
-  if (!match) return fail("bad_type", "expected a decimal string like -1.5e3", field);
+  const match = typeof value === "string" ? IOU_VALUE.exec(value) : null;
+  if (!match) return throwCodec("bad_type", "expected a decimal string like -1.5e3", field);
   const [, sign, int, frac = "", exp = "0"] = match;
   const significant = (int! + frac).replace(/^0+/, "");
   if (significant === "") return toBytes(0n, ZERO_EXPONENT);
@@ -46,19 +45,19 @@ export const numberBytes = (value: unknown, field: string): Uint8Array => {
     mantissa /= 10n;
   };
   while (mantissa > MAX_MANTISSA) {
-    if (exponent >= MAX_EXPONENT) return fail("out_of_range", "Number is too large", field);
+    if (exponent >= MAX_EXPONENT) return throwCodec("out_of_range", "Number is too large", field);
     drop();
   }
-  if (exponent < MIN_EXPONENT || mantissa < MIN_MANTISSA) return fail("out_of_range", "Number is too small", field);
-  if (exponent > MAX_EXPONENT) return fail("out_of_range", "Number is too large", field);
+  if (exponent < MIN_EXPONENT || mantissa < MIN_MANTISSA) return throwCodec("out_of_range", "Number is too small", field);
+  if (exponent > MAX_EXPONENT) return throwCodec("out_of_range", "Number is too large", field);
   if (mantissa > MAX_INT64) {
-    if (exponent >= MAX_EXPONENT) return fail("out_of_range", "Number is too large", field);
+    if (exponent >= MAX_EXPONENT) return throwCodec("out_of_range", "Number is too large", field);
     drop();
   }
   if (dropped >= 5n) {
     mantissa++;
     if (mantissa > MAX_INT64) {
-      if (exponent >= MAX_EXPONENT) return fail("out_of_range", "Number is too large", field);
+      if (exponent >= MAX_EXPONENT) return throwCodec("out_of_range", "Number is too large", field);
       drop();
       if (dropped >= 5n) mantissa++;
     }
@@ -83,7 +82,7 @@ export const numberToJson = (bytes: Uint8Array, field: string): string => {
   let abs = mantissa < 0n ? -mantissa : mantissa;
   const small = abs >= SMALL_MIN_MANTISSA && abs < SMALL_MIN_MANTISSA * 10n;
   if ((!small && abs < MIN_SHRUNK_MANTISSA) || abs > MAX_INT64 || exponent < MIN_EXPONENT || exponent > MAX_EXPONENT)
-    return fail("out_of_range", "Number is not normalized", field);
+    return throwCodec("out_of_range", "Number is not normalized", field);
   // A mantissa below 10^18 was shrunk to fit an int64: scale it back up.
   if (!small && abs < MIN_MANTISSA) {
     abs *= 10n;

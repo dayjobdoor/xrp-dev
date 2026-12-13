@@ -5,7 +5,7 @@ import { ClientError } from "./errors.js";
 import { isRecord } from "./record.js";
 
 export { ClientError };
-export { NETWORKS, NETWORK_PRESETS, PUBLIC_RPC_URLS } from "./effect/client.js";
+export { NETWORK_ID_REQUIRED_ABOVE, NETWORKS, NETWORK_PRESETS, PUBLIC_RPC_URLS } from "./effect/client.js";
 export type { Network, NetworkKey, NetworkPreset, RequestOptions, SubmitResult } from "./effect/client.js";
 
 /** Anything that can send a rippled request. A failure rejects with `ClientError`. `options.signal` aborts the request. */
@@ -30,9 +30,9 @@ const run = async <A>(effect: Effect.Effect<A, ClientError>, { signal, timeoutMs
 };
 
 // Effect -> Promise. A typed failure rejects with the ClientError itself. This entry runs Effects, so it (and `xrp-dev`, which
-// re-exports it) is the one plain entry that depends on `effect`.
+// re-exports it) depends on `effect`, as does `xrp-dev/name/server`.
 const toPromiseClient = (client: fx.RpcClient): RpcClient => ({
-  request: <T = unknown>(method: string, params?: object, options?: fx.RequestOptions) => run(client.request<T>(method, params), options),
+  request: (method: string, params?: object, options?: fx.RequestOptions) => run(client.request(method, params), options),
 });
 
 export const createRpcClient = (opts: Parameters<typeof fx.createRpcClient>[0]): RpcClient => toPromiseClient(fx.createRpcClient(opts));
@@ -131,19 +131,19 @@ export const submitAndWait = async (client: RpcClient, txBlob: string, options: 
   const deadline = Date.now() + timeoutMs;
   let lastError: unknown;
   let firstIndex: number | undefined;
-  const deadlines = new WeakSet<object>();
+  const timeoutErrors = new WeakSet<object>();
   const timedOut = () => {
     const e = new ClientError({
       reason: "timeout",
       message: `not validated within ${timeoutMs} ms${lastError instanceof Error ? ` (last error: ${lastError.message})` : ""}`,
       ...(lastError === undefined ? {} : { cause: lastError }),
     });
-    deadlines.add(e);
+    timeoutErrors.add(e);
     return e;
   };
 
   // One request, cut off at the call's deadline even if the client ignores its signal.
-  const ask = <T>(method: string, params: object): Promise<T> => {
+  const ask = (method: string, params: object): Promise<unknown> => {
     if (signal?.aborted) return Promise.reject(aborted());
     const left = deadline - Date.now();
     if (left <= 0) return Promise.reject(timedOut());
@@ -155,7 +155,7 @@ export const submitAndWait = async (client: RpcClient, txBlob: string, options: 
       timer = setTimeout(() => (reject(timedOut()), stop.abort()), left);
     });
     // `new Promise` turns a synchronous throw of a custom client into a rejection, so the cleanup below still runs.
-    return Promise.race([new Promise<T>((resolve) => resolve(client.request<T>(method, params, { signal: stop.signal }))), clock])
+    return Promise.race([new Promise<unknown>((resolve) => resolve(client.request(method, params, { signal: stop.signal }))), clock])
       .catch((e: unknown) => {
         throw signal?.aborted ? aborted() : e;
       })
@@ -167,15 +167,15 @@ export const submitAndWait = async (client: RpcClient, txBlob: string, options: 
   for (;;) {
     try {
       // The validated ledger index is read before the lookup, so a transaction validated in between is not reported as expired.
-      const ledger = await ask<{ ledger_index?: unknown } | undefined>("ledger", { ledger_index: "validated" });
-      const found = await ask<Record<string, unknown>>("tx", { transaction: hash }).catch((e: unknown) => {
+      const ledger = await ask("ledger", { ledger_index: "validated" });
+      const found = await ask("tx", { transaction: hash }).catch((e: unknown) => {
         if (notFoundYet(e)) return undefined;
         throw e;
       });
-      if (found?.validated === true) {
+      if (isRecord(found) && found.validated === true) {
         return { hash, engine_result: sent.engine_result, transaction_result: transactionResult(found), tx: found };
       }
-      const index = ledger?.ledger_index;
+      const index = isRecord(ledger) ? ledger.ledger_index : undefined;
       if (typeof index === "number") {
         firstIndex ??= index;
         const past = typeof lastLedger === "number" && index > lastLedger;
@@ -188,7 +188,7 @@ export const submitAndWait = async (client: RpcClient, txBlob: string, options: 
       }
       lastError = undefined;
     } catch (e) {
-      if (!retryable(e) || deadlines.has(e)) throw e;
+      if (!retryable(e) || timeoutErrors.has(e)) throw e;
       if (Date.now() >= deadline) throw timedOut();
       lastError = e;
     }
@@ -208,8 +208,8 @@ export class Client implements RpcClient {
 
   constructor(url: string, options: ClientOptions = {}) {
     const network = fx.NETWORKS.find((n) => n === url);
-    const address = network === undefined ? url : fx.PUBLIC_RPC_URLS[network];
-    this.#rpc = /^wss?:/i.test(address) ? createWsClient({ url: address, ...options }) : createRpcClient({ url: address, ...options });
+    const endpoint = network === undefined ? url : fx.PUBLIC_RPC_URLS[network];
+    this.#rpc = /^wss?:/i.test(endpoint) ? createWsClient({ url: endpoint, ...options }) : createRpcClient({ url: endpoint, ...options });
   }
 
   /** Checks that the node answers (a `ping`); a WebSocket client opens its socket here. Requests also connect on their own. */
@@ -223,12 +223,12 @@ export class Client implements RpcClient {
   }
 
   /** `request("account_info", { account })` or xrpl.js style `request({ command: "account_info", account })`. Resolves to the node's `result`. */
-  request<T = unknown>(method: string, params?: object, options?: fx.RequestOptions): Promise<T>;
-  request<T = unknown>(req: { command: string } & Record<string, unknown>, options?: fx.RequestOptions): Promise<T>;
-  request<T = unknown>(a: string | ({ command: string } & Record<string, unknown>), b?: object | fx.RequestOptions, c?: fx.RequestOptions): Promise<T> {
-    if (typeof a === "string") return this.#rpc.request<T>(a, b, c);
+  request(method: string, params?: object, options?: fx.RequestOptions): Promise<unknown>;
+  request(req: { command: string } & Record<string, unknown>, options?: fx.RequestOptions): Promise<unknown>;
+  request(a: string | ({ command: string } & Record<string, unknown>), b?: object | fx.RequestOptions, c?: fx.RequestOptions): Promise<unknown> {
+    if (typeof a === "string") return this.#rpc.request(a, b, c);
     const { command, ...params } = a;
-    return this.#rpc.request<T>(command, params, b);
+    return this.#rpc.request(command, params, b);
   }
 
   autofill(tx: TxJson, opts?: Parameters<typeof autofill>[2]): Promise<TxJson> {

@@ -19,6 +19,9 @@ const MAX_UINT32 = 0xffff_ffff;
 // A WebSocket that times out this many requests in a row without sending anything at all is taken for dead and replaced.
 const DEAD_AFTER_TIMEOUTS = 3;
 
+/** A NetworkID above this (Xahau's) must be carried by every transaction; at or below it (the XRPL's) it must not. */
+export const NETWORK_ID_REQUIRED_ABOVE = 1024;
+
 export const NETWORKS = ["mainnet", "testnet", "devnet"] as const;
 export type Network = (typeof NETWORKS)[number];
 
@@ -86,7 +89,7 @@ export const PUBLIC_RPC_URLS: Record<Network, string> = {
 
 export interface RpcClient {
   /** `options` is for a client that can stop early; an Effect client is interrupted instead, and may ignore it. */
-  request<T = unknown>(method: string, params?: object, options?: RequestOptions): Effect.Effect<T, ClientError>;
+  request(method: string, params?: object, options?: RequestOptions): Effect.Effect<unknown, ClientError>;
 }
 
 /** What a Promise client may be asked to stop on: `signal` aborts when the caller cancels or times out. */
@@ -96,16 +99,16 @@ export interface RequestOptions {
 
 /** The client of `xrp-dev/client`: `request` returns a Promise. */
 export interface PromiseRpcClient {
-  request<T = unknown>(method: string, params?: object, options?: RequestOptions): Promise<T>;
+  request(method: string, params?: object, options?: RequestOptions): Promise<unknown>;
 }
 
 export interface SubmitResult {
   engine_result: string;
   engine_result_message: string;
-  tx_json?: TxJson;
-  accepted?: boolean;
-  applied?: boolean;
-  broadcast?: boolean;
+  tx_json?: unknown;
+  accepted?: unknown;
+  applied?: unknown;
+  broadcast?: unknown;
   [key: string]: unknown;
 }
 
@@ -114,15 +117,15 @@ const err = (reason: ClientError["reason"], message: string) => new ClientError(
 /** Maps a rippled result object (HTTP `result` or WS message) to success or a ClientError. */
 const unwrap = (method: string, result: unknown, outer?: Record<string, unknown>): Record<string, unknown> => {
   if (!isRecord(result)) {
-    if (outer && (outer.status === "error" || outer.error !== undefined)) return fail(method, outer);
+    if (outer && (outer.status === "error" || outer.error !== undefined)) return throwRippled(method, outer);
     throw err("no_result", `${method}: response has no result`);
   }
-  if (result.status === "error" || result.error !== undefined) return fail(method, result);
-  if (outer && outer.status === "error") return fail(method, outer);
+  if (result.status === "error" || result.error !== undefined) return throwRippled(method, result);
+  if (outer && outer.status === "error") return throwRippled(method, outer);
   return result;
 };
 
-const fail = (method: string, r: Record<string, unknown>): never => {
+const throwRippled = (method: string, r: Record<string, unknown>): never => {
   throw err("rippled_error", `${method}: ${String(r.error_message ?? r.error)}`);
 };
 
@@ -133,7 +136,7 @@ const asClientError = (e: unknown, signal?: AbortSignal): ClientError =>
       ? err("timeout", "request timed out")
       : err("http", e instanceof Error ? e.message : "request failed");
 
-const isPromise = <T>(v: Effect.Effect<T, ClientError> | Promise<T>): v is Promise<T> => v instanceof Promise || ("then" in v && typeof v.then === "function");
+const isPromise = (v: Effect.Effect<unknown, ClientError> | Promise<unknown>): v is Promise<unknown> => v instanceof Promise || ("then" in v && typeof v.then === "function");
 
 /**
  * Accepts either kind of client and returns the Effect one, so a Promise client works wherever an Effect client is
@@ -143,11 +146,11 @@ const isPromise = <T>(v: Effect.Effect<T, ClientError> | Promise<T>): v is Promi
  * `signal` handed to a Promise client's `request`.
  */
 export const toEffectClient = (client: RpcClient | PromiseRpcClient): RpcClient => ({
-  request: <T = unknown>(method: string, params?: object): Effect.Effect<T, ClientError> =>
-    Effect.callback<T, ClientError>((resume, signal) => {
-      let result: Effect.Effect<T, ClientError> | Promise<T>;
+  request: (method: string, params?: object): Effect.Effect<unknown, ClientError> =>
+    Effect.callback<unknown, ClientError>((resume, signal) => {
+      let result: Effect.Effect<unknown, ClientError> | Promise<unknown>;
       try {
-        result = client.request<T>(method, params, { signal });
+        result = client.request(method, params, { signal });
       } catch (e) {
         resume(Effect.fail(asClientError(e)));
         return;
@@ -184,7 +187,7 @@ export const createRpcClient = (opts: {
 }): RpcClient => {
   const { url, timeoutMs = DEFAULT_TIMEOUT_MS, maxBodyBytes = DEFAULT_MAX_BODY_BYTES } = opts;
   return {
-    request: <T = unknown>(method: string, params: object = {}) =>
+    request: (method: string, params: object = {}) =>
       // Built per run, so a retried or late-run Effect gets a fresh timeout.
       Effect.suspend(() => {
         const timeout = AbortSignal.timeout(timeoutMs);
@@ -208,7 +211,7 @@ export const createRpcClient = (opts: {
             } catch {
               throw err("bad_json", `${method}: response is not valid JSON`);
             }
-            return unwrap(method, isRecord(body) ? body.result : undefined) as T;
+            return unwrap(method, isRecord(body) ? body.result : undefined);
           },
           catch: (e) => asClientError(e, timeout),
         });
@@ -313,7 +316,7 @@ export const createWsClient = (opts: {
     }));
 
   return {
-    request: <T = unknown>(method: string, params: object = {}) =>
+    request: (method: string, params: object = {}) =>
       Effect.tryPromise({
         try: async (interrupt) => {
           const id = nextId++;
@@ -356,7 +359,7 @@ export const createWsClient = (opts: {
               })
               .catch((e) => (settle(), reject(e)));
           });
-          return unwrap(method, msg.result, msg) as T;
+          return unwrap(method, msg.result, msg);
         },
         catch: (e) => asClientError(e),
       }),
@@ -370,7 +373,7 @@ const isLedgerIndex = (v: unknown): v is number => typeof v === "number" && Numb
 // An account's next Sequence: an existing account starts at 1, and the field is a UInt32 on the wire.
 const isAccountSequence = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 1 && v <= MAX_UINT32;
 
-// A node, or a client written by hand, answers with whatever it likes: `request<T>` only claims a type. Narrow before reading.
+// A node, or a client written by hand, answers with whatever it likes. Narrow before reading.
 const asObject = (method: string) => (v: unknown): Effect.Effect<Record<string, unknown>, ClientError> =>
   isRecord(v) ? Effect.succeed(v) : Effect.fail(err("no_result", `${method}: the answer is not an object`));
 
@@ -390,11 +393,11 @@ export const autofill = (
     const rpc = toEffectClient(client);
     const maxFee = opts.maxFeeDrops ?? DEFAULT_MAX_FEE_DROPS;
     const out: TxJson = { ...tx };
-    if (opts.networkId !== undefined && opts.networkId > 1024 && out.NetworkID === undefined) out.NetworkID = opts.networkId;
+    if (opts.networkId !== undefined && opts.networkId > NETWORK_ID_REQUIRED_ABOVE && out.NetworkID === undefined) out.NetworkID = opts.networkId;
     const needFee = out.Fee === undefined;
-    const needLls = out.LastLedgerSequence === undefined;
-    let ledger: unknown;
-    if (needFee || needLls) {
+    const needLastLedger = out.LastLedgerSequence === undefined;
+    let ledgerIndex: unknown;
+    if (needFee || needLastLedger) {
       const feeParams =
         needFee && opts.definitions
           ? // xahaud answers invalidTransaction to a probe without Sequence and Fee; their values do not change the answer.
@@ -403,22 +406,22 @@ export const autofill = (
       const fee = yield* rpc.request("fee", feeParams).pipe(Effect.flatMap(asObject("fee")));
       if (needFee) {
         const drops = isRecord(fee.drops) ? fee.drops : {};
-        const f = (opts.definitions ? drops.base_fee : undefined) ?? drops.open_ledger_fee;
-        if (typeof f !== "string" || !/^\d+$/.test(f)) return yield* Effect.fail(err("no_result", "fee: missing drops.open_ledger_fee"));
-        out.Fee = f;
+        const feeDrops = (opts.definitions ? drops.base_fee : undefined) ?? drops.open_ledger_fee;
+        if (typeof feeDrops !== "string" || !/^\d+$/.test(feeDrops)) return yield* Effect.fail(err("no_result", "fee: missing drops.open_ledger_fee"));
+        out.Fee = feeDrops;
       }
-      ledger = fee.ledger_current_index;
+      ledgerIndex = fee.ledger_current_index;
     }
     const finalFee = String(out.Fee);
     if (/^\d+$/.test(finalFee) && BigInt(finalFee) > maxFee)
       return yield* Effect.fail(err("fee_too_high", `fee: ${finalFee} drops exceeds the ${maxFee} drop cap`));
-    if (needLls) {
-      if (!isLedgerIndex(ledger)) {
-        const lc = yield* rpc.request("ledger_current").pipe(Effect.flatMap(asObject("ledger_current")));
-        ledger = lc.ledger_current_index;
+    if (needLastLedger) {
+      if (!isLedgerIndex(ledgerIndex)) {
+        const current = yield* rpc.request("ledger_current").pipe(Effect.flatMap(asObject("ledger_current")));
+        ledgerIndex = current.ledger_current_index;
       }
-      if (!isLedgerIndex(ledger)) return yield* Effect.fail(err("no_result", "missing or invalid ledger_current_index"));
-      out.LastLedgerSequence = ledger + LAST_LEDGER_OFFSET;
+      if (!isLedgerIndex(ledgerIndex)) return yield* Effect.fail(err("no_result", "missing or invalid ledger_current_index"));
+      out.LastLedgerSequence = ledgerIndex + LAST_LEDGER_OFFSET;
     }
     if (out.Sequence === undefined) {
       if (out.TicketSequence !== undefined) {

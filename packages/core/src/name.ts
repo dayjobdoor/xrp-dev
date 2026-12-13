@@ -37,13 +37,19 @@ export type NameRules = {
 /** Case-insensitive uniqueness: trim, lower case. */
 export const normalizeName = (raw: string): string => raw.trim().toLowerCase();
 
-/** `{ name }` (normalised) or `{ reason }`. Order: blank, charset `[a-z0-9_]`, length, leading/trailing `_`, reserved. */
+/**
+ * `{ name }` (normalised) or `{ reason }`. Order: blank, charset `[a-z0-9_]`, length, leading/trailing `_`, reserved.
+ * Throws a `RangeError` when `rules.min` is above `rules.max`: no name could pass, so the rules are a bug.
+ */
 export const parseName = (raw: unknown, rules: NameRules = {}): { name: string } | { reason: NameReason } => {
+  const min = rules.min ?? NAME_MIN;
+  const max = rules.max ?? NAME_MAX;
+  if (min > max) throw new RangeError(`name rules: min ${min} is above max ${max}`);
   const name = typeof raw === "string" ? normalizeName(raw) : "";
   if (!name) return { reason: "required" };
   if (!/^[a-z0-9_]+$/.test(name)) return { reason: "bad_charset" };
-  if (name.length < (rules.min ?? NAME_MIN)) return { reason: "too_short" };
-  if (name.length > (rules.max ?? NAME_MAX)) return { reason: "too_long" };
+  if (name.length < min) return { reason: "too_short" };
+  if (name.length > max) return { reason: "too_long" };
   if (name.startsWith("_") || name.endsWith("_")) return { reason: "bad_edge" };
   if (RESERVED_NAMES.includes(name) || [...(rules.reserved ?? [])].some((word) => word.toLowerCase() === name)) return { reason: "reserved" };
   return { name };
@@ -105,7 +111,7 @@ export const nameErrorFrom = (error: unknown): NameError | undefined => {
   return mapped ? nameError(mapped, typeof message === "string" ? message : undefined) : undefined;
 };
 
-/** Asks the server whether `raw` is free. Invalid names throw a `NameError` without a request; a taken one answers `available: false`. */
+/** Asks the server whether `raw` is free. An invalid name rejects with a `NameError` without a request; a taken one answers `available: false`. */
 export const checkNameAvailability = async (raw: string, opts: NameClientOptions = {}): Promise<{ name: string; available: boolean }> => {
   const parsed = parseName(raw, opts);
   if (!("name" in parsed)) throw nameError(parsed.reason);
@@ -128,7 +134,7 @@ export const checkNameAvailability = async (raw: string, opts: NameClientOptions
  * NotAllowedError. A name taken in the meantime surfaces afterwards as `name_taken` (409) from `login(adapter, { app, name })`
  * (see `nameErrorFrom`). That leaves an orphan passkey, which is accepted: the app shows the error and lets the user pick
  * another name (the passkey can be reused for it, or removed in the OS). Use `createNameChecker` to warn earlier.
- * Throws a `NameError` for an invalid name, without calling `register`.
+ * Rejects with a `NameError` for an invalid name, without calling `register`.
  */
 export const registerWithName = <R>(raw: string, register: (name: string) => Promise<R> | R, rules?: NameRules): Promise<{ name: string; result: R }> => {
   const parsed = parseName(raw, rules);

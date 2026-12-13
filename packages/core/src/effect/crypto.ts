@@ -4,7 +4,9 @@ import { hexToBytes as plainHexToBytes } from "../crypto/hex.js";
 import { CryptoError } from "../errors.js";
 import { lift, liftTotal } from "./lift.js";
 
-// Re-exported as they are: these cannot throw, or are constants. Everything that can throw goes through `lift`.
+// Re-exported plain (they return values, not Effects): base58Encode, bytesToHex, concatBytes, ripemd160, and the key
+// namespaces, which are already Effect modules. What can throw goes through `lift`; base58CheckEncode and the hashes cannot
+// throw but are wrapped with `liftTotal`, so they return `Effect<T>` and compose in a pipeline.
 export { base58Encode } from "../crypto/base58.js";
 export { bytesToHex, concatBytes } from "../crypto/hex.js";
 export { ripemd160 } from "@noble/hashes/legacy.js";
