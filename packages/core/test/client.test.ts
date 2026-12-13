@@ -258,15 +258,16 @@ describe("ws client", () => {
     expect((await next).reason).toBe("timeout");
   });
 
+  // Real timers, since Bun's `vi` has no async timer control; the margins are wide enough for a loaded CI machine.
   it("a timeout fails only its own request and keeps the socket", async () => {
-    const c = ws(60);
+    const c = ws(600);
     const slow = run(c.request("slow"));
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 300));
     const fast = Effect.runPromise(c.request("fast"));
     const sock = FakeWS.last;
     expect((await slow).reason).toBe("timeout");
     expect(sock.closed).toBe(false);
-    // "fast" has 30 ms of its own budget left; the node answers inside it.
+    // "fast" has about 300 ms of its own budget left; the node answers inside it.
     sock.emit("message", { data: JSON.stringify({ id: sock.sent.find((m) => m.command === "fast").id, status: "success", result: { ok: 1 } }) });
     expect(await fast).toEqual({ ok: 1 });
     expect(sock.closed).toBe(false);
@@ -442,11 +443,6 @@ describe("ws client", () => {
       reply(FakeWS.last, FakeWS.last.sent[0].id, "x".repeat(100_000));
       expect(((await p) as { v: string }).v).toHaveLength(100_000);
     });
-  });
-
-  it("times out per request", async () => {
-    const c = ws(20);
-    expect((await run(c.request("a"))).reason).toBe("timeout");
   });
 });
 

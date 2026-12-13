@@ -1,6 +1,5 @@
-import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { bundle, expectPortable } from "../../core/test/bundle.js";
+import { bundle, expectPortable, ORACLES } from "../../core/test/bundle.js";
 import { runInWorkerd } from "../../core/test/workerd.js";
 import * as keypairs from "ripple-keypairs";
 import { describe, expect, it } from "vite-plus/test";
@@ -10,9 +9,6 @@ const path = (rel: string) => fileURLToPath(new URL(rel, import.meta.url));
 
 // P02: nothing Node-specific, and none of the test oracles, may end up in a bundle.
 const ENTRIES = ["../src/index.ts", "../src/effect.ts", "../src/passkey.ts"];
-// bun inlines dependencies, so xrpl.js shows up as its own text, never as an import. The ledger name and hosts in
-// NETWORK_PRESETS ("xrpl:mainnet", "xrplcluster.com", "xrpl.org", "xrpl-labs.com") are allowed; any other "xrpl" is the library.
-const ORACLES = [/xrpl(?!\.js|\.org|-labs\.com|cluster\.com|:(?:mainnet|testnet|devnet)|["'])/, /ripple-/];
 
 describe("P02 bundles carry no Node traces", () => {
   it.each(ENTRIES)("%s", (rel) => {
@@ -22,8 +18,7 @@ describe("P02 bundles carry no Node traces", () => {
 
 // P03: the plain wallet is Effect-free. Bundled with `effect` left external, it must not import it (the Effect entry does).
 describe("P03 the plain wallet imports no effect", () => {
-  const external = (entry: string) =>
-    spawnSync("bun", ["build", "--target=browser", "--format=esm", "--external", "effect", path(entry)], { encoding: "utf8", maxBuffer: 64 << 20 }).stdout;
+  const external = (entry: string) => bundle(path(entry), ["effect"]);
 
   it("src/index.ts", () => {
     const out = external("../src/index.ts");

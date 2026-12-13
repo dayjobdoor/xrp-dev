@@ -12,7 +12,7 @@ describe("Xahau definitions", () => {
   it("round-trips an Import; the XRPL tables refuse it", async () => {
     const blob = await run(encode(importTx, XAHAU_DEFINITIONS));
     expect(await run(decode(blob, XAHAU_DEFINITIONS))).toEqual(importTx);
-    await expect(run(encode(importTx))).rejects.toThrow();
+    await expect(run(encode(importTx))).rejects.toMatchObject({ _tag: "CodecError", reason: "unknown_field", field: "Blob" });
   });
 
   it("encodes hook parameters", async () => {

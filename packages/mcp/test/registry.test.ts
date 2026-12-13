@@ -62,13 +62,6 @@ describe("registry", () => {
     for (const t of tools) expect(keysOf(t.inputSchema).filter((k) => /seed|secret|private|entropy|prf/i.test(k)), t.name).toEqual([]);
   });
 
-  it("rejects input that breaks a schema pattern with -32602", async () => {
-    const { deps, calls } = fake();
-    expect(await call(deps, "decode", { tx_blob: "not hex!" })).toMatchObject({ error: { code: -32602 } });
-    expect(await call(deps, "tx", { transaction: "not a hash" })).toMatchObject({ error: { code: -32602 } });
-    expect(calls).toEqual([]);
-  });
-
   it("M05: a schema violation is -32602 and the handler is not called", async () => {
     let called = 0;
     const spy = defineTool({ name: "spy", description: "", schema: S.Struct({ n: S.Int }), handler: () => Effect.sync(() => ++called) });
@@ -79,6 +72,8 @@ describe("registry", () => {
     expect(called).toBe(1);
 
     const { deps, calls } = fake(NETWORK);
+    expect(await call(deps, "decode", { tx_blob: "not hex!" })).toMatchObject({ error: { code: -32602 } });
+    expect(await call(deps, "tx", { transaction: "not a hash" })).toMatchObject({ error: { code: -32602 } });
     expect(await call(deps, "prepare_payment", { account: "x", destination: "y", amount: "1" })).toMatchObject({ error: { code: -32602 } });
     expect(await call(deps, "account_info", { account: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", network: "nope" })).toMatchObject({ error: { code: -32602 } });
     expect(calls).toEqual([]);

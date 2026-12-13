@@ -1,7 +1,6 @@
-import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { bundle, expectPortable } from "./bundle.js";
+import { bundle, expectPortable, ORACLES } from "./bundle.js";
 import { runInWorkerd } from "./workerd.js";
 import { describe, expect, it } from "vite-plus/test";
 import { Wallet as XrplWallet } from "xrpl";
@@ -13,8 +12,6 @@ const path = (rel: string) => fileURLToPath(new URL(rel, import.meta.url));
 const ENTRIES = ["crypto", "address", "codec", "client", "effect/index", "auth", "name", "name-server", "xahau"]
   .map((n) => `../src/${n}.ts`)
   .concat("../src/index.ts");
-// Not a bare /xrpl/: the public testnet URL (xrpl-labs.com) legitimately contains it.
-const ORACLES = [/node_modules\/xrpl\b|from "xrpl"/, /ripple-/];
 
 describe("P02 bundles carry no Node traces", () => {
   it.each(ENTRIES)("%s", (rel) => {
@@ -26,15 +23,13 @@ describe("P02 bundles carry no Node traces", () => {
 // (the Effect entries and the client are the only ones that do; `index` re-exports the client, so it is not listed).
 describe("P03 plain entries import no effect", () => {
   it.each(["crypto", "address", "codec", "auth", "name"])("%s", (name) => {
-    const r = spawnSync("bun", ["build", "--target=browser", "--format=esm", "--external", "effect", path(`../src/${name}.ts`)], { encoding: "utf8", maxBuffer: 64 << 20 });
-    expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout.length).toBeGreaterThan(1000);
-    expect(r.stdout).not.toMatch(/from\s+["']effect/);
+    const out = bundle(path(`../src/${name}.ts`), ["effect"]);
+    expect(out.length).toBeGreaterThan(1000);
+    expect(out).not.toMatch(/from\s+["']effect/);
   });
 
   it("the Effect adapters do (the check can fail)", () => {
-    const r = spawnSync("bun", ["build", "--target=browser", "--format=esm", "--external", "effect", path("../src/effect/codec.ts")], { encoding: "utf8", maxBuffer: 64 << 20 });
-    expect(r.stdout).toMatch(/from\s+["']effect/);
+    expect(bundle(path("../src/effect/codec.ts"), ["effect"])).toMatch(/from\s+["']effect/);
   });
 });
 

@@ -8,6 +8,8 @@ export const bundle = (entry: string, external: string[] = []): string => {
 };
 
 export const NODE_TRACES = [/node:/, /require\(/, /\bBuffer\b/, /process\./];
+// Test-only code that must never reach a bundle. Not a bare /xrpl/: the public testnet URL (xrpl-labs.com) contains it.
+export const ORACLES = [/node_modules\/xrpl\b|from "xrpl"/, /ripple-/];
 
 /** Bundle `entry` (without `external`) and assert it carries no Node trace and none of `oracles`. */
 export const expectPortable = (entry: string, oracles: RegExp[], external: string[] = []): void => {

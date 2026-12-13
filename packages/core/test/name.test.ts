@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { sign as keypairSign } from "ripple-keypairs";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { Wallet as XrplWallet } from "xrpl";
 import { createChallenge, loginMessage, LoginError } from "../src/auth.js";
 import {
@@ -263,6 +263,7 @@ describe("client", () => {
 
   it("registerWithName calls register synchronously, with no request (Safari keeps the user activation)", async () => {
     const fetch = vi.spyOn(globalThis, "fetch");
+    onTestFinished(() => fetch.mockRestore());
     let calledSynchronously = false;
     const pending = registerWithName(" Dave ", async (name) => {
       calledSynchronously = true;
@@ -271,7 +272,6 @@ describe("client", () => {
     expect(calledSynchronously).toBe(true);
     expect(await pending).toEqual({ name: "dave", result: "passkey:dave" });
     expect(fetch).not.toHaveBeenCalled();
-    fetch.mockRestore();
   });
 
   it("registerWithName refuses an invalid name without creating a passkey, and passes register's failure on", async () => {
