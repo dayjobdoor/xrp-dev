@@ -15,6 +15,7 @@ noble requires Node >= 20.19 and is ESM-only.
 - Browsers need a secure context (HTTPS or localhost) for WebAuthn and for WebCrypto (`crypto.subtle`). Within this package only the server half of `xrp-dev/auth` (`createChallenge`, `verifyLogin`: HMAC) and the wallet's PRF derivation (`Wallet.fromPrf`, the passkey adapter: HKDF) and `xrp-dev/x402` (the SHA-256 invoice fingerprint) use `crypto.subtle`; hashing, addresses, the codec and signing do not.
 - `AbortSignal.any` needs Node >= 20.3 (the package as a whole needs >= 20.19, noble's floor), Chrome 116, Safari 17.4 or Firefox 124.
 - CORS: `PUBLIC_RPC_URLS.mainnet` and `.testnet` answer the preflight, so a browser can call them. devnet has no CORS-enabled public JSON-RPC: use `createWsClient` (WebSocket is not subject to CORS) or a same-origin proxy.
+- Cloudflare Workers and mainnet: `PUBLIC_RPC_URLS.mainnet` (`xrplcluster.com`) answered a Worker with a rippled error on 2026-12-13 while the same request from elsewhere succeeded. In a Worker, use `NETWORK_PRESETS["xrpl:mainnet"].ws` (`wss://s1.ripple.com/`) with `createWsClient`, or `createRpcClient({ url: "https://s1.ripple.com/" })`. Ripple's node sends no CORS headers, so it is not the browser default.
 
 ## Install
 

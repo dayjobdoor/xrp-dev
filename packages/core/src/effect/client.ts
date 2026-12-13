@@ -40,13 +40,14 @@ export type NetworkPreset<K extends NetworkKey = NetworkKey> = {
 }[K];
 
 /**
- * Public networks. mainnet and testnet answer the CORS preflight, so browsers can use them. rippled's own
- * s1.ripple.com / s.altnet.rippletest.net answer it with 400 and were rejected for that reason. devnet has no
- * CORS-enabled public JSON-RPC: in a browser use `createWsClient` (WebSocket is not subject to CORS) or a
- * same-origin proxy.
+ * Public networks. mainnet and testnet `rpc` answer the CORS preflight, so browsers can use them. Ripple's own
+ * s1.ripple.com / s.altnet.rippletest.net answer it with 400 and send no CORS headers, so they cannot be `rpc`. WebSocket
+ * is not subject to CORS, so mainnet `ws` is Ripple's s1.ripple.com: xrplcluster.com answered a request from a
+ * Cloudflare Worker with a rippled error on 2026-12-13 while the same request from elsewhere succeeded. devnet has no
+ * CORS-enabled public JSON-RPC: in a browser use `createWsClient` or a same-origin proxy.
  */
 export const NETWORK_PRESETS: { readonly [K in NetworkKey]: NetworkPreset<K> } = {
-  "xrpl:mainnet": { key: "xrpl:mainnet", protocol: "xrpl", networkId: 0, rpc: "https://xrplcluster.com/", ws: "wss://xrplcluster.com", explorer: "https://livenet.xrpl.org" },
+  "xrpl:mainnet": { key: "xrpl:mainnet", protocol: "xrpl", networkId: 0, rpc: "https://xrplcluster.com/", ws: "wss://s1.ripple.com/", explorer: "https://livenet.xrpl.org" },
   "xrpl:testnet": {
     key: "xrpl:testnet",
     protocol: "xrpl",

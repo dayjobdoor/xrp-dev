@@ -3,6 +3,7 @@
 ## unreleased
 
 - **Fix (`xrp-dev/client`, `xrp-dev/effect`)**: `createRpcClient` (and `Client` with an `http(s)` URL) failed every request on Cloudflare Workers unless the Worker set the `fetch_redirect_error` compatibility flag, because it passed `redirect: "error"` to `fetch`. It passes `redirect: "manual"` and fails a 3xx answer as an `http` error, so a request still never follows a redirect. In a browser the error message reads `HTTP redirect`.
+- **Changed (`xrp-dev/client`, `xrp-dev/effect`)**: `NETWORK_PRESETS["xrpl:mainnet"].ws` is `wss://s1.ripple.com/` (Ripple's node; was `wss://xrplcluster.com`). On 2026-12-13 `xrplcluster.com` answered requests from a Cloudflare Worker with a rippled error while the same requests from elsewhere succeeded. `.rpc` and `PUBLIC_RPC_URLS.mainnet` stay `https://xrplcluster.com/`: `s1.ripple.com` sends no CORS headers, so browsers could not use it. In a Worker, use the `ws` preset or `createRpcClient({ url: "https://s1.ripple.com/" })` (core README, Runtime).
 
 ## 0.1.0-beta.1 (2026-12-09)
 
