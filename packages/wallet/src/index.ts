@@ -1,5 +1,5 @@
 import { AddressError, decodeSeed, deriveAccountId, encodeAccountId, encodeSeed, type Algorithm } from "xrp-dev/address";
-import { decode, encode, encodeForMultisigning, encodeForSigning, hashTransaction, type Definitions, type TxJson } from "xrp-dev/codec";
+import { decode, encode, encodeForMultisigning, encodeForSigning, hashTransaction, XRPL_DEFINITIONS, type Definitions, type TxJson } from "xrp-dev/codec";
 import { bytesToHex, concatBytes, CryptoError, ed25519, hexToBytes, secp256k1, sha512, sha512Half } from "xrp-dev/crypto";
 import { WalletError } from "./errors.js";
 import { fromSecretNumbers } from "./secretNumbers.js";
@@ -21,7 +21,7 @@ const u32 = (n: number) => {
 };
 
 // A failure inside the crypto or address code is a bad key to the caller; anything else is a bug and propagates.
-const keyed = <T>(f: () => T): T => {
+const asKeyError = <T>(f: () => T): T => {
   try {
     return f();
   } catch (e) {
@@ -60,7 +60,7 @@ const deriveKeys = (entropy: Uint8Array, algorithm: Algorithm): { privateKey: Ui
   if (algorithm === "ed25519") {
     const privateKey = secretHalf(entropy);
     try {
-      return { privateKey, publicKey: concatBytes(Uint8Array.of(ED_PREFIX), keyed(() => ed25519.getPublicKey(privateKey))) };
+      return { privateKey, publicKey: concatBytes(Uint8Array.of(ED_PREFIX), asKeyError(() => ed25519.getPublicKey(privateKey))) };
     } catch (e) {
       privateKey.fill(0);
       throw e;
@@ -70,11 +70,11 @@ const deriveKeys = (entropy: Uint8Array, algorithm: Algorithm): { privateKey: Ui
   let tweak: Uint8Array | undefined;
   let privateKey: Uint8Array | undefined;
   try {
-    const rootPublic = keyed(() => secp256k1.getPublicKey(root));
+    const rootPublic = asKeyError(() => secp256k1.getPublicKey(root));
     tweak = deriveScalar(rootPublic, 0);
     const key = secp256k1.addScalars(root, tweak);
     privateKey = key;
-    return { privateKey: key, publicKey: keyed(() => secp256k1.getPublicKey(key)) };
+    return { privateKey: key, publicKey: asKeyError(() => secp256k1.getPublicKey(key)) };
   } catch (e) {
     privateKey?.fill(0);
     throw e;
@@ -86,7 +86,7 @@ const deriveKeys = (entropy: Uint8Array, algorithm: Algorithm): { privateKey: Ui
 
 /** Signs the bytes XRPL expects: secp256k1 over sha512Half(data), ed25519 over data itself. */
 const signBytes = (p: { data: Uint8Array; privateKey: Uint8Array; algorithm: Algorithm }): Uint8Array =>
-  keyed(() => (p.algorithm === "ed25519" ? ed25519.sign(p.data, p.privateKey) : secp256k1.sign(sha512Half(p.data), p.privateKey)));
+  asKeyError(() => (p.algorithm === "ed25519" ? ed25519.sign(p.data, p.privateKey) : secp256k1.sign(sha512Half(p.data), p.privateKey)));
 
 // rippled hash prefixes (STX\0, SMT\0, CLM\0, TXN\0, …) are three upper-case letters and a zero byte.
 const hasHashPrefix = (m: Uint8Array) => m.length >= 4 && m[3] === 0 && [0, 1, 2].every((i) => m[i]! >= 0x41 && m[i]! <= 0x5a);
@@ -146,7 +146,7 @@ export class Wallet {
     if (entropy.length !== 16) throw new WalletError({ reason: "bad_entropy", message: "entropy must be 16 bytes" });
     const { privateKey, publicKey } = deriveKeys(entropy, algorithm);
     try {
-      const address = keyed(() => encodeAccountId(deriveAccountId(publicKey)));
+      const address = asKeyError(() => encodeAccountId(deriveAccountId(publicKey)));
       return new Wallet({ address, publicKey, privateKey, algorithm });
     } catch (e) {
       privateKey.fill(0);
@@ -241,7 +241,7 @@ export class Wallet {
 // Xahau's Import syncs the account from the XPOP's inner XRPL transaction: SetRegularKey / SignerListSet carry keying over
 // (an empty SetRegularKey without a signer list disables the master key). An inner AccountSet is left signable: it is the
 // standard burn-to-mint transaction and only carries the account's own mainnet flags.
-const IMPORT_KEEPS_AUTHORITY: Record<number, string> = { 5: "SetRegularKey", 12: "SignerListSet" }; // XRPL TransactionType codes
+const IMPORT_KEEPS_AUTHORITY = new Set(["SetRegularKey", "SignerListSet"]);
 
 /**
  * Transaction type code of the XRPL transaction inside an XPOP (hex JSON with `transaction.blob`), `undefined` if
@@ -275,8 +275,9 @@ export const signingRefusal = (tx: Record<string, unknown>): string | undefined 
   if (type === "Import") {
     const code = importInnerTypeCode(tx.Blob);
     if (code === undefined) return "Import の XPOP を読めず、中の取引を確認できないため、署名しません。";
-    const inner = IMPORT_KEEPS_AUTHORITY[code];
-    if (inner) return `Import の中の取引が ${inner} で、口座の管理権限を取り込むため、署名しません。`;
+    // The XPOP's inner transaction is always the XRPL's, whatever ledger signs the Import.
+    const inner = XRPL_DEFINITIONS.enumByField.get("TransactionType")?.name.get(code);
+    if (inner && IMPORT_KEEPS_AUTHORITY.has(inner)) return `Import の中の取引が ${inner} で、口座の管理権限を取り込むため、署名しません。`;
   }
   const disablesMaster = type === "AccountSet" && tx.SetFlag === 4; // asfDisableMaster
   return type === "SetRegularKey" || type === "SignerListSet" || type === "DelegateSet" || type === "SetHook" || disablesMaster

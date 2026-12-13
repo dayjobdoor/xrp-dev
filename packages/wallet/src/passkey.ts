@@ -1,15 +1,15 @@
 import { deriveAccountId, encodeAccountId } from "xrp-dev/address";
-import { hexToBytes } from "xrp-dev/crypto";
+import { bytesToHex, hexToBytes, sha512Half } from "xrp-dev/crypto";
 import { entropyFromPrf, signingRefusal, toSecretNumbers, Wallet, type Algorithm } from "./effect.js";
 import { focused } from "./focus.js";
 import { derivationLabel, type PrfDerivation } from "./prf.js";
-import { autofill, submit, type PromiseRpcClient, type RpcClient } from "xrp-dev/effect/client";
+import { autofill, NETWORK_ID_REQUIRED_ABOVE, submit, type PromiseRpcClient, type RpcClient } from "xrp-dev/effect/client";
 import { decode, type Definitions, type TxJson } from "xrp-dev/effect/codec";
 import { Effect } from "effect";
 import type { SubmittableTransaction } from "xrpl";
 import type { AccountInfo, ConnectOptions, NetworkInfo, ReconnectOptions, SignedMessage, SignedTransaction, SubmittedTransaction, WalletAdapter, WalletCapabilities } from "xrpl-connect";
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The xrpl-connect types a consumer of this adapter needs. Type-only: no runtime dependency on xrpl-connect. */
 export type { AccountInfo, ConnectOptions, NetworkInfo, SignedMessage, SignedTransaction, SubmittedTransaction, WalletAdapter, WalletCapabilities } from "xrpl-connect";
@@ -18,7 +18,7 @@ export type { PrfDerivation } from "./prf.js";
 export { focused } from "./focus.js";
 
 /** What `serializeReconnectOptions` stores; `reconnect` marks a page-load restore. */
-type StoredAccount = { reconnect?: boolean; address?: unknown; publicKey?: unknown; credentialId?: unknown; algorithm?: unknown };
+type StoredAccount = { reconnect?: boolean; address?: unknown; publicKey?: unknown; credentialId?: unknown; algorithm?: unknown; derivation?: unknown };
 
 /** Both `hash` and `tx_blob`, or neither. */
 type PasskeyErrorOptions = ErrorOptions & ({ hash?: never; tx_blob?: never } | { hash: string; tx_blob: string });
@@ -37,6 +37,8 @@ export class PasskeyError extends Error {
   }
 }
 
+type Credentials = Pick<CredentialsContainer, "get" | "create">;
+
 export interface PasskeyAdapterOptions {
   network: NetworkInfo;
   /** Where `signAndSubmit` sends the signed blob (a public rippled node, straight from the browser). */
@@ -45,10 +47,10 @@ export interface PasskeyAdapterOptions {
   /** Restricts `connect` to one passkey. */
   credentialId?: Uint8Array;
   /** Defaults to `navigator.credentials`; injectable for tests. */
-  credentials?: Pick<CredentialsContainer, "get" | "create">;
+  credentials?: Credentials;
   /** Key type of the account. Defaults to "secp256k1"; an account restored after a reload must have been created with the same one. */
   algorithm?: Algorithm;
-  /** Derivation inputs; the default is this package's v1 scheme. Set it to open an account another app derived. */
+  /** Derivation inputs; the default is this package's v1 scheme. Set it to open an account another app derived. An account restored after a reload must have been connected with the same inputs. */
   derivation?: PrfDerivation;
   /** Codec tables of the ledger: the XRPL's when omitted. With a Xahau `networkId` (above 1024) pass `XAHAU_DEFINITIONS`; a missing or mismatched pair is refused at construction. */
   definitions?: Definitions;
@@ -81,11 +83,11 @@ const prfFirst = (credential: Credential | null): Uint8Array | undefined => {
   return copy;
 };
 
-/** xrpl-connect's `SignedTransaction` fields from a decoded signed transaction. The cast: `SubmittableTransaction` is xrpl.js's per-type union, which this adapter cannot narrow to without xrpl.js at runtime. */
+/** xrpl-connect's `SignedTransaction` fields from a decoded signed transaction. */
 const signedResult = (signed: TxJson) => {
   const signature = signed.TxnSignature;
   if (typeof signature !== "string") throw new PasskeyError("the signed transaction carries no TxnSignature");
-  // The cast: xrpl's SubmittableTransaction is a closed union of known shapes; the blob was encoded from `signed`, so it is one.
+  // The cast: `SubmittableTransaction` is xrpl.js's per-type union, which this adapter cannot narrow to without xrpl.js at runtime; the blob was encoded from `signed`, so it is one.
   return { tx_json: signed as unknown as SubmittableTransaction, signature };
 };
 
@@ -95,9 +97,14 @@ const signedResult = (signed: TxJson) => {
  * XRPL app's passkey bundle.
  */
 const checkDefinitions = ({ networkId, definitions }: PasskeyAdapterOptions): Definitions | undefined => {
-  if (networkId === undefined) return definitions;
-  const xahauNetwork = networkId > 1024;
-  if (xahauNetwork !== (definitions?.fieldByName.has("Hooks") ?? false)) {
+  const xahauTables = definitions?.fieldByName.has("Hooks") ?? false;
+  if (networkId === undefined) {
+    // Without a networkId `autofill` adds no NetworkID, and Xahau refuses a transaction without one.
+    if (xahauTables) throw new PasskeyError("`definitions` are Xahau's but no `networkId` is set; pass Xahau's networkId (`NetworkPreset.networkId`)");
+    return definitions;
+  }
+  const xahauNetwork = networkId > NETWORK_ID_REQUIRED_ABOVE;
+  if (xahauNetwork !== xahauTables) {
     throw new PasskeyError(
       xahauNetwork
         ? `networkId ${networkId} is Xahau's: pass \`definitions: XAHAU_DEFINITIONS\` (from xrp-dev/xahau)`
@@ -106,8 +113,6 @@ const checkDefinitions = ({ networkId, definitions }: PasskeyAdapterOptions): De
   }
   return definitions;
 };
-
-type Credentials = Pick<CredentialsContainer, "get" | "create">;
 
 const credentialsOf = (opts: { credentials?: Credentials }) =>
   opts.credentials ?? (typeof navigator === "undefined" ? undefined : navigator.credentials);
@@ -123,21 +128,30 @@ const walletOpts = (algorithm: Algorithm, derivation?: PrfDerivation) => ({
   ...(derivation?.info ? { info: derivation.info } : {}),
 });
 
-type PkcStatics = { getClientCapabilities?: () => Promise<Record<string, boolean>>; signalUnknownCredential?: (o: { rpId: string; credentialId: string }) => Promise<void> };
+/**
+ * Identifies the PRF input and HKDF salt and info as resolved (defaults included), so a restore can tell a stored account
+ * derived with other inputs. Hashed only to keep the stored value short: the inputs are not secret.
+ */
+const derivationFingerprint = (derivation?: PrfDerivation) => {
+  const parts = [derivation?.prfInput, derivation?.salt, derivation?.info].map((part) => bytesToHex(part ?? derivationLabel()));
+  return bytesToHex(sha512Half(new TextEncoder().encode(parts.join(".")))).slice(0, 32);
+};
+
+type PublicKeyCredentialStatics = { getClientCapabilities?: () => Promise<Record<string, boolean>>; signalUnknownCredential?: (o: { rpId: string; credentialId: string }) => Promise<void> };
 // The cast: lib.dom does not declare the newer statics; each one is feature-checked before it is called.
-const pkc = () => (globalThis as { PublicKeyCredential?: PkcStatics }).PublicKeyCredential;
+const publicKeyCredentialStatics = () => (globalThis as { PublicKeyCredential?: PublicKeyCredentialStatics }).PublicKeyCredential;
 
 const prfSupportCache = new WeakMap<object, boolean>();
 
 /** The answer `prfSupported` already gave for this browser, so a click handler can use it without an `await`; `undefined` until asked once. */
 const prfSupportKnown = (): boolean | undefined => {
-  const statics = pkc();
+  const statics = publicKeyCredentialStatics();
   return statics?.getClientCapabilities ? prfSupportCache.get(statics) : true;
 };
 
 /** False only when the browser says up front that it cannot evaluate PRF; browsers without `getClientCapabilities` get the benefit of the doubt. */
 const prfSupported = async () => {
-  const statics = pkc();
+  const statics = publicKeyCredentialStatics();
   const supported = (await statics?.getClientCapabilities?.().catch(() => undefined))?.["extension:prf"] !== false;
   if (statics) prfSupportCache.set(statics, supported);
   return supported;
@@ -202,7 +216,7 @@ export const registerPasskey = async (opts: {
   credentials?: Credentials;
   algorithm?: Algorithm;
   derivation?: PrfDerivation;
-}): Promise<{ credentialId: Uint8Array; account: { address: string; secretNumbers: string[] } }> => {
+}): Promise<{ credentialId: Uint8Array; account: { address: string; secretNumbers: string[]; algorithm: Algorithm } }> => {
   const credentials = credentialsOf(opts);
   if (!credentials) throw new PasskeyError("WebAuthn is not available");
   // Why no await when the answer is cached: Safari drops the click's user activation across an await, and `create` must still run inside it.
@@ -227,13 +241,14 @@ export const registerPasskey = async (opts: {
   if (!isPublicKeyCredential(credential)) throw new PasskeyError("passkey was not created");
   const credentialId = new Uint8Array(credential.rawId);
   const rpId = opts.rp.id ?? globalThis.location?.hostname;
-  const drop = async (error: unknown): Promise<never> => {
-    if (rpId) await pkc()?.signalUnknownCredential?.({ rpId, credentialId: toBase64url(credentialId) }).catch(() => undefined);
+  const forgetCredentialAndThrow = async (error: unknown): Promise<never> => {
+    if (rpId) await publicKeyCredentialStatics()?.signalUnknownCredential?.({ rpId, credentialId: toBase64url(credentialId) }).catch(() => undefined);
     throw error;
   };
   const enabled = prfResults(credential)?.prf?.enabled === true;
-  const prf = prfFirst(credential) ?? (enabled ? (await ceremony({ ...opts, ...(opts.rp.id ? { rpId: opts.rp.id } : {}) }, credentialId).catch(drop)).prf : undefined);
-  if (!prf) return drop(new PasskeyError("this passkey or browser does not support the PRF extension; the passkey was reported unknown to the OS"));
+  const prf =
+    prfFirst(credential) ?? (enabled ? (await ceremony({ ...opts, ...(opts.rp.id ? { rpId: opts.rp.id } : {}) }, credentialId).catch(forgetCredentialAndThrow)).prf : undefined);
+  if (!prf) return forgetCredentialAndThrow(new PasskeyError("this passkey or browser does not support the PRF extension; the passkey was reported unknown to the OS"));
   try {
     const account = await Effect.runPromise(
       Effect.gen(function* () {
@@ -241,7 +256,7 @@ export const registerPasskey = async (opts: {
         return yield* Effect.gen(function* () {
           const wallet = yield* Wallet.fromEntropy(entropy, { algorithm });
           wallet.destroy();
-          return { address: wallet.address, secretNumbers: yield* toSecretNumbers(entropy) };
+          return { address: wallet.address, secretNumbers: yield* toSecretNumbers(entropy), algorithm };
         }).pipe(Effect.ensuring(Effect.sync(() => entropy.fill(0))));
       }),
     );
@@ -265,11 +280,13 @@ export class PasskeyAdapter implements WalletAdapter {
   #credentialId: Uint8Array | undefined;
   readonly #opts: PasskeyAdapterOptions;
   readonly #algorithm: Algorithm;
+  readonly #derivation: string;
 
   constructor(opts: PasskeyAdapterOptions) {
     const definitions = checkDefinitions(opts);
     this.#opts = definitions ? { ...opts, definitions } : opts;
     this.#algorithm = opts.algorithm ?? "secp256k1";
+    this.#derivation = derivationFingerprint(opts.derivation);
   }
 
   async isAvailable(): Promise<boolean> {
@@ -301,15 +318,17 @@ export class PasskeyAdapter implements WalletAdapter {
   serializeReconnectOptions(): ReconnectOptions | undefined {
     const publicKey = this.#account?.publicKey;
     if (!this.#account || !publicKey || !this.#credentialId) return undefined;
-    return { reconnect: true, address: this.#account.address, publicKey, credentialId: toBase64url(this.#credentialId), algorithm: this.#algorithm };
+    return { reconnect: true, address: this.#account.address, publicKey, credentialId: toBase64url(this.#credentialId), algorithm: this.#algorithm, derivation: this.#derivation };
   }
 
   #restore(stored: StoredAccount): AccountInfo {
-    const { address, publicKey, credentialId, algorithm } = stored;
+    const { address, publicKey, credentialId, algorithm, derivation } = stored;
     if (typeof address !== "string" || typeof publicKey !== "string" || typeof credentialId !== "string" || !address || !publicKey || !credentialId) {
       throw new PasskeyError("nothing to restore: no stored passkey account");
     }
     if (algorithm !== this.#algorithm) throw new PasskeyError(`the stored account uses ${String(algorithm)} but this adapter derives ${this.#algorithm}; create it with the same algorithm`);
+    // A session stored before the fingerprint existed has none; its next signature still refuses a different address.
+    if (derivation !== undefined && derivation !== this.#derivation) throw new PasskeyError("the stored account was derived with other `derivation` inputs than this adapter's; create it with the same derivation");
     if (this.#opts.credentialId && toBase64url(this.#opts.credentialId) !== credentialId) throw new PasskeyError("the stored account belongs to another passkey than this adapter's credentialId");
     if (!addressMatchesKey(address, publicKey)) throw new PasskeyError("the stored address is not the address of the stored public key");
     let id: Uint8Array;

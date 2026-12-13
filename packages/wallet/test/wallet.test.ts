@@ -28,6 +28,7 @@ describe("W-W01 keys from seeds", () => {
     expect(secp.address).toBe("rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh");
     const ed = await run(Wallet.fromSeed("sEdSJHS4oiAdz7w2X2ni1gFiqtbJHqE"));
     expect(ed.address).toBe("r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7");
+    expect(await run(entropyToSeed(new Uint8Array(16), "ed25519"))).toBe("sEdSJHS4oiAdz7w2X2ni1gFiqtbJHqE");
   });
   it("matches ripple-keypairs for random entropy, both algorithms", async () => {
     await fc.assert(
@@ -168,7 +169,7 @@ describe("signing refusals", () => {
   });
   it("signs an ordinary AccountSet and a Payment", async () => {
     const wallet = await run(Wallet.fromSeed("snoPBrXtMeMyMHUVTgbuqAfg1SUTb"));
-    await run(wallet.sign({ ...payment(wallet.address), TransactionType: "AccountSet", SetFlag: 8 }));
+    expect(await run(verifyTransaction((await run(wallet.sign({ ...payment(wallet.address), TransactionType: "AccountSet", SetFlag: 8 }))).tx_blob))).toBe(true);
     expect(await run(verifyTransaction((await run(wallet.sign(payment(wallet.address)))).tx_blob))).toBe(true);
   });
   it("a getter that changes between reads is signed as what was read once, never as a refused type", async () => {
@@ -219,7 +220,7 @@ describe("account binding", () => {
     expect(await run(Effect.flip(wallet.sign(other)))).toMatchObject({ reason: "bad_tx" });
     const { Account: _drop, ...bare } = payment(wallet.address);
     expect(await run(Effect.flip(wallet.sign(bare)))).toMatchObject({ reason: "bad_tx" });
-    await run(wallet.sign(other, { multisign: true }));
+    expect(await run(verifyTransaction((await run(wallet.sign(other, { multisign: true }))).tx_blob))).toBe(true);
   });
 });
 

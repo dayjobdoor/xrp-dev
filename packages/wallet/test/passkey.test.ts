@@ -2,6 +2,7 @@ import { Wallet } from "../src/effect.js";
 import { decode, hashTransaction, verifyTransaction, XRPL_DEFINITIONS } from "xrp-dev/effect/codec";
 import { XAHAU_DEFINITIONS } from "xrp-dev/xahau";
 import { ClientError } from "xrp-dev/effect";
+import { WalletError } from "../src/errors.js";
 import type { RpcClient } from "xrp-dev/effect/client";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -59,11 +60,21 @@ const payment = (account: string) =>
 
 describe("K02 unavailable environments", () => {
   it("no WebAuthn → isAvailable false; no PRF result → connect explains", async () => {
-    const noWebAuthn = new PasskeyAdapter({ network, client: fakes(PRF).seen as never });
+    const unused: RpcClient = { request: () => Effect.die(new Error("no request is expected")) };
+    const noWebAuthn = new PasskeyAdapter({ network, client: unused });
     expect(await noWebAuthn.isAvailable()).toBe(false);
     const { adapter } = fakes(undefined);
     await expect(adapter.connect()).rejects.toThrow(/PRF/);
     expect(await adapter.getAccount()).toBeNull();
+  });
+  it("a browser whose getClientCapabilities reports no PRF → isAvailable false", async () => {
+    const globals = globalThis as { PublicKeyCredential?: unknown };
+    globals.PublicKeyCredential = { getClientCapabilities: async () => ({ "extension:prf": false }) };
+    try {
+      expect(await fakes(PRF).adapter.isAvailable()).toBe(false);
+    } finally {
+      delete globals.PublicKeyCredential;
+    }
   });
 });
 
@@ -91,8 +102,8 @@ describe("K03 connect and sign", () => {
   it("registration returns the backup Secret Numbers for the same address", async () => {
     const { credentials } = fakes(PRF);
     const out = await registerPasskey({ rp: { name: "xrp-dev" }, user: { id: new Uint8Array([1]), name: "a", displayName: "a" }, credentials });
-    expect(out.account?.address).toBe(ADDRESS_FOR_PRF_9);
-    expect((await Effect.runPromise(Wallet.fromSecretNumbers(out.account!.secretNumbers))).address).toBe(ADDRESS_FOR_PRF_9);
+    expect(out.account).toMatchObject({ address: ADDRESS_FOR_PRF_9, algorithm: "secp256k1" });
+    expect((await Effect.runPromise(Wallet.fromSecretNumbers(out.account.secretNumbers))).address).toBe(ADDRESS_FOR_PRF_9);
   });
   it("wipes the PRF output of every ceremony: registration, connect, sign, and a passkey that is refused", async () => {
     const { adapter, credentials, seen } = fakes((call) => (call === 2 ? OTHER_PRF : PRF));
@@ -191,6 +202,7 @@ describe("K05 driven by the real xrpl-connect WalletManager", () => {
   });
 
   it.each([
+    ["Xahau definitions without a networkId", { definitions: XAHAU_DEFINITIONS }],
     ["Xahau networkId without definitions", { networkId: 21338 }],
     ["Xahau networkId with the XRPL's tables", { networkId: 21338, definitions: XRPL_DEFINITIONS }],
     ["XRPL networkId with Xahau's tables", { networkId: 1, definitions: XAHAU_DEFINITIONS }],
@@ -235,6 +247,28 @@ describe("page-load reconnect through the real WalletManager", () => {
     expect(await new WalletManager({ adapters: [wrong.adapter], network: "testnet", storage, logger: quiet }).reconnect()).toBeNull();
     expect(wrong.seen.get).toHaveLength(0);
     await expect(wrong.adapter.connect({ reconnect: true, address: "r", publicKey: "ED", credentialId: "AQID", algorithm: "ed25519" } as never)).rejects.toThrow(/ed25519.*secp256k1/);
+  });
+
+  it("an adapter with other derivation inputs than the stored account does not restore, and never prompts", async () => {
+    const storage = new MemoryStorageAdapter();
+    const foreign = { prfInput: new TextEncoder().encode("other-app") };
+    const first = fakes(PRF, { derivation: foreign });
+    const { address } = await new WalletManager({ adapters: [first.adapter], network: "testnet", storage, logger: quiet }).connect("xrp-dev-passkey");
+    const stored = first.adapter.serializeReconnectOptions();
+    const wrong = fakes(PRF);
+    expect(await new WalletManager({ adapters: [wrong.adapter], network: "testnet", storage, logger: quiet }).reconnect()).toBeNull();
+    expect(wrong.seen.get).toHaveLength(0);
+    await expect(wrong.adapter.connect(stored as never)).rejects.toThrow(/derivation/);
+    const same = fakes(PRF, { derivation: foreign });
+    expect((await same.adapter.connect(stored as never)).address).toBe(address);
+    expect(same.seen.get).toHaveLength(0);
+  });
+
+  it("a stored account without a derivation fingerprint (an older session) still restores", async () => {
+    const { adapter } = fakes(PRF);
+    const wallet = await Effect.runPromise(Wallet.fromPrf(PRF));
+    const restored = await adapter.connect({ reconnect: true, address: wallet.address, publicKey: wallet.publicKey, credentialId: "AQID", algorithm: "secp256k1" } as never);
+    expect(restored.address).toBe(ADDRESS_FOR_PRF_9);
   });
 
   it("a restore with missing fields fails instead of prompting; a restore without the flag prompts as usual", async () => {
@@ -368,7 +402,8 @@ describe("registerPasskey leaves no orphan passkey", () => {
     const { credentials } = store(withPrf);
     const out = await registerPasskey({ rp, user, credentials, algorithm: "ed25519" });
     expect(out.account.address).not.toBe(ADDRESS_FOR_PRF_9);
-    expect((await Effect.runPromise(Wallet.fromSecretNumbers(out.account.secretNumbers, { algorithm: "ed25519" }))).address).toBe(out.account.address);
+    expect(out.account.algorithm).toBe("ed25519");
+    expect((await Effect.runPromise(Wallet.fromSecretNumbers(out.account.secretNumbers, { algorithm: out.account.algorithm }))).address).toBe(out.account.address);
   });
 });
 
@@ -417,12 +452,12 @@ describe("every signature is its own passkey ceremony", () => {
   it("a rejected derivation never leaves the adapter half-connected", async () => {
     const first = fakes((call) => (call === 1 ? new Uint8Array(16) : PRF));
     const account = await first.adapter.connect();
-    await expect(first.adapter.connect()).rejects.toThrow();
+    await expect(first.adapter.connect()).rejects.toBeInstanceOf(WalletError);
     expect(await first.adapter.getAccount()).toEqual(account);
     expect((await first.adapter.sign(payment(account.address))).signerAddress).toBe(account.address);
 
     const fresh = fakes(new Uint8Array(16));
-    await expect(fresh.adapter.connect()).rejects.toThrow();
+    await expect(fresh.adapter.connect()).rejects.toBeInstanceOf(WalletError);
     expect(await fresh.adapter.getAccount()).toBeNull();
     await expect(fresh.adapter.signMessage("x")).rejects.toThrow(/not connected/);
   });
