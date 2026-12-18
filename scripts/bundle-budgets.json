@@ -17,5 +17,7 @@
   "wallet/effect": 165067,
   "wallet/passkey": 189747,
   "mcp/index": 260156,
-  "x402/index": 16694
+  "x402/index": 16694,
+  "mpp/server": 218055,
+  "mpp/client": 164136
 }

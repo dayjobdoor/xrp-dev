@@ -1,0 +1,143 @@
+// A rippled stand-in with a little ledger behind it, for the MPP charge tests: XRP payments move balances and spend
+// sequences, a submitted transaction is validated by the next `tx` lookup (which closes the ledger it is in), and answers come in
+// API version 1 (fields on the result) or 2 (`tx_json`, `DeliverMax`), as the request asks. Web Standard only, so the
+// workerd runner (packages/mpp/test/portability) bundles it too; `jsonRpc` is the HTTP face, `answer` serves a WebSocket.
+import { decode, hashTransaction, verifyTransaction } from "xrp-dev/codec";
+
+type Tx = Record<string, unknown>;
+interface Account {
+  balance: bigint;
+  sequence: number;
+  flags?: number;
+  transferRate?: number;
+}
+interface Record_ {
+  tx: Tx;
+  ledger: number;
+  result: string;
+  delivered: unknown;
+}
+
+const RESERVE = 1_000_000n;
+
+export const createLedger = (accounts: Record<string, Partial<Account> & { balance: bigint }>) => {
+  const state = new Map<string, Account>(Object.entries(accounts).map(([address, a]) => [address, { sequence: 1, ...a }]));
+  const txs = new Map<string, Record_>();
+  /** Every blob `submit` received, in order, applied or not. */
+  const submitted: Tx[] = [];
+  let validated = 1000;
+  /** When set, the next lookups of these hashes answer `txnNotFound` (a node that has not seen them yet). */
+  const unseen = new Map<string, number>();
+  /** The next this many `tx` lookups answer `tooBusy`. */
+  const load = { busy: 0 };
+
+  const error = (error: string, error_message: string) => ({ error, error_message });
+
+  const apply = (tx: Tx, hash: string): string => {
+    const from = state.get(String(tx.Account));
+    if (!from) return "terNO_ACCOUNT";
+    if (txs.has(hash)) return "tefALREADY";
+    if (typeof tx.Sequence !== "number" || tx.Sequence < from.sequence) return "tefPAST_SEQ";
+    if (tx.Sequence > from.sequence) return "terPRE_SEQ";
+    if (typeof tx.LastLedgerSequence === "number" && tx.LastLedgerSequence <= validated) return "tefMAX_LEDGER";
+    const fee = BigInt(String(tx.Fee));
+    from.sequence += 1;
+    from.balance -= fee;
+    let result = "tesSUCCESS";
+    const amount = tx.Amount;
+    const to = state.get(String(tx.Destination));
+    if (!to) result = "tecNO_DST";
+    else if (typeof amount === "string") {
+      if (from.balance - BigInt(amount) < RESERVE) result = "tecUNFUNDED_PAYMENT";
+      else {
+        from.balance -= BigInt(amount);
+        to.balance += BigInt(amount);
+      }
+    }
+    txs.set(hash, { tx, ledger: validated + 1, result, delivered: result === "tesSUCCESS" ? amount : undefined });
+    return result;
+  };
+
+  const txAnswer = (rec: Record_, hash: string, apiVersion: unknown) => {
+    const meta = { TransactionResult: rec.result, ...(rec.delivered === undefined ? {} : { delivered_amount: rec.delivered }) };
+    const common = { hash, ledger_index: rec.ledger, validated: rec.ledger <= validated, meta };
+    if (apiVersion !== 2) return { ...rec.tx, ...common };
+    const { Amount, ...rest } = rec.tx;
+    return { ...common, tx_json: rest.TransactionType === "Payment" ? { ...rest, DeliverMax: Amount } : rec.tx };
+  };
+
+  /** The `result` of one request, or `{ error, error_message }`. */
+  const handle = (method: string, p: Record<string, unknown> = {}): Record<string, unknown> => {
+    switch (method) {
+      case "ping":
+        return {};
+      case "server_info":
+        return { info: { build_version: "2.4.0", network_id: 1, load_factor: 1, validated_ledger: { seq: validated, base_fee_xrp: 0.00001, reserve_base_xrp: 1, reserve_inc_xrp: 0.2 } } };
+      case "server_state":
+        return { state: { load_base: 256, load_factor: 256, validated_ledger: { seq: validated, base_fee: 10, reserve_base: 1_000_000, reserve_inc: 200_000 } } };
+      case "fee":
+        return { ledger_current_index: validated + 1, drops: { base_fee: "10", median_fee: "5000", minimum_fee: "10", open_ledger_fee: "10" } };
+      case "ledger_current":
+        return { ledger_current_index: validated + 1 };
+      case "ledger":
+        return { ledger_index: validated, validated: true, ledger: { ledger_index: String(validated), close_time: 800_000_000 } };
+      case "account_info": {
+        const a = state.get(String(p.account));
+        if (!a) return error("actNotFound", "Account not found.");
+        const data = { Account: p.account, Balance: String(a.balance), Sequence: a.sequence, Flags: a.flags ?? 0, OwnerCount: 0, ...(a.transferRate ? { TransferRate: a.transferRate } : {}) };
+        return { account_data: data, ledger_current_index: validated + 1, validated: false };
+      }
+      case "account_lines":
+        return state.has(String(p.account)) ? { account: p.account, lines: [] } : error("actNotFound", "Account not found.");
+      case "submit": {
+        let tx: Tx;
+        try {
+          tx = decode(String(p.tx_blob));
+        } catch {
+          return error("invalidTransaction", "fails local checks: Invalid serialized transaction.");
+        }
+        submitted.push(tx);
+        if (!verifyTransaction(String(p.tx_blob))) return error("invalidTransaction", "fails local checks: Invalid signature.");
+        const hash = hashTransaction(String(p.tx_blob));
+        const engine_result = apply(tx, hash);
+        return { engine_result, engine_result_message: engine_result, tx_blob: p.tx_blob, tx_json: { ...tx, hash }, accepted: true, applied: !engine_result.startsWith("te") };
+      }
+      case "tx": {
+        if (load.busy > 0) {
+          load.busy -= 1;
+          return error("tooBusy", "The server is too busy to help you now.");
+        }
+        if ([...txs.values()].some((rec) => rec.ledger > validated)) validated += 1;
+        const hash = String(p.transaction).toUpperCase();
+        const misses = unseen.get(hash) ?? 0;
+        const rec = txs.get(hash);
+        if (misses > 0) unseen.set(hash, misses - 1);
+        if (!rec || misses > 0) return error("txnNotFound", "Transaction not found.");
+        return txAnswer(rec, hash, p.api_version);
+      }
+      default:
+        return error("unknownCmd", `the fake ledger does not answer ${method}`);
+    }
+  };
+
+  /** JSON-RPC over HTTP, as rippled answers it. */
+  const jsonRpc = async (request: Request): Promise<Response> => {
+    const { method, params } = (await request.json()) as { method: string; params?: Record<string, unknown>[] };
+    const result = handle(method, params?.[0]);
+    return Response.json({ result: "error" in result ? { status: "error", ...result } : { status: "success", ...result } });
+  };
+
+  /** A WebSocket message's reply, as rippled answers it. */
+  const answer = (message: string): string => {
+    const { id, command, ...params } = JSON.parse(message) as { id: unknown; command: string } & Record<string, unknown>;
+    const result = handle(command, params);
+    return JSON.stringify("error" in result ? { id, type: "response", status: "error", ...result, request: { command } } : { id, type: "response", status: "success", result });
+  };
+
+  /** A transaction validated `age` ledgers ago, as if paid outside this test's flow. */
+  const record = (tx: Tx, hash: string, age = 0) => txs.set(hash.toUpperCase(), { tx, ledger: validated - age, result: "tesSUCCESS", delivered: tx.Amount });
+
+  return { handle, jsonRpc, answer, record, state, submitted, txs, unseen, load };
+};
+
+export type FakeLedger = ReturnType<typeof createLedger>;

@@ -10,14 +10,14 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
-// The four sources ship as one version: the bin inlines mcp's, wallet depends on core's, and `publish.yml` reads core's alone.
-const versions = await Promise.all(["core", "wallet", "mcp", "x402"].map(async (dir) => [dir, (await Bun.file(join(ROOT, "packages", dir, "package.json")).json()).version as string] as const));
+// The five sources ship as one version: the bin inlines mcp's, wallet depends on core's, and `publish.yml` reads core's alone.
+const versions = await Promise.all(["core", "wallet", "mcp", "x402", "mpp"].map(async (dir) => [dir, (await Bun.file(join(ROOT, "packages", dir, "package.json")).json()).version as string] as const));
 if (new Set(versions.map(([, v]) => v)).size !== 1) throw new Error(`packages/*/package.json versions differ: ${versions.map(([d, v]) => `${d} ${v}`).join(", ")}`);
 // Peers the consumer must provide (optional ones included, so every entry point resolves its types), at the
 // versions this repo tests with. Why not a range: it would re-resolve on every run, so a new upstream release
 // could break, or compromise, a publish. node_modules is what bun.lock pins.
 const locked = async (name: string) => (await Bun.file(join(ROOT, "node_modules", name, "package.json")).json()).version as string;
-const PEERS = await Promise.all(["xrpl", "xrpl-connect", "hono"].map(async (name) => `${name}@${await locked(name)}`));
+const PEERS = await Promise.all(["xrpl", "xrpl-connect", "hono", "mppx"].map(async (name) => `${name}@${await locked(name)}`));
 // `effect` is a dependency of xrp-dev, so it must arrive with the tarball and is not added by hand; the override only
 // pins it to the locked version, for the same reason as the peers.
 const EFFECT = await locked("effect");

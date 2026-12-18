@@ -19,8 +19,9 @@ const ENTRIES = Object.values(exportsMap).flatMap((target) => {
 });
 // secp256k1's group order: the curve is in a bundle exactly when this constant is.
 const SECP256K1_ORDER = /fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141/i;
-// Entries that must stay curve-free: the clients only need `encode` and `decode` of the codec; `name` and the x402 gate never sign.
-const CURVE_FREE = ["client", "effect/client", "name", "x402/index"];
+// Entries that must stay curve-free: the clients only need `encode` and `decode` of the codec; `name`, the x402 gate and the
+// MPP client never sign (the client's wallet does). The MPP server verifies a blob's signature, so it is not on the list.
+const CURVE_FREE = ["client", "effect/client", "name", "x402/index", "mpp/client"];
 
 if (!existsSync(DIST)) throw new Error("packages/core/dist is missing: run `bun run build` first");
 

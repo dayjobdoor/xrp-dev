@@ -1,0 +1,404 @@
+// The server side of the `xrpl` charge (draft-xrpl-charge-00): issues the challenge, then verifies a credential against the
+// ledger, in the order section 9 sets (local checks before any request to the node), and answers with a receipt.
+import { Errors, Method, Receipt, type Store } from "mppx";
+import { isValidClassicAddress } from "xrp-dev/address";
+import { Client, ClientError, PUBLIC_RPC_URLS, submit, type Network } from "xrp-dev/client";
+import { decode, hashTransaction, verifyTransaction } from "xrp-dev/codec";
+import { addressFromDid, charge as method, compareDecimal, invoiceIdFor, parseCurrency, serializeCurrency, type Currency } from "./method.js";
+
+export { didFor, invoiceIdFor, type Currency, type IssuedCurrency, type MptCurrency } from "./method.js";
+
+export interface ChargeParameters {
+  /** The account every payment goes to. Server configuration only: a caller that could choose it would pay itself. */
+  recipient: string;
+  /** The ledger this server settles on; it goes into every challenge. */
+  network: Network;
+  /**
+   * Remembers answered challenges and settled transaction hashes. It must be shared by every process that serves the
+   * realm and outlive a restart: a store that forgets re-opens every window it closed. `Store.memory()` is for one process.
+   */
+  store: Store.AtomicStore;
+  /** What the routes charge in. Default `"XRP"` (amounts in drops). */
+  currency?: Currency;
+  /** The node, `https://` (JSON-RPC) or `wss://`. Default the public node of `network`. */
+  rpcUrl?: string;
+  /** Allows a plaintext `http://` or `ws://` node that is not on loopback. Settlement rests on this connection. */
+  allowInsecureTransport?: boolean;
+  /** Accepts a hash credential whose Payment carries no `InvoiceID`. Then any earlier payment with the same terms passes. */
+  allowUnboundPushMode?: boolean;
+  /** Validated ledgers the payment's ledger must be buried under, its own included. Default 1. */
+  minLedgerConfirmations?: number;
+  /** Longest `expires` window this server issues, in ms; bounds how old a hash credential's payment may be. Default 300000. */
+  maxChallengeLifetime?: number;
+  /** How long one verification waits for the ledger, in ms. Default 60000. */
+  pollTimeout?: number;
+  /** Time between looks at the ledger, in ms. Default 1000. */
+  pollInterval?: number;
+}
+
+/** What a settled charge adds to the base receipt: the hash (also the `reference`) and the validated ledger it is in. */
+export interface XrplReceiptFields {
+  txHash: string;
+  ledgerIndex: number;
+}
+
+const LEDGER_INTERVAL_MS = 4_000;
+// Ledgers of slack for clock drift and close-time jitter when a deadline in time becomes one in ledgers.
+const SLACK_LEDGERS = 4;
+const RETENTION_SKEW_MS = 60_000;
+const TF_PARTIAL_PAYMENT = 0x0002_0000;
+// A hash the node has never seen is asked about this many more times, for propagation, and then refused: anyone can make
+// up hashes, and each one would otherwise hold a request open for the whole poll budget.
+const PUSH_NOT_FOUND_RETRIES = 2;
+// `ClientError` keeps rippled's message ("Transaction not found."), not its error code.
+const NOT_FOUND = /txnNotFound|not found/i;
+
+// A busy node, a dropped connection or a cut answer says nothing about the payment: asking again may work.
+const transient = (e: unknown): e is ClientError => e instanceof ClientError && e.reason !== "aborted" && e.reason !== "bad_input";
+
+// Ledger results in the vocabulary of the draft's Failure Handling: an error never carries the raw result.
+const RESULTS: Record<string, [code: string, detail: string]> = {
+  tecUNFUNDED_PAYMENT: ["INSUFFICIENT_BALANCE", "the sender cannot cover the amount plus its reserve"],
+  tecNO_DST: ["RECIPIENT_NOT_FOUND", "the destination account does not exist"],
+  tecPATH_DRY: ["PAYMENT_PATH_FAILED", "no path can deliver the issued currency: usually the recipient holds no trustline to the issuer, a trustline or the issuer is frozen, or the issuer does not allow rippling"],
+  tecPATH_PARTIAL: ["PAYMENT_PATH_FAILED", "the path cannot deliver the full amount"],
+  tecNO_LINE: ["MISSING_TRUSTLINE", "there is no trustline for the issued currency"],
+  tecNO_AUTH: ["TRUSTLINE_NOT_AUTHORIZED", "the trustline is not authorized"],
+  tecFROZEN: ["TRUSTLINE_FROZEN", "the trustline or the issuer is frozen"],
+  tecMPT_NOT_AUTHORIZED: ["MPT_NOT_AUTHORIZED", "the holder is not authorized for the MPT"],
+  tecMPT_LOCKED: ["MPT_LOCKED", "the MPT holding is locked"],
+  tecINSUFFICIENT_RESERVE: ["INSUFFICIENT_RESERVE", "the reserve requirement is not met"],
+  tecINSUFF_FEE: ["INSUFFICIENT_FEE", "the fee is below the current minimum"],
+  terINSUF_FEE_B: ["INSUFFICIENT_FEE", "the fee is below the current minimum"],
+  tefPAST_SEQ: ["SUBMISSION_FAILED", "the sequence is spent: the blob was already submitted"],
+  tefALREADY: ["SUBMISSION_FAILED", "the blob was already submitted"],
+  tefBAD_AUTH: ["INVALID_SIGNATURE", "the signing key is not valid for the account"],
+  tefMASTER_DISABLED: ["INVALID_SIGNATURE", "the signing key is not valid for the account"],
+  temBAD_AMOUNT: ["INVALID_AMOUNT", "the amount is malformed or zero"],
+  // The cause depends on the account's settings, which the result does not carry; an MPT payment narrows it below.
+  tecNO_PERMISSION: ["DESTINATION_PERMISSION_DENIED", "the destination refused the payment; the usual cause is deposit authorization on the recipient"],
+};
+
+const fail = (code: string, detail: string) => new Errors.VerificationFailedError({ reason: `[${code}] ${detail}` });
+
+const isRecord = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
+
+/** The Payment fields verification compares, read from a decoded blob or a node's answer. */
+interface Payment {
+  TransactionType: unknown;
+  Account: unknown;
+  Destination: unknown;
+  /** `Amount`, or `DeliverMax` as API version 2 names it. An upper bound: `delivered_amount` says what arrived. */
+  Amount: unknown;
+  Flags: unknown;
+  InvoiceID: unknown;
+  DestinationTag: unknown;
+  SourceTag: unknown;
+  LastLedgerSequence: unknown;
+}
+
+const readPayment = (tx: Record<string, unknown>): Payment => ({
+  TransactionType: tx.TransactionType,
+  Account: tx.Account,
+  Destination: tx.Destination,
+  Amount: tx.Amount ?? tx.DeliverMax,
+  Flags: tx.Flags ?? 0,
+  InvoiceID: tx.InvoiceID,
+  DestinationTag: tx.DestinationTag,
+  SourceTag: tx.SourceTag,
+  LastLedgerSequence: tx.LastLedgerSequence,
+});
+
+/** What the challenge says the Payment must be. */
+interface Terms {
+  amount: string;
+  asset: Currency;
+  recipient: string;
+  sender: string;
+  invoiceId: string;
+  invoiceIdRequired: boolean;
+  destinationTag: number | undefined;
+  sourceTag: number | undefined;
+}
+
+const sameHex = (a: unknown, b: string) => typeof a === "string" && a.toUpperCase() === b.toUpperCase();
+
+const delivers = (amount: unknown, asset: Currency, value: string): boolean => {
+  if (asset === "XRP") return typeof amount === "string" && compareDecimal(amount, value) === 0;
+  if (!isRecord(amount) || typeof amount.value !== "string" || compareDecimal(amount.value, value) !== 0) return false;
+  if ("mpt_issuance_id" in asset) return sameHex(amount.mpt_issuance_id, asset.mpt_issuance_id);
+  // A 3-character code is case-sensitive on the ledger ("usd" is not "USD"); a 40-digit one is hex.
+  const sameCode = asset.currency.length === 40 ? sameHex(amount.currency, asset.currency) : amount.currency === asset.currency;
+  return sameCode && amount.issuer === asset.issuer;
+};
+
+/** Section 9.3 and 9.4, against a decoded blob (no `delivered`) or the ledger's record of the transaction. */
+const checkPayment = (tx: Payment, terms: Terms, delivered?: unknown): void => {
+  if (tx.TransactionType !== "Payment") throw fail("SUBMISSION_FAILED", "the transaction is not a Payment");
+  if (typeof tx.Flags !== "number" || (tx.Flags & TF_PARTIAL_PAYMENT) !== 0) throw fail("SUBMISSION_FAILED", "a partial payment (tfPartialPayment) is not accepted");
+  if (tx.Account !== terms.sender) throw fail("SOURCE_MISMATCH", `the payment is not from ${terms.sender}, the account the credential's source names`);
+  if (tx.InvoiceID === undefined) {
+    if (terms.invoiceIdRequired) throw fail("SUBMISSION_FAILED", `the payment carries no InvoiceID; set it to ${terms.invoiceId} to bind it to this challenge`);
+  } else if (!sameHex(tx.InvoiceID, terms.invoiceId)) {
+    throw fail("SUBMISSION_FAILED", `the payment's InvoiceID is not ${terms.invoiceId}`);
+  }
+  if (terms.destinationTag !== undefined && tx.DestinationTag !== terms.destinationTag) throw fail("SUBMISSION_FAILED", `the payment does not carry DestinationTag ${terms.destinationTag}`);
+  if (terms.sourceTag !== undefined && tx.SourceTag !== terms.sourceTag) throw fail("SUBMISSION_FAILED", `the payment does not carry SourceTag ${terms.sourceTag}`);
+  if (tx.Destination !== terms.recipient) throw fail("RECIPIENT_MISMATCH", `the payment does not go to ${terms.recipient}`);
+  if (!delivers(delivered ?? tx.Amount, terms.asset, terms.amount)) throw fail("AMOUNT_MISMATCH", `the payment does not deliver ${terms.amount} of ${serializeCurrency(terms.asset)}`);
+};
+
+const ledgerFailure = (result: unknown, tx: Payment | undefined): Errors.VerificationFailedError => {
+  if (result === "tecNO_PERMISSION" && isRecord(tx?.Amount) && "mpt_issuance_id" in tx.Amount) return fail("MPT_NOT_AUTHORIZED", "the holder is not authorized for the MPT");
+  const [code, detail] = (typeof result === "string" && RESULTS[result]) || ["SUBMISSION_FAILED", "the ledger did not apply the payment"];
+  return fail(code, detail);
+};
+
+const PRICED = ["amount", "currency", "recipient"] as const;
+const BINDING = ["invoiceId", "destinationTag", "sourceTag"] as const;
+
+/** Section 13.7: the terms about to be verified are the ones this route charges. A term the route leaves unset is no demand. */
+const matchRoute = (terms: Record<string, unknown>, route: Record<string, unknown>): void => {
+  for (const field of PRICED) {
+    if (route[field] !== undefined && route[field] !== terms[field]) throw fail(field === "amount" ? "AMOUNT_MISMATCH" : "SUBMISSION_FAILED", `the challenge's ${field} is not this route's`);
+  }
+  const want = isRecord(route.methodDetails) ? route.methodDetails : {};
+  const got = isRecord(terms.methodDetails) ? terms.methodDetails : {};
+  for (const key of BINDING) {
+    const expected = want[key];
+    if (expected === undefined) continue;
+    if (key === "invoiceId" ? !(typeof expected === "string" && sameHex(got[key], expected)) : got[key] !== expected) throw fail("SUBMISSION_FAILED", `the challenge's ${key} is not this route's`);
+  }
+};
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+const assertSecureUrl = (rpcUrl: string, allowInsecure: boolean): void => {
+  const url = new URL(rpcUrl);
+  if (url.protocol === "https:" || url.protocol === "wss:" || allowInsecure) return;
+  if (["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) return;
+  throw new Error(`rpcUrl ${url.protocol}// is not encrypted, and settlement rests on what this node says: use https:// or wss://, or set allowInsecureTransport`);
+};
+
+/**
+ * The `xrpl` method's `charge` for `Mppx.create({ methods: [...] })` of `mppx/server`. A route then charges with
+ * `mppx.charge({ amount })` (drops for XRP) or `mppx["xrpl/charge"]`. Throws at construction on an invalid recipient,
+ * currency or node URL.
+ */
+export const charge = (parameters: ChargeParameters) => {
+  const {
+    recipient,
+    network,
+    store,
+    allowInsecureTransport = false,
+    allowUnboundPushMode = false,
+    minLedgerConfirmations = 1,
+    maxChallengeLifetime = 300_000,
+    pollTimeout = 60_000,
+    pollInterval = 1_000,
+  } = parameters;
+  if (!isValidClassicAddress(recipient)) throw new Error(`recipient is not a classic address: ${recipient}`);
+  const currency = serializeCurrency(parameters.currency ?? "XRP");
+  const rpcUrl = parameters.rpcUrl ?? PUBLIC_RPC_URLS[network];
+  assertSecureUrl(rpcUrl, allowInsecureTransport);
+  // xrpl-mpp-sdk's key layout and record shapes, so the two implementations can share one store during a migration.
+  const keys = { challenge: (id: string) => `xrpl:${network}:challenge:${id}`, tx: (hash: string) => `xrpl:${network}:tx:${hash.toUpperCase()}` };
+
+  // The record carries its own deadline because the store has no TTL that every backend honours: a lapsed record is
+  // overwritten in the same compare-and-set. `owner` lets this verification release only what it claimed.
+  const claim = (key: string, value: Record<string, unknown>, retentionMs: number, owner: string) =>
+    store.update(key, (current): Store.Change<unknown, boolean> => {
+      const now = Date.now();
+      if (current !== null && !(isRecord(current) && typeof current.expiresAt === "number" && current.expiresAt <= now)) return { op: "noop", result: false };
+      return { op: "set", value: { ...value, owner, expiresAt: now + retentionMs }, result: true };
+    });
+  const release = (key: string, owner: string) =>
+    store.update(key, (current): Store.Change<unknown, undefined> => (isRecord(current) && current.owner === owner ? { op: "delete", result: undefined } : { op: "noop", result: undefined }));
+
+  const ledgerIndex = async (node: Client, which: "current" | "validated"): Promise<number> => {
+    const r = which === "current" ? await node.request("ledger_current") : await node.request("ledger", { ledger_index: "validated" });
+    const index = isRecord(r) ? (which === "current" ? r.ledger_current_index : r.ledger_index) : undefined;
+    if (typeof index !== "number") throw fail("SUBMISSION_FAILED", `the node reported no ${which} ledger index`);
+    return index;
+  };
+
+  /** A LastLedgerSequence that lets the transaction land after `expires` would let an intercepted blob outlive the challenge. */
+  const checkLastLedger = async (node: Client, lastLedger: unknown, expiresMs: number): Promise<void> => {
+    if (lastLedger === undefined) return;
+    const left = expiresMs - Date.now();
+    if (left <= LEDGER_INTERVAL_MS) throw fail("SUBMISSION_FAILED", "the challenge expires before another ledger closes");
+    const cap = (await ledgerIndex(node, "current")) + Math.ceil(left / LEDGER_INTERVAL_MS) + SLACK_LEDGERS;
+    if (typeof lastLedger !== "number" || lastLedger > cap) throw fail("SUBMISSION_FAILED", `LastLedgerSequence lets the transaction land after the challenge expires (cap ${cap})`);
+  };
+
+  /** Section 9.6, for a hash: a payment validated before the challenge could have been issued is no proof of it. */
+  const checkAge = async (node: Client, txLedger: number, expiresMs: number): Promise<void> => {
+    const issuedNotBefore = expiresMs - maxChallengeLifetime;
+    const now = Date.now();
+    // An `expires` window longer than maxChallengeLifetime gives no lower bound; refusing would refuse every payment.
+    if (issuedNotBefore > now) return;
+    const earliest = (await ledgerIndex(node, "current")) - Math.ceil((now - issuedNotBefore) / LEDGER_INTERVAL_MS) - SLACK_LEDGERS;
+    if (txLedger < earliest) throw fail("SUBMISSION_FAILED", "the payment was validated before this challenge was issued");
+  };
+
+  /** Waits until the transaction is in a validated ledger, buried deep enough, and succeeded there. */
+  const awaitValidated = async (node: Client, hash: string, pull: Payment | undefined) => {
+    const deadline = Date.now() + pollTimeout;
+    let misses = 0;
+    for (;;) {
+      try {
+        // Read first, so a transaction validated in between is not reported past its LastLedgerSequence.
+        const validated = pull ? await ledgerIndex(node, "validated") : undefined;
+        const found = await node.request("tx", { transaction: hash }).catch((e: unknown) => {
+          if (!(e instanceof ClientError && e.reason === "rippled_error" && NOT_FOUND.test(e.message))) throw e;
+          // A submitted blob can lag behind in a node's database: only its LastLedgerSequence ends the wait.
+          if (!pull && ++misses > PUSH_NOT_FOUND_RETRIES) throw fail("SUBMISSION_FAILED", `the node does not know transaction ${hash}`);
+          return undefined;
+        });
+        if (isRecord(found) && found.validated === true) {
+          const meta = isRecord(found.meta) ? found.meta : isRecord(found.metaData) ? found.metaData : {};
+          const tx = isRecord(found.tx_json) ? found.tx_json : found;
+          if (meta.TransactionResult !== "tesSUCCESS") throw ledgerFailure(meta.TransactionResult, readPayment(tx));
+          if (typeof found.ledger_index !== "number") throw fail("SUBMISSION_FAILED", "the node reported a validated transaction without its ledger index");
+          if (minLedgerConfirmations <= 1 || (await ledgerIndex(node, "validated")) - found.ledger_index + 1 >= minLedgerConfirmations) {
+            return { tx: readPayment(tx), delivered: meta.delivered_amount, ledgerIndex: found.ledger_index };
+          }
+        } else if (pull && validated !== undefined && typeof pull.LastLedgerSequence === "number" && validated > pull.LastLedgerSequence) {
+          throw fail("SUBMISSION_FAILED", "the validated ledger passed the transaction's LastLedgerSequence without it");
+        }
+      } catch (e) {
+        if (!transient(e)) throw e;
+      }
+      if (Date.now() + pollInterval > deadline) throw fail("SUBMISSION_FAILED", `transaction ${hash} was not validated within ${pollTimeout} ms; it may still settle`);
+      await sleep(pollInterval);
+    }
+  };
+
+  type Context = Method.VerifyContext<typeof method>;
+
+  /** Section 9 up to the first request to the node. Changes nothing, so it is all of `validate`. */
+  const check = ({ credential, request: route }: Context) => {
+    const { challenge, payload } = credential;
+    const terms = challenge.request;
+    matchRoute(terms, route);
+    const expiresMs = challenge.expires === undefined ? Number.NaN : Date.parse(challenge.expires);
+    if (!(expiresMs > Date.now())) throw new Errors.InvalidChallengeError({ id: challenge.id, reason: "the challenge has no expires or has expired" });
+    const sender = addressFromDid(credential.source);
+    if (sender === undefined) throw new Errors.MalformedCredentialError({ reason: "the credential's source must be did:pkh:xrpl:{network}:{address}" });
+    let asset: Currency;
+    try {
+      asset = parseCurrency(terms.currency);
+    } catch (e) {
+      throw fail("SUBMISSION_FAILED", e instanceof Error ? e.message : String(e));
+    }
+    const explicitInvoiceId = terms.methodDetails?.invoiceId;
+    const checks: Terms = {
+      amount: terms.amount,
+      asset,
+      recipient: terms.recipient,
+      sender,
+      invoiceId: explicitInvoiceId ?? invoiceIdFor(challenge.id),
+      // A hash has no sequence to protect it, so the binding is all that ties it to this challenge.
+      invoiceIdRequired: (payload.type === "hash" && !allowUnboundPushMode) || explicitInvoiceId !== undefined,
+      destinationTag: terms.methodDetails?.destinationTag,
+      sourceTag: terms.methodDetails?.sourceTag,
+    };
+    if (payload.type === "hash") return { checks, expiresMs, hash: payload.hash.toUpperCase(), pull: undefined };
+    // A blob is checked before anything is claimed or sent, so a wrong one costs the payer nothing.
+    let decoded: Record<string, unknown>;
+    try {
+      decoded = decode(payload.blob);
+    } catch {
+      throw new Errors.MalformedCredentialError({ reason: "the blob is not a serialized transaction" });
+    }
+    // The node would refuse a bad signature as an RPC error, not a payment failure, and only after the claims.
+    if (!verifyTransaction(payload.blob)) throw fail("INVALID_SIGNATURE", "the blob's signature does not verify");
+    const pull = { tx: readPayment(decoded), blob: payload.blob };
+    checkPayment(pull.tx, checks);
+    return { checks, expiresMs, hash: hashTransaction(payload.blob), pull };
+  };
+
+  /** Claims the challenge and the transaction, submits a blob, waits for the ledger and checks what it recorded. */
+  const settle = async (challenge: Context["credential"]["challenge"], { checks, expiresMs, hash, pull }: ReturnType<typeof check>) => {
+    const retentionMs = expiresMs - Date.now() + pollTimeout + RETENTION_SKEW_MS;
+    const owner = crypto.randomUUID();
+    const challengeKey = keys.challenge(challenge.id);
+    const txKey = keys.tx(hash);
+    if (!(await claim(challengeKey, { usedAt: new Date().toISOString() }, retentionMs, owner))) throw new Errors.CredentialReplayedError({ reason: "[REPLAY_DETECTED] this challenge was already answered" });
+    if (!(await claim(txKey, { status: "pending", startedAt: Date.now() }, retentionMs, owner))) {
+      await release(challengeKey, owner);
+      // The challenge itself is unspent, so this is no `invalid-challenge`.
+      throw fail("REPLAY_DETECTED", "this transaction already paid for a challenge");
+    }
+
+    const node = new Client(rpcUrl);
+    let submitted = false;
+    try {
+      if (pull) {
+        await checkLastLedger(node, pull.tx.LastLedgerSequence, expiresMs);
+        let sent;
+        try {
+          sent = await submit(node, pull.blob);
+        } catch (e) {
+          // The node refused the request itself: nothing was applied.
+          if (e instanceof ClientError && e.reason === "rippled_error") throw fail("SUBMISSION_FAILED", "the node refused the blob");
+          throw e;
+        }
+        // A `tem`, `tef` or `tel` answer is final and nothing was applied; `tefPAST_SEQ` among them is how the ledger
+        // itself stops a replayed blob, even when the store has lost its record. Any other answer (`tes`, `tec`, `ter`)
+        // is provisional, so the validated ledger decides.
+        if (/^te[mfl]/.test(sent.engine_result)) throw ledgerFailure(sent.engine_result, pull.tx);
+        submitted = true;
+      }
+      const settled = await awaitValidated(node, hash, pull?.tx);
+      // A hash's LastLedgerSequence is spent once it is validated, and its binding ties it to this challenge alone.
+      if (!pull) await checkAge(node, settled.ledgerIndex, expiresMs);
+      // Again against what the ledger recorded, which alone has `delivered_amount`.
+      checkPayment(settled.tx, checks, settled.delivered);
+      // The record carries its own `expiresAt`; a backend TTL would wrap it in a shape xrpl-mpp-sdk does not read.
+      await store.put(txKey, { status: "confirmed", usedAt: new Date().toISOString(), expiresAt: Date.now() + retentionMs });
+      return Receipt.from({
+        method: "xrpl",
+        reference: hash,
+        status: "success",
+        timestamp: new Date().toISOString(),
+        ...(challenge.request.externalId === undefined ? {} : { externalId: challenge.request.externalId }),
+        txHash: hash,
+        ledgerIndex: settled.ledgerIndex,
+      });
+    } catch (e) {
+      // Nothing was sent, or the payment is the client's own on the ledger: the claims go, so the credential can be
+      // presented again. A submitted blob keeps them, since it may still settle.
+      if (!submitted) await Promise.all([release(challengeKey, owner), release(txKey, owner)]);
+      throw e;
+    } finally {
+      await node.disconnect();
+    }
+  };
+
+  // Spelled out: mppx cannot infer `defaults` from the options, and without it every route would have to repeat them.
+  return Method.toServer<typeof method, { currency: string; recipient: string }>(method, {
+    defaults: { currency, recipient },
+    request: ({ request }) => ({
+      ...request,
+      // `reference` keeps two challenges with the same content apart, as xrpl-mpp-sdk does: the id is the single-use key.
+      methodDetails: { ...request.methodDetails, reference: crypto.randomUUID(), network },
+    }),
+    async validate(context) {
+      const { credential } = context;
+      const { checks, pull } = check(context);
+      return {
+        challenge: credential.challenge,
+        credential,
+        details: {},
+        intent: method.intent,
+        method: method.name,
+        // Only a signed blob proves its payer here; a hash's payer is the credential's word until the ledger is asked.
+        ...(pull ? { payer: checks.sender } : {}),
+        request: credential.challenge.request,
+        ...(credential.source === undefined ? {} : { source: credential.source }),
+      };
+    },
+    broadcast: async (context) => settle(context.credential.challenge, check(context)),
+  });
+};

@@ -1,5 +1,5 @@
 # Keyless npm release (npm trusted publishing over OIDC: no NPM_TOKEN anywhere). Only core ships, as `xrp-dev`
-# (wallet, mcp and x402 are private and copied into its dist). Release = bump "version" in all four
+# (wallet, mcp, x402 and mpp are private and copied into its dist). Release = bump "version" in all five
 # packages/*/package.json (they must match), add its CHANGELOG.md heading, push to main. The `plan` job publishes
 # only when npm does not have that exact version yet, so re-runs and ordinary pushes are no-ops. The `npm-publish`
 # environment's required reviewers gate the publish job, after the tests passed.

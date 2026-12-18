@@ -2,11 +2,11 @@
   "name": "xrp-dev-workspace",
   "private": true,
   "type": "module",
-  "workspaces": ["packages/core", "packages/wallet", "packages/mcp", "packages/x402"],
+  "workspaces": ["packages/core", "packages/wallet", "packages/mcp", "packages/x402", "packages/mpp"],
   "scripts": {
-    "build": "bun run --cwd packages/core build && bun run --cwd packages/wallet build && bun run --cwd packages/mcp build && bun run --cwd packages/x402 build && bun packages/core/scripts/assemble.ts",
+    "build": "bun run --cwd packages/core build && bun run --cwd packages/wallet build && bun run --cwd packages/mcp build && bun run --cwd packages/x402 build && bun run --cwd packages/mpp build && bun packages/core/scripts/assemble.ts",
     "lint": "vp lint -c .oxlintrc.json --deny-warnings packages scripts test",
-    "typecheck": "bun run build && for p in test scripts packages/core packages/core/test packages/wallet packages/wallet/test packages/mcp packages/mcp/test packages/x402 packages/x402/test; do tsc --noEmit -p $p || exit 1; done",
+    "typecheck": "bun run build && for p in test scripts packages/core packages/core/test packages/wallet packages/wallet/test packages/mcp packages/mcp/test packages/x402 packages/x402/test packages/mpp packages/mpp/test; do tsc --noEmit -p $p || exit 1; done",
     "test": "bun run build && bun run --filter './packages/*' test",
     "test:bun": "bun run build && bun test --timeout 60000 packages/core/test packages/wallet/test test",
     "check": "bun scripts/check-bundles.ts && bun scripts/check-packages.ts",
@@ -17,7 +17,8 @@
     "@types/node": "26.6.12",
     "typescript": "^7.0.2",
     "vite": "catalog:",
-    "vite-plus": "catalog:"
+    "vite-plus": "catalog:",
+    "xrpl-mpp-sdk": "0.1.0-beta.4"
   },
   "catalog": {
     "vite": "npm:@voidzero-dev/vite-plus-core@8.4.2000",

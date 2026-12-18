@@ -7,10 +7,10 @@ import { jest } from "bun:test";
 jest.setTimeout(60_000);
 
 // Tests and snippets reach `xrp-dev/*` through packages/core/dist. Missing pieces make a run fail for a reason that is not the
-// change (`Cannot find module xrp-dev/wallet`); an old dist makes it test old code. The root `bun run build` makes all four.
+// change (`Cannot find module xrp-dev/wallet`); an old dist makes it test old code. The root `bun run build` makes all five.
 const root = resolve(import.meta.dir, "..");
 const dist = join(root, "packages/core/dist");
-const parts: [name: string, dist: string][] = [["core", "index.js"], ["wallet", "wallet/index.js"], ["mcp", "mcp/index.js"], ["x402", "x402/index.js"]];
+const parts: [name: string, dist: string][] = [["core", "index.js"], ["wallet", "wallet/index.js"], ["mcp", "mcp/index.js"], ["x402", "x402/index.js"], ["mpp", "mpp/server.js"]];
 
 const newest = (dir: string): number =>
   readdirSync(dir, { withFileTypes: true }).reduce((m, e) => Math.max(m, e.isDirectory() ? newest(join(dir, e.name)) : statSync(join(dir, e.name)).mtimeMs), 0);

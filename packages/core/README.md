@@ -44,6 +44,7 @@ bun add xrp-dev   # or: npm i xrp-dev
 | `xrp-dev/passkey` | xrpl-connect passkey adapter. Needs the optional `xrpl` and `xrpl-connect` peers, types only |
 | `xrp-dev/mcp` | tool registry and JSON-RPC handler. Bin: `xrp-dev-mcp` |
 | `xrp-dev/x402` | Hono gate for x402 v2 exact payments on XRPL (`requirePayment`). Needs the optional `hono` peer |
+| `xrp-dev/mpp/server`, `xrp-dev/mpp/client` | the MPP `xrpl` charge for mppx: `charge` takes a payment of XRP, an issued currency or an MPT per request; see [MPP `xrpl` charge](#mpp-xrpl-charge-xrp-devmppserver-xrp-devmppclient). Needs the optional `mppx` peer |
 
 The first five entries re-export their own error class (`CryptoError`, `AddressError`, `CodecError`, `ClientError`), so importing one is enough to catch and narrow its errors. `xrp-dev/wallet` throws `WalletError`.
 
@@ -242,5 +243,40 @@ type InvoiceStore = {
 A store shared by several processes **must implement `claim`**. It is an atomic test-and-set: the first caller for an id gets `true`, every other caller gets `false` until the claim is released or its TTL ends. With Redis that is `SET claim:<id> 1 NX EX <ttlSeconds>`. The gate passes the invoice's TTL (`invoiceTtlSeconds`) as `ttlSeconds`. It calls it for each paid request, in addition to its in-process lock, and answers `409 payment_in_progress` when it returns `false`. Without `claim`, two processes can both verify, produce and deliver the same payment.
 
 Implement `release` too (`DEL claim:<id>`): the gate calls it when the request ends, so a failed attempt can be retried at once instead of after the claim's TTL. A claim also ends with `consume`. After a settlement whose outcome is unknown the gate does not call `release`: the claim stays for the whole invoice TTL, so a different signed payment for the same invoice cannot settle again. A store without `claim` cannot hold it.
+
+## MPP `xrpl` charge (`xrp-dev/mpp/server`, `xrp-dev/mpp/client`)
+
+The `xrpl` payment method of [MPP](https://mpp.dev/payment-methods/xrpl/charge), `charge` intent, for [mppx](https://github.com/wevm/mppx): one XRP Ledger `Payment` per paid request, in XRP, an issued currency or an MPT. It follows [draft-xrpl-charge-00](https://paymentauth.org/draft-xrpl-charge-00.html) and speaks the wire format of [`xrpl-mpp-sdk`](https://github.com/ripple/xrpl-mpp-sdk) (tested against 0.1.0-beta.4 in both directions), so either side may be the other implementation. It needs no xrpl.js and runs on Cloudflare Workers without `nodejs_compat`. Install `mppx` (`^0.22.14`) yourself.
+
+```ts
+import { Mppx, Store } from "mppx/server";
+import { charge } from "xrp-dev/mpp/server";
+
+const mppx = Mppx.create({
+  methods: [charge({ recipient: "rYourAddress...", network: "mainnet", store: Store.memory() })],
+  secretKey: env.MPP_SECRET_KEY,
+});
+
+const result = await mppx.charge({ amount: "1000000" })(request); // 1 XRP, in drops
+if (result.status === 402) return result.challenge;
+return result.withReceipt(Response.json({ data: "paid" }));
+```
+
+```ts
+import { Fetch } from "mppx/client";
+import { charge } from "xrp-dev/mpp/client";
+import { Wallet } from "xrp-dev/wallet";
+
+const pay = Fetch.from({ methods: [charge({ wallet: Wallet.fromSeed(seed), network: "mainnet", maxAmount: "2000000" })] });
+const res = await pay("https://api.example.com/paid");
+```
+
+- **Pull (default) and push.** The client signs and sends the blob, and the server submits it; a refused payer has spent nothing. With `mode: "push"` (or `context: { mode: "push" }` on one request) the client submits and sends the hash. Either way the server answers only once the payment is in a validated ledger (`minLedgerConfirmations`, default 1), and the receipt carries `txHash` (also the `reference`) and `ledgerIndex`.
+- **What the server checks**, before it sends anything to the node: the challenge is this route's (amount, currency, recipient, and `invoiceId`, `destinationTag`, `sourceTag` when the route sets them) and has not expired; the Payment is from the account the credential's `did:pkh:xrpl:{network}:{address}` names, to the recipient, for the exact amount and asset, without `tfPartialPayment`, with an `InvoiceID` of SHA-512Half of the challenge id (required for a hash); a blob also has a signature that verifies and a `LastLedgerSequence` that cannot outlive `expires`. After validation it checks the Payment again as the ledger recorded it, against `delivered_amount`. Once a blob is submitted, only a `tem`, `tef` or `tel` answer ends it at once; otherwise the validated ledger decides, and a busy node is asked again until `pollTimeout`. A hash must also be validated after the challenge could have been issued (`maxChallengeLifetime`, default 5 minutes).
+- **The store is the replay protection.** Each challenge and each transaction hash is claimed once, by a compare-and-set, until `expires` has passed plus `pollTimeout` and a minute. It must be shared by every process that serves the realm and survive a restart: `Store.memory()` is for one process; otherwise use an atomic store of mppx, such as `Store.durableObject`, `Store.d1`, `Store.postgres`, or `Store.redis` given an `update`. The keys and records are xrpl-mpp-sdk's, so the two can share a store while you move from one to the other. A failure before a blob is sent, or on a hash, frees the claims so the credential can be sent again; a submitted blob keeps them, since it may still settle.
+- **Errors** are mppx's problem details on a `402`: `invalid-challenge` for an expired or already answered challenge, `malformed-credential`, and `verification-failed` with a reason such as `[AMOUNT_MISMATCH] ...` or `[INSUFFICIENT_BALANCE] ...`. A ledger result is described, never quoted.
+- **The node** is the public one of `network` unless `rpcUrl` says otherwise (`https://` JSON-RPC or `wss://`). Settlement rests on what it says, so a plaintext URL off loopback needs `allowInsecureTransport`.
+- **The client** refuses (throws `[CHALLENGE_REJECTED] ...`) before it signs: a challenge for another network than `network` (one key controls the same address on every network), a recipient outside `expectedRecipient`, an amount above `maxAmount`, a currency outside `allowedCurrencies`, an `expires` too close for the payment to be validated before it (two more ledgers in push mode, which pays before it presents), or, with `rpcUrl`, a node whose `network_id` is not the challenge's network. `wallet` is anything with `address` and `sign(tx)` returning `{ tx_blob, hash }`, such as a `Wallet` of `xrp-dev/wallet`; no seed is taken. For an issued currency whose issuer charges a transfer fee, the Payment carries a `SendMax` that covers it. The client does not search paths: it pays in the challenged token only.
+- **Not included**, compared with xrpl-mpp-sdk: the `session` intent (payment channels), recipient setup (`prepareRecipient`, `autoTrustline`), the client's preflight and cross-issuer path finding, and its default `SourceTag`. The server does not check that the recipient holds the trustline or MPToken a charge needs (the draft's section 6.3): set it up before you charge in that token, or every payment fails on the ledger.
 
 Repository and issues: <https://github.com/dayjobdoor/xrp-dev>. MIT.

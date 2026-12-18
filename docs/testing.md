@@ -6,7 +6,7 @@ Which test proves which requirement, and the fixed vectors and oracles the tests
 
 | Layer | Proves | Files | Run |
 | --- | --- | --- | --- |
-| P | portability: no Node traces in a bundle, plain entries load no `effect`, the same results on workerd | `packages/{core,wallet,mcp,x402}/test/portability.test.ts` (runners in `portability/runner.ts`, and x402's `runner-mpp.ts`; the bundling helper `packages/core/test/bundle.ts` is shared by all four, the workerd helper `packages/core/test/workerd.ts` by core, wallet and x402) | `vp test` |
+| P | portability: no Node traces in a bundle, plain entries load no `effect`, the same results on workerd | `packages/{core,wallet,mcp,x402,mpp}/test/portability.test.ts` (runners in `portability/runner.ts`, and x402's `runner-mpp.ts`; the bundling helper `packages/core/test/bundle.ts` is shared by all five, the workerd helper `packages/core/test/workerd.ts` by core, wallet, x402 and mpp) | `vp test` |
 | W | library behavior: fixed vectors, differential tests against xrpl.js's libraries, property tests | `packages/core/test`, `packages/wallet/test/wallet.test.ts` | `vp test`, and the same files under `bun test` |
 | K | the passkey adapter | `packages/wallet/test/passkey.test.ts` | `vp test` |
 | M | the MCP registry and stdio server | `packages/mcp/test/registry.test.ts`, `stdio.test.ts` | `vp test` |
@@ -28,7 +28,8 @@ DevDependencies only; none is a runtime dependency (P02 fails on one in a bundle
 | `@xrplf/secret-numbers` | `^3.0.0` | Secret Numbers |
 | `xrpl` | `^5.4.0` | multi-signing (W-W04), transaction hashes (W-K11), wallets in the auth, name and verify tests |
 | `xrpl-connect` | `1.1.0` | the real `WalletManager` around the passkey adapter (K05) |
-| `mppx` | `0.22.14` | the real MPP server and client beside the x402 gate; only the Stripe API is a stub |
+| `mppx` | `0.22.14` | the real MPP server and client beside the x402 gate and around `xrp-dev/mpp`; only the Stripe API is a stub |
+| `xrpl-mpp-sdk` | `0.1.0-beta.4` | the reference implementation of the MPP `xrpl` charge, with the mppx (0.9) and xrpl.js (4) it installs under itself: pays `xrp-dev/mpp/server` and is paid by `xrp-dev/mpp/client` |
 | `fast-check` | `^4.11.0` | property tests |
 | Wycheproof `ecdsa_secp256k1_sha256`, `ed25519` | vendored | W-E02 |
 | RFC 8032 section 7.1 | vendored | W-E01 |
@@ -57,9 +58,9 @@ These values are asserted in the tests named in the last column.
 
 | ID | Proves | Method |
 | --- | --- | --- |
-| P02 | no Node traces in an entry: a bundle has no `node:`, `require(`, `Buffer`, `process.`, and no test oracle | bundles each entry for the browser and scans the output. Core: `crypto`, `address`, `codec`, `client`, `effect/index`, `index`, `auth`, `name`, `name-server`, `xahau`; wallet: `index`, `effect`, `passkey`; `mcp` (its library entry, `effect` left out: Effect's Base64 uses Node's `Buffer` only when it finds Node) and `x402` (`hono` left out, a peer). The stdio bin of `mcp` is a Node CLI |
+| P02 | no Node traces in an entry: a bundle has no `node:`, `require(`, `Buffer`, `process.`, and no test oracle | bundles each entry for the browser and scans the output. Core: `crypto`, `address`, `codec`, `client`, `effect/index`, `index`, `auth`, `name`, `name-server`, `xahau`; wallet: `index`, `effect`, `passkey`; `mcp` (its library entry, `effect` left out: Effect's Base64 uses Node's `Buffer` only when it finds Node), `x402` (`hono` left out, a peer) and `mpp/server`, `mpp/client` (`mppx` left out, a peer). The stdio bin of `mcp` is a Node CLI |
 | P03 | the plain entries (core: `crypto`, `address`, `codec`, `auth`, `name`; wallet: `index.ts` only) import no `effect` | bundles each with `effect` external |
-| P04 | the fixed vectors and differential cases give the same results on workerd; the x402 gate challenges (402) and settles (200, `PAYMENT-RESPONSE`), as middleware and through `chargeOnDelivery`, in a Hono app on workerd; with an mppx Stripe route it offers both protocols and takes a card (200, `Payment-Receipt`) | runner Worker under `workerd serve`, 0 failures; x402: `packages/x402/test/portability/runner.ts` (stub facilitator) and `runner-mpp.ts` (real mppx, stub Stripe API) |
+| P04 | the fixed vectors and differential cases give the same results on workerd; the x402 gate challenges (402) and settles (200, `PAYMENT-RESPONSE`), as middleware and through `chargeOnDelivery`, in a Hono app on workerd; with an mppx Stripe route it offers both protocols and takes a card (200, `Payment-Receipt`); the `xrpl` charge client pays its server through mppx (402, then 200 with a receipt naming the settled hash) | runner Worker under `workerd serve`, 0 failures; x402: `packages/x402/test/portability/runner.ts` (stub facilitator) and `runner-mpp.ts` (real mppx, stub Stripe API); mpp: `packages/mpp/test/portability/runner.ts` (real mppx, `test/fake-ledger.ts` behind `fetch`) |
 
 The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typecheck`, makes a Node global a type error; no test carries an ID for it.
 
@@ -159,3 +160,4 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | `packages/x402/test/gate.test.ts` | the x402 gate: payment requirement, invoice binding, settlement |
 | `packages/x402/test/mpp.test.ts` | MPP beside x402: one 402 with both offers, a card paid through mppx, a forged credential refused, the card page for a browser, `chargeOnDelivery` offering x402 alone |
 | `test/readme.test.ts` | each README example fenced `ts run` type-checks and runs with `test/snippet.ts` against `test/fake-rippled.ts` |
+| `test/mpp.test.ts` | the `xrpl` charge: pays and is paid by xrpl-mpp-sdk (pull and push); the server pays once for a credential sent twice, refuses a blob that does not match its challenge or whose signature does not verify before submitting it, takes a hash only for the payer's own payment bound to the challenge, in the exact currency code and validated after the challenge was issued, asks again about a hash the node has not seen yet and through a busy node, reports a ledger failure without its raw result; the client refuses challenges outside its bounds, and a node on another network, before signing, and covers an issuer's transfer fee. The ledger is `test/fake-ledger.ts` behind a real HTTP and WebSocket port (Bun only) |

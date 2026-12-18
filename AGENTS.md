@@ -1,6 +1,6 @@
 # xrp-dev
 
-XRPL SDK for workerd, Bun, browsers and Node, published as one npm package, `xrp-dev`. `packages/core` is the published package; `packages/wallet`, `packages/mcp` and `packages/x402` are private sources that `packages/core/scripts/assemble.ts` copies into core's `dist/` (entries: `docs/architecture.md`, Build and dist). Docs: [requirements](docs/requirements.md), [architecture](docs/architecture.md), [tech](docs/tech.md), [testing](docs/testing.md), [maintenance](docs/maintenance.md). License: MIT.
+XRPL SDK for workerd, Bun, browsers and Node, published as one npm package, `xrp-dev`. `packages/core` is the published package; `packages/wallet`, `packages/mcp`, `packages/x402` and `packages/mpp` are private sources that `packages/core/scripts/assemble.ts` copies into core's `dist/` (entries: `docs/architecture.md`, Build and dist). Docs: [requirements](docs/requirements.md), [architecture](docs/architecture.md), [tech](docs/tech.md), [testing](docs/testing.md), [maintenance](docs/maintenance.md). License: MIT.
 
 ## Boundary
 
@@ -29,7 +29,7 @@ XRPL SDK for workerd, Bun, browsers and Node, published as one npm package, `xrp
 
 `mise run check` is the gate (its tasks are in `mise.toml`; the `check` job of `ci.yml` and the `verify` job of `publish.yml` run the same commands; `ci.yml` also has a `changelog` job and a run of the packed tarball on Node 20.19). It also packs the tarball, runs publint and attw, installs it into a throwaway project and runs the consumer probe (`scripts/check-packages.ts`).
 
-`bun run build` builds core, wallet, mcp and x402 and assembles them (also what `prepare` runs). `bun.lock` and the hoisted linker (`bunfig.toml`) are required. `check-packages.ts` reads the peers' and `effect`'s locked versions (an `effect` override pins the consumer) from the root `node_modules`.
+`bun run build` builds core, wallet, mcp, x402 and mpp and assembles them (also what `prepare` runs). `bun.lock` and the hoisted linker (`bunfig.toml`) are required. `check-packages.ts` reads the peers' and `effect`'s locked versions (an `effect` override pins the consumer) from the root `node_modules`.
 
 ## Release
 

@@ -10,6 +10,7 @@ Read the Layering sections before changing `packages/core/src/effect/*`, `packag
 | `packages/wallet` | seeds, Secret Numbers, PRF derivation, signing, `signingRefusal`, the xrpl-connect passkey adapter. The only package that holds keys | `xrp-dev` |
 | `packages/mcp` | one tool registry and a JSON-RPC handler (`initialize`, `ping`, `tools/list`, `tools/call`); the stdio launcher is `bin/mcp.ts` | `xrp-dev` |
 | `packages/x402` | a Hono gate for x402 v2 `exact` payments, and MPP beside it through an mppx route the caller passes | `hono` (optional peer); mppx is the caller's, never imported |
+| `packages/mpp` | the MPP `xrpl` method's `charge` (draft-xrpl-charge-00) for mppx: challenge, verification against the ledger, settlement, and a client that builds the Payment for a caller's wallet to sign | `xrp-dev`, `mppx` (optional peer) |
 
 The flow of a transaction crosses the key boundary once:
 
@@ -50,9 +51,9 @@ A package reaches another through its public name (`xrp-dev/*`), never through i
 
 ### Build and dist
 
-Wallet, mcp and x402 are private sources that `packages/core/scripts/assemble.ts` copies into `packages/core/dist/` (`xrp-dev/wallet`, `xrp-dev/effect/wallet`, `xrp-dev/passkey`, `xrp-dev/mcp`, `xrp-dev/x402`). Tests and snippets reach `xrp-dev/*` through that `dist`, so an old or incomplete `dist` makes a run fail for a reason that is not the change.
+Wallet, mcp, x402 and mpp are private sources that `packages/core/scripts/assemble.ts` copies into `packages/core/dist/` (`xrp-dev/wallet`, `xrp-dev/effect/wallet`, `xrp-dev/passkey`, `xrp-dev/mcp`, `xrp-dev/x402`, `xrp-dev/mpp/server`, `xrp-dev/mpp/client`). Tests and snippets reach `xrp-dev/*` through that `dist`, so an old or incomplete `dist` makes a run fail for a reason that is not the change.
 
-- `bun run build` at the repo root builds all four and assembles them. `bun run build` inside `packages/core` rebuilds core and copies back the siblings that were built before.
+- `bun run build` at the repo root builds all five and assembles them. `bun run build` inside `packages/core` rebuilds core and copies back the siblings that were built before.
 - The test preload (`test/bun-setup.ts`) fails when a part is missing from `dist` and warns when `dist` is older than a package's `src`.
 - To move a bundle size on purpose, run `bun scripts/check-bundles.ts --update`, then record the new sizes in `CHANGELOG.md`.
 
