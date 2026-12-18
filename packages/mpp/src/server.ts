@@ -134,16 +134,16 @@ const delivers = (amount: unknown, asset: Currency, value: string): boolean => {
 
 /** Section 9.3 and 9.4, against a decoded blob (no `delivered`) or the ledger's record of the transaction. */
 const checkPayment = (tx: Payment, terms: Terms, delivered?: unknown): void => {
-  if (tx.TransactionType !== "Payment") throw fail("SUBMISSION_FAILED", "the transaction is not a Payment");
-  if (typeof tx.Flags !== "number" || (tx.Flags & TF_PARTIAL_PAYMENT) !== 0) throw fail("SUBMISSION_FAILED", "a partial payment (tfPartialPayment) is not accepted");
+  if (tx.TransactionType !== "Payment") throw fail("NOT_A_PAYMENT", "the transaction is not a Payment");
+  if (typeof tx.Flags !== "number" || (tx.Flags & TF_PARTIAL_PAYMENT) !== 0) throw fail("PARTIAL_PAYMENT", "a partial payment (tfPartialPayment) is not accepted");
   if (tx.Account !== terms.sender) throw fail("SOURCE_MISMATCH", `the payment is not from ${terms.sender}, the account the credential's source names`);
   if (tx.InvoiceID === undefined) {
-    if (terms.invoiceIdRequired) throw fail("SUBMISSION_FAILED", `the payment carries no InvoiceID; set it to ${terms.invoiceId} to bind it to this challenge`);
+    if (terms.invoiceIdRequired) throw fail("UNBOUND_PAYMENT", `the payment carries no InvoiceID; set it to ${terms.invoiceId} to bind it to this challenge`);
   } else if (!sameHex(tx.InvoiceID, terms.invoiceId)) {
-    throw fail("SUBMISSION_FAILED", `the payment's InvoiceID is not ${terms.invoiceId}`);
+    throw fail("INVOICE_ID_MISMATCH", `the payment's InvoiceID is not ${terms.invoiceId}`);
   }
-  if (terms.destinationTag !== undefined && tx.DestinationTag !== terms.destinationTag) throw fail("SUBMISSION_FAILED", `the payment does not carry DestinationTag ${terms.destinationTag}`);
-  if (terms.sourceTag !== undefined && tx.SourceTag !== terms.sourceTag) throw fail("SUBMISSION_FAILED", `the payment does not carry SourceTag ${terms.sourceTag}`);
+  if (terms.destinationTag !== undefined && tx.DestinationTag !== terms.destinationTag) throw fail("TAG_MISMATCH", `the payment does not carry DestinationTag ${terms.destinationTag}`);
+  if (terms.sourceTag !== undefined && tx.SourceTag !== terms.sourceTag) throw fail("TAG_MISMATCH", `the payment does not carry SourceTag ${terms.sourceTag}`);
   if (tx.Destination !== terms.recipient) throw fail("RECIPIENT_MISMATCH", `the payment does not go to ${terms.recipient}`);
   if (!delivers(delivered ?? tx.Amount, terms.asset, terms.amount)) throw fail("AMOUNT_MISMATCH", `the payment does not deliver ${terms.amount} of ${serializeCurrency(terms.asset)}`);
 };
@@ -226,9 +226,9 @@ export const charge = (parameters: ChargeParameters) => {
   const checkLastLedger = async (node: Client, lastLedger: unknown, expiresMs: number): Promise<void> => {
     if (lastLedger === undefined) return;
     const left = expiresMs - Date.now();
-    if (left <= LEDGER_INTERVAL_MS) throw fail("SUBMISSION_FAILED", "the challenge expires before another ledger closes");
+    if (left <= LEDGER_INTERVAL_MS) throw fail("CHALLENGE_TOO_SHORT", "the challenge expires before another ledger closes");
     const cap = (await ledgerIndex(node, "current")) + Math.ceil(left / LEDGER_INTERVAL_MS) + SLACK_LEDGERS;
-    if (typeof lastLedger !== "number" || lastLedger > cap) throw fail("SUBMISSION_FAILED", `LastLedgerSequence lets the transaction land after the challenge expires (cap ${cap})`);
+    if (typeof lastLedger !== "number" || lastLedger > cap) throw fail("LAST_LEDGER_TOO_LATE", `LastLedgerSequence lets the transaction land after the challenge expires (cap ${cap})`);
   };
 
   /** Section 9.6, for a hash: a payment validated before the challenge could have been issued is no proof of it. */
@@ -238,7 +238,7 @@ export const charge = (parameters: ChargeParameters) => {
     // An `expires` window longer than maxChallengeLifetime gives no lower bound; refusing would refuse every payment.
     if (issuedNotBefore > now) return;
     const earliest = (await ledgerIndex(node, "current")) - Math.ceil((now - issuedNotBefore) / LEDGER_INTERVAL_MS) - SLACK_LEDGERS;
-    if (txLedger < earliest) throw fail("SUBMISSION_FAILED", "the payment was validated before this challenge was issued");
+    if (txLedger < earliest) throw fail("PAYMENT_TOO_OLD", "the payment was validated before this challenge was issued");
   };
 
   /** Waits until the transaction is in a validated ledger, buried deep enough, and succeeded there. */
@@ -252,7 +252,7 @@ export const charge = (parameters: ChargeParameters) => {
         const found = await node.request("tx", { transaction: hash }).catch((e: unknown) => {
           if (!(e instanceof ClientError && e.reason === "rippled_error" && NOT_FOUND.test(e.message))) throw e;
           // A submitted blob can lag behind in a node's database: only its LastLedgerSequence ends the wait.
-          if (!pull && ++misses > PUSH_NOT_FOUND_RETRIES) throw fail("SUBMISSION_FAILED", `the node does not know transaction ${hash}`);
+          if (!pull && ++misses > PUSH_NOT_FOUND_RETRIES) throw fail("TX_NOT_FOUND", `the node does not know transaction ${hash}`);
           return undefined;
         });
         if (isRecord(found) && found.validated === true) {

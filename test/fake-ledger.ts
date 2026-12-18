@@ -28,8 +28,9 @@ export const createLedger = (accounts: Record<string, Partial<Account> & { balan
   let validated = 1000;
   /** When set, the next lookups of these hashes answer `txnNotFound` (a node that has not seen them yet). */
   const unseen = new Map<string, number>();
-  /** The next this many `tx` lookups answer `tooBusy`. */
-  const load = { busy: 0 };
+  /** The next this many `tx` lookups answer `tooBusy`; `provisional` replaces the next `submit`'s answer (still applied);
+   * `apiVersion` is what a request without `api_version` gets. */
+  const load: { busy: number; provisional?: string; apiVersion: 1 | 2 } = { busy: 0, apiVersion: 1 };
 
   const error = (error: string, error_message: string) => ({ error, error_message });
 
@@ -99,7 +100,9 @@ export const createLedger = (accounts: Record<string, Partial<Account> & { balan
         submitted.push(tx);
         if (!verifyTransaction(String(p.tx_blob))) return error("invalidTransaction", "fails local checks: Invalid signature.");
         const hash = hashTransaction(String(p.tx_blob));
-        const engine_result = apply(tx, hash);
+        const applied = apply(tx, hash);
+        const engine_result = load.provisional ?? applied;
+        load.provisional = undefined;
         return { engine_result, engine_result_message: engine_result, tx_blob: p.tx_blob, tx_json: { ...tx, hash }, accepted: true, applied: !engine_result.startsWith("te") };
       }
       case "tx": {
@@ -113,7 +116,7 @@ export const createLedger = (accounts: Record<string, Partial<Account> & { balan
         const rec = txs.get(hash);
         if (misses > 0) unseen.set(hash, misses - 1);
         if (!rec || misses > 0) return error("txnNotFound", "Transaction not found.");
-        return txAnswer(rec, hash, p.api_version);
+        return txAnswer(rec, hash, p.api_version ?? load.apiVersion);
       }
       default:
         return error("unknownCmd", `the fake ledger does not answer ${method}`);
@@ -135,7 +138,7 @@ export const createLedger = (accounts: Record<string, Partial<Account> & { balan
   };
 
   /** A transaction validated `age` ledgers ago, as if paid outside this test's flow. */
-  const record = (tx: Tx, hash: string, age = 0) => txs.set(hash.toUpperCase(), { tx, ledger: validated - age, result: "tesSUCCESS", delivered: tx.Amount });
+  const record = (tx: Tx, hash: string, age = 0, delivered = tx.Amount) => txs.set(hash.toUpperCase(), { tx, ledger: validated - age, result: "tesSUCCESS", delivered });
 
   return { handle, jsonRpc, answer, record, state, submitted, txs, unseen, load };
 };
