@@ -7,14 +7,14 @@ Which test proves which requirement, and the fixed vectors and oracles the tests
 | Layer | Proves | Files | Run |
 | --- | --- | --- | --- |
 | P | portability: no Node traces in a bundle, plain entries load no `effect`, the same results on workerd | `packages/{core,wallet,mcp,x402,mpp}/test/portability.test.ts` (runners in `portability/runner.ts`, and x402's `runner-mpp.ts`; the bundling helper `packages/core/test/bundle.ts` is shared by all five, the workerd helper `packages/core/test/workerd.ts` by core, wallet, x402 and mpp) | `vp test` |
-| W | library behavior: fixed vectors, differential tests against xrpl.js's libraries, property tests | `packages/core/test`, `packages/wallet/test/wallet.test.ts` | `vp test`, and the same files under `bun test` |
+| W | library behavior: fixed vectors, differential tests against xrpl.js's libraries, property tests | `packages/core/test`, `packages/wallet/test/wallet.test.ts`, `wallet-plain.test.ts` | `vp test`, and the same files under `bun test` |
 | K | the passkey adapter | `packages/wallet/test/passkey.test.ts` | `vp test` |
 | M | the MCP registry and stdio server | `packages/mcp/test/registry.test.ts`, `stdio.test.ts` | `vp test` |
 | S | the skills' frontmatter and code blocks | `test/skills.test.ts` | `bun test` |
 
 `bun run test` runs `vp test` in every package; `bun run test:bun` runs core, wallet and the root `test/` under Bun (Bun 1.4). Package tests import `vite-plus/test` so one file runs under both; the root `test/` files import `bun:test` and run under Bun only. Tests reach `xrp-dev/*` through `packages/core/dist`, built first by both scripts.
 
-For workerd (P04), the test bundles a runner Worker with `bun build` and runs it with `workerd serve` (`packages/core/test/workerd.ts`, default compatibility flags), passing it the fixed vectors and expected values produced on the host from xrpl.js's libraries; it expects 0 failures. The Worker's outbound fetches go to a stand-in node in the same workerd, so the runner also checks that `createRpcClient` sends a request and does not follow a 3xx.
+For workerd (P04), the test bundles a runner Worker with `bun build` and runs it with `workerd serve` (`packages/core/test/workerd.ts`, default compatibility flags), passing it the fixed vectors and expected values produced on the host from xrpl.js's libraries (and, for the wallet's PRF path, from Node's `hkdfSync`); it expects 0 failures. The Worker's outbound fetches go to a stand-in node in the same workerd, so the runner also checks that `createRpcClient` sends a request and does not follow a 3xx.
 
 ## Oracles
 
@@ -77,10 +77,10 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | W-E03 | known answers and rippled canonicality | pinned secp256k1 vector; mutated DER, out-of-range r / s, lengths outside 8 to 72, high-S all fail verification; small-order ed25519 key and S ≥ L fail |
 | W-E04 | shape of secp256k1 signatures | deterministic (RFC 6979), low-S; a high-S signature does not verify |
 | W-E05 | out-of-range keys | 0, a private key ≥ n, a point off the curve give `CryptoError` |
-| W-A01 | address from a public key | the genesis key; ripple-keypairs fixtures |
+| W-A01 | address from a public key | the genesis key; property test against ripple-keypairs' `deriveAddress` for random ed25519 and secp256k1 seeds |
 | W-A02 | X-address round trip | the fixed vectors; with and without tag, both networks; differential against ripple-address-codec |
 | W-A03 | invalid addresses are rejected | wrong length, characters outside the alphabet, checksum mismatch, a seed given as an address |
-| W-K01 | serialization matches xrpl.js byte for byte | every transaction of `codec-fixtures.json`: encode and decode round trip |
+| W-K01 | serialization matches xrpl.js byte for byte | every transaction and ledger entry of `codec-fixtures.json`: encode and decode round trip |
 | W-K02 | random transactions match | fast-check generators against ripple-binary-codec, 3000 runs |
 | W-K03 | field order | reordering input keys does not change the output |
 | W-K04 | variable-length prefix boundaries | 192, 193, 12,480, 12,481, 918,744 give 1, 2, 2, 3, 3 bytes; 918,745 is an error |
@@ -109,8 +109,8 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | ID | Proves | Method |
 | --- | --- | --- |
 | W-W01 | keys from a seed (both algorithms) | fixed vectors; ripple-keypairs |
-| W-W02 | secp256k1 signing | deterministic; matches ripple-keypairs; low-S; `verifyTransaction` is true |
-| W-W03 | ed25519 signing | signs the serialization itself, not a hash; matches ripple-keypairs |
+| W-W02 | secp256k1 signing | deterministic; the blob matches xrpl.js's (so low-S as ripple-keypairs signs, which W-E04 checks directly); `verifyTransaction` is true |
+| W-W03 | ed25519 signing | the blob matches xrpl.js's, which signs the serialization itself, not a hash |
 | W-W04 | multi-signing | `SigningPubKey` empty, signature in `Signers`; same blob as xrpl.js's multisign |
 | W-W05 | Secret Numbers | fixed vectors, per-block checksums, the position of a wrong block in the error, round trip, differential against `@xrplf/secret-numbers` |
 | W-W06 | derivation from a PRF output | the same output gives the same address, a one-bit difference another, a different salt another; HKDF matches values derived with Node's `hkdfSync` |
@@ -121,7 +121,7 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 
 | ID | Proves |
 | --- | --- |
-| K02 | `isAvailable()` is false when `navigator.credentials` is missing or there is no PRF result |
+| K02 | `isAvailable()` is false when `navigator.credentials` is missing or the client reports no PRF; `connect` rejects when the authenticator returns no PRF result |
 | K03 | connect and sign; a fake `credentials.get` returns a fixed PRF output, the address matches W-W06 and the `tx_blob` verifies |
 | K04 | after `disconnect` the key is forgotten: `getAccount()` is null and `sign` fails |
 | K05 | the adapter runs under the real xrpl-connect `WalletManager` |
@@ -151,13 +151,13 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | File | Proves |
 | --- | --- |
 | `packages/wallet/test/zeroing.test.ts` | key, entropy and PRF output the wallet allocates leave no live copy (architecture.md, Plain implementation) |
-| `packages/core/test/public-api.test.ts`, `plain-contracts.test.ts` | each module's plain functions and the Promise client return a value or throw their own error class (`plain-contracts`: which reason); the Effect adapters agree with them and keep the cause |
-| `packages/wallet/test/wallet-plain.test.ts` | the plain `Wallet` is synchronous except the PRF path |
+| `packages/core/test/public-api.test.ts`, `plain-contracts.test.ts` | each module's plain functions and the Promise client return a value or throw their own error class (`plain-contracts`: which reason); the Effect adapters give the same values, or fail with the same class and reason |
+| `packages/wallet/test/wallet-plain.test.ts` | the plain `Wallet` is synchronous except the PRF path; bad input and its reason, the signing refusals of `signingRefusal` through `sign()`, the account a key may sign for, the `signMessage` prefix check |
 | `packages/core/test/client-promise.test.ts`, `test/ws-client.test.ts` | the Promise client, `submitAndWait`, and the WebSocket client against a real socket (Bun only) |
 | `packages/core/test/verify.test.ts` | `verifyTransaction`, `signerMatchesAccount`, `publicKeyToAddress` |
 | `packages/core/test/auth.test.ts`, `name.test.ts` | sign-in challenge and login verification; name rules and server helpers |
-| `packages/core/test/xahau.test.ts` | Xahau definitions and `autofill` with them |
+| `packages/core/test/xahau.test.ts` | Xahau definitions and `autofill` with them; encoding is checked by round trip only, with no blob from xahaud as a fixed vector |
 | `packages/x402/test/gate.test.ts` | the x402 gate: payment requirement, invoice binding, settlement |
 | `packages/x402/test/mpp.test.ts` | MPP beside x402: one 402 with both offers, a card paid through mppx, a forged credential refused, the card page for a browser, `chargeOnDelivery` offering x402 alone |
 | `test/readme.test.ts` | each README example fenced `ts run` type-checks and runs with `test/snippet.ts` against `test/fake-rippled.ts` |
-| `test/mpp.test.ts` | the `xrpl` charge: pays and is paid by xrpl-mpp-sdk (pull and push); the server pays once for a credential sent twice, refuses a blob that does not match its challenge or whose signature does not verify before submitting it, takes a hash only for the payer's own payment bound to the challenge, in the exact currency code and validated after the challenge was issued, asks again about a hash the node has not seen yet and through a busy node, reports a ledger failure without its raw result; the client refuses challenges outside its bounds, and a node on another network, before signing, and covers an issuer's transfer fee. The ledger is `test/fake-ledger.ts` behind a real HTTP and WebSocket port (Bun only) |
+| `test/mpp.test.ts` | the `xrpl` charge: pays and is paid by xrpl-mpp-sdk (pull and push); the server pays once for a credential sent twice, refuses a blob that does not match its challenge or whose signature does not verify before submitting it, takes a hash only for the payer's own payment bound to the challenge, in the exact currency code and validated after the challenge was issued, refuses a transaction already used for another challenge, refuses a hash the node does not know and takes it once the node does, keeps asking a busy node, refuses a `delivered_amount` below the challenge or another MPT issuance, takes a hash validated after an older challenge was issued, waits for the validated result after a provisional answer, reads API version 2 answers, reports a ledger failure without its raw result; the client refuses challenges outside its bounds, a node on another network and, in push mode, a challenge expiring within two ledgers, before signing, pays an MPT challenge and covers an issuer's transfer fee. `packages/mpp/test/method.test.ts`: exact decimal comparison, exponent notation included. The ledger is `test/fake-ledger.ts` behind a real HTTP and WebSocket port (Bun only) |

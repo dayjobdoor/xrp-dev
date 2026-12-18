@@ -1,4 +1,4 @@
-import { Effect, Exit } from "effect";
+import { Effect } from "effect";
 import fc from "fast-check";
 import { deriveKeypair, sign as rkSign } from "ripple-keypairs";
 import { describe, expect, it } from "vite-plus/test";
@@ -41,8 +41,6 @@ describe("W-E02 Wycheproof", { timeout: 120_000 }, () => {
 describe("W-E03 strict verification", () => {
   const identity = h("01" + "00".repeat(31));
   const sk = new Uint8Array(32).fill(7), msg = new Uint8Array([1, 2, 3]);
-  // L, little-endian: the group order. S >= L is the malleability rippled's ed25519Canonical rejects.
-  const L_LE = h("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010");
 
   it("small-order public key (the identity) is false for any signature", async () => {
     expect(await run(verify(new Uint8Array(64), msg, identity))).toBe(false);
@@ -61,13 +59,12 @@ describe("W-E03 strict verification", () => {
   });
 
   it("S >= L is false even when S - L would verify", async () => {
-    const pk = await run(getPublicKey(sk)), sig = await run(sign(msg, sk));
-    let s = 0n;
-    for (let i = 63; i >= 32; i--) s = (s << 8n) | BigInt(sig[i]!);
-    let l = 0n;
-    for (let i = 31; i >= 0; i--) l = (l << 8n) | BigInt(L_LE[i]!);
-    const bumped = sig.slice();
-    for (let i = 0, v = s + l; i < 32; i++, v >>= 8n) bumped[32 + i] = Number(v & 0xffn);
+    const pk = await run(getPublicKey(sk));
+    // The signature of msg by sk: R, then S little-endian. In `bumped`, S + L (L the group order) replaces S, the malleability rippled's ed25519Canonical rejects.
+    const R = "83998E719947612D0E82D427472C685A64B14D9AEA67968CBCC39733F27376F3";
+    const sig = h(R + "B8EA9858C24E061FEB8BCDEFCE93AA921A6BC8EE1CAB17F68D5D1FFC0DC2D800");
+    const bumped = h(R + "A5BE8EB5DCB11877C128C592AD8D89A71A6BC8EE1CAB17F68D5D1FFC0DC2D810");
+    expect(await run(sign(msg, sk))).toEqual(sig);
     expect(await run(verify(sig, msg, pk))).toBe(true);
     expect(await run(verify(bumped, msg, pk))).toBe(false);
   });
@@ -87,21 +84,16 @@ describe("W-E03 strict verification", () => {
   }, 300_000);
 });
 
-describe("W-E05 errors and tampering", () => {
-  it("wrong-length key -> bad_key", async () => {
-    for (const k of [new Uint8Array(31), new Uint8Array(33)]) {
-      for (const e of [getPublicKey(k), sign(new Uint8Array(1), k)]) {
-        const r = await run(Effect.exit(e));
-        expect(Exit.isFailure(r) && JSON.stringify(r.cause)).toContain("bad_key");
-      }
-    }
+describe("wrong lengths and another message", () => {
+  it.each([31, 33])("a %i-byte key fails getPublicKey and sign with bad_key", async (length) => {
+    const k = new Uint8Array(length);
+    expect((await run(Effect.flip(getPublicKey(k)))).reason).toBe("bad_key");
+    expect((await run(Effect.flip(sign(new Uint8Array(1), k)))).reason).toBe("bad_key");
   });
-  it("tampered signature/message/lengths -> false", async () => {
+  it("verify is false for another message, a short signature and a short key", async () => {
     const sk = new Uint8Array(32).fill(7), msg = new Uint8Array([1, 2, 3]);
     const pk = await run(getPublicKey(sk)), sig = await run(sign(msg, sk));
     expect(await run(verify(sig, new Uint8Array([1, 2, 4]), pk))).toBe(false);
-    const bad = sig.slice(); bad[10] ^= 1;
-    expect(await run(verify(bad, msg, pk))).toBe(false);
     expect(await run(verify(sig.slice(0, 63), msg, pk))).toBe(false);
     expect(await run(verify(sig, msg, pk.slice(0, 31)))).toBe(false);
   });

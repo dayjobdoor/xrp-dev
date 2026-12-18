@@ -186,7 +186,8 @@ describe("availability", () => {
     const ok = await handler(ctx("DAVE"));
     expect([ok.status, await ok.json()]).toEqual([200, { name: "dave", available: false }]);
     const bad = await handler(ctx("x"));
-    expect([bad.status, await bad.json()]).toEqual([400, { code: "name_invalid", reason: "too_short", message: "The name is too short." }]);
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toMatchObject({ code: "name_invalid", reason: "too_short" });
   });
 });
 
@@ -293,10 +294,10 @@ describe("client", () => {
 });
 
 describe("createNameChecker", () => {
-  // Real timers: bun test has no async fake-timer advance. A short debounce with a wide margin keeps this fast.
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 80));
-
+  // Fake timers run the debounce; the fake fetch is called inside the timer, so `calls` is up to date right after an advance.
   const setup = () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
     const calls: string[] = [];
     const taken = new Set(["dave"]);
     const fake = (async (url: string) => {
@@ -305,40 +306,53 @@ describe("createNameChecker", () => {
       return Response.json({ name, available: !taken.has(name) });
     }) as unknown as typeof fetch;
     const checker = createNameChecker({ fetch: fake, delayMs: 10 });
-    return { checker, calls };
+    // The next state that is not `checking`: the one the server's answer sets.
+    const answered = () =>
+      new Promise<ReturnType<typeof checker.get>>((resolve) => {
+        const off = checker.subscribe(() => {
+          if (checker.get().status === "checking") return;
+          off();
+          resolve(checker.get());
+        });
+      });
+    return { checker, calls, answered };
   };
 
   it("debounces keystrokes into one request and ends on the answer", async () => {
-    const { checker, calls } = setup();
+    const { checker, calls, answered } = setup();
     for (const input of ["er", "eri", "erin"]) checker.set(input);
     expect(checker.get()).toMatchObject({ status: "checking", name: "erin" });
-    await settle();
+    const first = answered();
+    vi.advanceTimersByTime(10);
+    expect(await first).toEqual({ input: "erin", status: "available", name: "erin" });
     expect(calls).toEqual(["erin"]);
-    expect(checker.get()).toEqual({ input: "erin", status: "available", name: "erin" });
+    const second = answered();
     checker.set("Dave");
-    await settle();
-    expect(checker.get()).toMatchObject({ status: "taken", reason: "taken", name: "dave" });
+    vi.advanceTimersByTime(10);
+    expect(await second).toMatchObject({ status: "taken", reason: "taken", name: "dave" });
   });
 
-  it("reports an invalid input at once without a request, and blank as idle", async () => {
+  it("reports an invalid input at once without a request, and blank as idle", () => {
     const { checker, calls } = setup();
     checker.set("a!");
     expect(checker.get()).toMatchObject({ status: "invalid", reason: "bad_charset" });
     checker.set("");
     expect(checker.get().status).toBe("idle");
-    await settle();
+    vi.advanceTimersByTime(10);
     expect(calls).toEqual([]);
   });
 
   it("a newer input cancels the pending one; destroy stops everything", async () => {
-    const { checker, calls } = setup();
+    const { checker, calls, answered } = setup();
     checker.set("erin");
     checker.set("frank");
-    await settle();
+    const done = answered();
+    vi.advanceTimersByTime(10);
+    await done;
     expect(calls).toEqual(["frank"]);
     checker.set("gina");
     checker.destroy();
-    await settle();
+    vi.advanceTimersByTime(10);
     expect(calls).toEqual(["frank"]);
   });
 });

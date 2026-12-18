@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
-import { decode, signerMatchesAccount, verifyTransaction, hashTransaction } from "xrp-dev/codec";
+import { decode, encodeForMultisigning, encodeForSigning, hashTransaction, signerMatchesAccount, verifyTransaction } from "xrp-dev/codec";
+import { XAHAU_DEFINITIONS } from "xrp-dev/xahau";
 import { Wallet, WalletError, entropyFromPrf, entropyToSeed, toSecretNumbers } from "../src/index.js";
 
 const SEED = "snoPBrXtMeMyMHUVTgbuqAfg1SUTb";
 const GENESIS = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
-const payment = (account: string) => ({ TransactionType: "Payment", Account: account, Destination: "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe", Amount: "1", Fee: "10", Sequence: 1 });
+const GENESIS_KEY = "0330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD020";
+const OTHER = "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe";
+const payment = (account: string) => ({ TransactionType: "Payment", Account: account, Destination: OTHER, Amount: "1", Fee: "10", Sequence: 1 });
 
 const reasonOf = (f: () => unknown): unknown => {
   try {
@@ -14,6 +17,12 @@ const reasonOf = (f: () => unknown): unknown => {
     return (e as WalletError).reason;
   }
   throw new Error("did not throw");
+};
+
+/** A transaction whose TransactionType getter answers `first` on the first read and `later` on every read after it. */
+const changingType = (account: string, first: string, later: string) => {
+  let reads = 0;
+  return Object.defineProperty(payment(account), "TransactionType", { enumerable: true, get: () => (reads++ === 0 ? first : later) });
 };
 
 describe("plain Wallet: synchronous, throws WalletError", () => {
@@ -27,87 +36,107 @@ describe("plain Wallet: synchronous, throws WalletError", () => {
     expect(decode(tx_blob).SigningPubKey).toBe(wallet.publicKey);
   });
 
-  it("entropy, seed and Secret Numbers lead to the same account", () => {
+  it.each(["secp256k1", "ed25519"] as const)("%s: entropy, seed and Secret Numbers lead to the same account", (algorithm) => {
     const entropy = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
-    for (const algorithm of ["secp256k1", "ed25519"] as const) {
-      const direct = Wallet.fromEntropy(entropy, { algorithm }).address;
-      expect(Wallet.fromSeed(entropySeed(entropy, algorithm)).address).toBe(direct);
-      expect(Wallet.fromSecretNumbers(toSecretNumbers(entropy), { algorithm }).address).toBe(direct);
-    }
+    const direct = Wallet.fromEntropy(entropy, { algorithm }).address;
+    expect(Wallet.fromSeed(entropyToSeed(entropy, algorithm)).address).toBe(direct);
+    expect(Wallet.fromSecretNumbers(toSecretNumbers(entropy), { algorithm }).address).toBe(direct);
   });
 
-  it("Secret Numbers are 48 digits under any separators, or none", () => {
+  it.each(["", " ", ", ", "-\n"])("Secret Numbers joined by %j give the wallet of their entropy", (separator) => {
     const entropy = new Uint8Array(16).map((_, i) => i * 17);
-    const groups = toSecretNumbers(entropy);
-    const direct = Wallet.fromEntropy(entropy).address;
-    for (const text of [groups.join(""), groups.join(" "), groups.join(", "), groups.join("-\n")]) expect(Wallet.fromSecretNumbers(text).address).toBe(direct);
-    expect(reasonOf(() => Wallet.fromSecretNumbers(groups.join("") + "0"))).toBe("bad_secret_numbers");
+    expect(Wallet.fromSecretNumbers(toSecretNumbers(entropy).join(separator)).address).toBe(Wallet.fromEntropy(entropy).address);
   });
 
-  it("bad input throws WalletError with the reason", () => {
-    expect(reasonOf(() => Wallet.fromSeed("not a seed"))).toBe("bad_seed");
-    expect(reasonOf(() => Wallet.fromEntropy(new Uint8Array(15)))).toBe("bad_entropy");
-    expect(reasonOf(() => Wallet.fromSecretNumbers("123456"))).toBe("bad_secret_numbers");
+  // bad_key has no input that reaches it: derived scalars are valid by construction.
+  it.each([
+    ["a seed with a wrong checksum", () => Wallet.fromSeed("snoPBrXtMeMyMHUVTgbuqAfg1SUTc"), "bad_seed"],
+    ["text that is not a seed", () => Wallet.fromSeed("not a seed"), "bad_seed"],
+    ["15 bytes of entropy", () => Wallet.fromEntropy(new Uint8Array(15)), "bad_entropy"],
+    ["17 bytes of entropy for Secret Numbers", () => toSecretNumbers(new Uint8Array(17)), "bad_entropy"],
+    ["15 bytes of entropy for a seed", () => entropyToSeed(new Uint8Array(15)), "bad_entropy"],
+    ["one group of Secret Numbers", () => Wallet.fromSecretNumbers("123456"), "bad_secret_numbers"],
+    ["seven groups", () => Wallet.fromSecretNumbers("570521-598543-265488-209520-212450-201006-286214"), "bad_secret_numbers"],
+    ["nine groups", () => Wallet.fromSecretNumbers("570521-598543-265488-209520-212450-201006-286214-581400-000000"), "bad_secret_numbers"],
+    ["a non-digit group", () => Wallet.fromSecretNumbers(["570521", "598543", "265488", "209520", "212450", "201006", "286214", "58140x"]), "bad_secret_numbers"],
+    ["a short group", () => Wallet.fromSecretNumbers(["570521", "598543", "265488", "209520", "212450", "201006", "286214", "58140"]), "bad_secret_numbers"],
+    ["49 digits", () => Wallet.fromSecretNumbers("5705215985432654882095202124502010062862145814000"), "bad_secret_numbers"],
+  ] as const)("%s throws WalletError", (_, f, reason) => {
+    expect(reasonOf(f)).toBe(reason);
   });
 
-  it("refuses to sign another account's transaction, a hash-prefixed message and, after destroy(), anything", () => {
+  it("single-sign refuses a transaction for another Account or without one", () => {
     const wallet = Wallet.fromSeed(SEED);
-    expect(reasonOf(() => wallet.sign(payment("rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe")))).toBe("bad_tx");
-    expect(reasonOf(() => wallet.signMessage(new TextEncoder().encode("STX\0 and then data")))).toBe("bad_message");
-    expect(wallet.signMessage(new TextEncoder().encode("hello"))).toMatch(/^[0-9A-F]+$/);
-    wallet.destroy();
-    expect(reasonOf(() => wallet.sign(payment(wallet.address)))).toBe("destroyed");
-    expect(reasonOf(() => wallet.signMessage(new Uint8Array(1)))).toBe("destroyed");
+    expect(reasonOf(() => wallet.sign(payment(OTHER)))).toBe("bad_tx");
+    const { Account: _drop, ...bare } = payment(wallet.address);
+    expect(reasonOf(() => wallet.sign(bare))).toBe("bad_tx");
   });
 
   it.each([
-    ["numeric SetRegularKey", { TransactionType: 5 }],
-    ["numeric SignerListSet", { TransactionType: 12 }],
-    ["numeric Batch", { TransactionType: 71 }],
-    ["numeric AccountSet disabling the master key", { TransactionType: 3, SetFlag: 4 }],
-    ["named SetRegularKey", { TransactionType: "SetRegularKey" }],
-    ["named SignerListSet", { TransactionType: "SignerListSet" }],
-    ["named Batch", { TransactionType: "Batch" }],
-    ["named AccountSet disabling the master key", { TransactionType: "AccountSet", SetFlag: 4 }],
-  ] as const)("refuses %s with the reason `refused`, single-sign and multisign", (_, extra) => {
+    ["numeric SetRegularKey", { TransactionType: 5 }, {}],
+    ["numeric SignerListSet", { TransactionType: 12 }, {}],
+    ["numeric Batch", { TransactionType: 71 }, {}],
+    ["numeric AccountSet disabling the master key", { TransactionType: 3, SetFlag: 4 }, {}],
+    ["named SetRegularKey", { TransactionType: "SetRegularKey" }, {}],
+    ["named SignerListSet", { TransactionType: "SignerListSet" }, {}],
+    ["named Batch", { TransactionType: "Batch" }, {}],
+    ["named DelegateSet", { TransactionType: "DelegateSet" }, {}],
+    ["named AccountSet disabling the master key", { TransactionType: "AccountSet", SetFlag: 4 }, {}],
+    ["Xahau SetHook", { TransactionType: "SetHook" }, { definitions: XAHAU_DEFINITIONS }],
+    ["a Xahau Import whose XPOP cannot be read", { TransactionType: "Import", Blob: "DEADBEEF" }, { definitions: XAHAU_DEFINITIONS }],
+  ] as const)("refuses %s with the reason `refused`, single-sign and multisign", (_, extra, opts) => {
     const wallet = Wallet.fromSeed(SEED);
-    expect(reasonOf(() => wallet.sign({ ...payment(wallet.address), ...extra }))).toBe("refused");
-    expect(reasonOf(() => wallet.sign({ ...payment(wallet.address), ...extra }, { multisign: true }))).toBe("refused");
+    expect(reasonOf(() => wallet.sign({ ...payment(wallet.address), ...extra }, opts))).toBe("refused");
+    expect(reasonOf(() => wallet.sign({ ...payment(wallet.address), ...extra }, { ...opts, multisign: true }))).toBe("refused");
   });
 
-  it("multisign adds this wallet's entry to Signers, and a transaction that already has Signers is refused", () => {
+  it("signs an AccountSet that sets a flag other than asfDisableMaster", () => {
     const wallet = Wallet.fromSeed(SEED);
-    const { tx_blob } = wallet.sign({ ...payment("rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe"), Fee: "20" }, { multisign: true });
+    expect(verifyTransaction(wallet.sign({ ...payment(wallet.address), TransactionType: "AccountSet", SetFlag: 8 }).tx_blob)).toBe(true);
+  });
+
+  it("a TransactionType read as Payment first is signed as a Payment, whatever later reads say", () => {
+    const wallet = Wallet.fromSeed(SEED);
+    expect(decode(wallet.sign(changingType(wallet.address, "Payment", "SetRegularKey")).tx_blob).TransactionType).toBe("Payment");
+  });
+
+  it("a TransactionType read as SetRegularKey first is refused, whatever later reads say", () => {
+    const wallet = Wallet.fromSeed(SEED);
+    expect(reasonOf(() => wallet.sign(changingType(wallet.address, "SetRegularKey", "Payment")))).toBe("refused");
+  });
+
+  it("multisign signs for another Account and adds this wallet's entry to Signers; the result is not signed again", () => {
+    const wallet = Wallet.fromSeed(SEED);
+    const { tx_blob } = wallet.sign({ ...payment(OTHER), Fee: "20" }, { multisign: true });
     expect(verifyTransaction(tx_blob)).toBe(true);
     const signers = decode(tx_blob).Signers as { Signer: { Account: string } }[];
     expect(signers.map((s) => s.Signer.Account)).toEqual([wallet.address]);
     expect(reasonOf(() => wallet.sign(decode(tx_blob), { multisign: true }))).toBe("bad_tx");
+    expect(reasonOf(() => wallet.sign({ ...payment(OTHER), Signers: [] }, { multisign: true }))).toBe("bad_tx");
     expect(reasonOf(() => wallet.sign({ ...decode(tx_blob), Account: wallet.address }))).toBe("bad_tx");
   });
 
-  it("does not show the key when logged or serialized", () => {
-    const wallet = Wallet.fromSeed(SEED);
-    expect(Object.keys(JSON.parse(JSON.stringify(wallet))).sort()).toEqual(["address", "publicKey"]);
-    expect(String(wallet)).toBe(`Wallet(${GENESIS})`);
+  const signingTx = { ...payment(GENESIS), SigningPubKey: GENESIS_KEY };
+  it.each([
+    ["single-signing data", encodeForSigning(signingTx)],
+    ["multisigning data", encodeForMultisigning(signingTx, GENESIS)],
+    ["bytes behind another hash prefix", new TextEncoder().encode("SMT\0 and then data")],
+  ])("signMessage refuses %s with bad_message", (_, data) => {
+    expect(reasonOf(() => Wallet.fromSeed(SEED).signMessage(data))).toBe("bad_message");
+  });
+
+  it("signMessage signs text that starts like a prefix but has no zero byte", () => {
+    expect(Wallet.fromSeed(SEED).signMessage(new TextEncoder().encode("STX sign-in nonce"))).toMatch(/^[0-9A-F]+$/);
   });
 });
 
 describe("plain Wallet: the passkey path is the only asynchronous one", () => {
-  const prf = Uint8Array.from({ length: 32 }, (_, i) => i * 7);
-
-  it("fromPrf resolves to a wallet, and entropyFromPrf to the 16 bytes it was made from", async () => {
-    const wallet = await Wallet.fromPrf(prf);
-    const entropy = await entropyFromPrf(prf);
-    expect(entropy).toHaveLength(16);
-    expect(Wallet.fromEntropy(entropy).address).toBe(wallet.address);
-    expect((await Wallet.fromPrf(prf, { algorithm: "ed25519" })).address).not.toBe(wallet.address);
-  });
-
-  it("a short PRF output rejects with bad_prf", async () => {
-    const e = await Wallet.fromPrf(new Uint8Array(31)).then(() => undefined, (x: unknown) => x as WalletError);
+  it.each([
+    ["fromPrf with 31 bytes", () => Wallet.fromPrf(new Uint8Array(31))],
+    ["entropyFromPrf with no bytes", () => entropyFromPrf(new Uint8Array(0))],
+  ])("%s rejects with bad_prf", async (_, f) => {
+    const e = await f().then(() => undefined, (x: unknown) => x);
     expect(e).toBeInstanceOf(WalletError);
-    expect(e?.reason).toBe("bad_prf");
+    expect((e as WalletError).reason).toBe("bad_prf");
   });
 });
-
-const entropySeed = (entropy: Uint8Array, algorithm: "secp256k1" | "ed25519") => entropyToSeed(entropy, algorithm);

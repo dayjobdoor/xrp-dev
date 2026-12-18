@@ -83,12 +83,6 @@ describe("verifyTransaction / signerMatchesAccount", () => {
 });
 
 describe("publicKeyToAddress", () => {
-  it("derives addresses for valid keys", async () => {
-    const [a, b] = ["snoPBrXtMeMyMHUVTgbuqAfg1SUTb", "sEdSJHS4oiAdz7w2X2ni1gFiqtbJHqE"].map((s) => XrplWallet.fromSeed(s));
-    expect(await run(publicKeyToAddress(a!.publicKey))).toBe(a!.address);
-    expect(await run(publicKeyToAddress(b!.publicKey))).toBe(b!.address);
-  });
-
   it.each([`04${"11".repeat(32)}`, "00".repeat(33), "11".repeat(32), `02${"00".repeat(32)}`, "zz", `ED${"FF".repeat(32)}`])("rejects %s", async (key) => {
     await expect(run(publicKeyToAddress(key))).rejects.toMatchObject({ _tag: "AddressError" });
   });

@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Effect, Fiber } from "effect";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { ClientError } from "../src/errors.js";
 import { autofill, createRpcClient, createWsClient, submit, type RpcClient } from "../src/effect/client.js";
 import { Client, createWsClient as createWsPromiseClient } from "../src/client.js";
@@ -27,14 +27,10 @@ describe("rpc client", () => {
   });
 
   it("uses the global fetch looked up at call time", async () => {
-    const orig = globalThis.fetch;
     const c = createRpcClient({ url: "http://x/" });
-    globalThis.fetch = fakeFetch(() => json({ result: { ok: 1 } }));
-    try {
-      expect(await Effect.runPromise(c.request("m"))).toEqual({ ok: 1 });
-    } finally {
-      globalThis.fetch = orig;
-    }
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(fakeFetch(() => json({ result: { ok: 1 } })));
+    onTestFinished(() => fetch.mockRestore());
+    expect(await Effect.runPromise(c.request("m"))).toEqual({ ok: 1 });
   });
 
   it("W-R02 maps errors", async () => {
@@ -63,7 +59,8 @@ describe("rpc client", () => {
     const f = ((_u: string, init: RequestInit) => (signals.push(init.signal!), Promise.resolve(json({ result: { status: "success" } })))) as unknown as typeof globalThis.fetch;
     const c = createRpcClient({ url: "http://x/", fetch: f, timeoutMs: 40 });
     const eff = c.request("m");
-    await new Promise((r) => setTimeout(r, 120)); // longer than the timeout, so an eagerly created signal would be aborted by now
+    // A 40 ms signal made with `eff` fires before this longer one made after it.
+    await new Promise((r) => AbortSignal.timeout(50).addEventListener("abort", r));
     expect(await Effect.runPromise(eff)).toEqual({ status: "success" });
     expect(signals[0]!.aborted).toBe(false);
 
@@ -129,7 +126,8 @@ class FakeWS {
     this.emit("close", {});
   }
 }
-const tick = () => new Promise((r) => setTimeout(r, 5));
+// Drains the microtasks the fake socket and the fibers queue; no wall-clock wait.
+const tick = () => new Promise((r) => setImmediate(r));
 const ws = (timeoutMs?: number) =>
   createWsClient({ url: "ws://x", WebSocket: FakeWS as unknown as typeof WebSocket, ...(timeoutMs ? { timeoutMs } : {}) });
 
@@ -258,16 +256,18 @@ describe("ws client", () => {
     expect((await next).reason).toBe("timeout");
   });
 
-  // Real timers, since Bun's `vi` has no async timer control; the margins are wide enough for a loaded CI machine.
   it("a timeout fails only its own request and keeps the socket", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
     const c = ws(600);
     const slow = run(c.request("slow"));
-    await new Promise((r) => setTimeout(r, 300));
+    vi.advanceTimersByTime(300);
     const fast = Effect.runPromise(c.request("fast"));
     const sock = FakeWS.last;
+    vi.advanceTimersByTime(300);
     expect((await slow).reason).toBe("timeout");
     expect(sock.closed).toBe(false);
-    // "fast" has about 300 ms of its own budget left; the node answers inside it.
+    // "fast" has 300 ms of its own budget left; the node answers inside it.
     sock.emit("message", { data: JSON.stringify({ id: sock.sent.find((m) => m.command === "fast")?.id, status: "success", result: { ok: 1 } }) });
     expect(await fast).toEqual({ ok: 1 });
     expect(sock.closed).toBe(false);
@@ -535,8 +535,8 @@ describe("autofill / submit", () => {
     for (const ledger of [100, 2 ** 32, "junk"]) {
       const { client, calls } = stub({ ...h, fee: { drops: { open_ledger_fee: "12" }, ledger_current_index: ledger }, ledger_current: { ledger_current_index: ledger } });
       const out = await Effect.runPromise(autofill(client, { Account: "rA", LastLedgerSequence: 2 ** 32 - 1 }));
-      expect(out).toMatchObject({ Fee: "12", Sequence: 7, LastLedgerSequence: 2 ** 32 - 1 });
-      expect(calls.map((c) => c.method)).not.toContain("ledger_current");
+      expect(out, String(ledger)).toMatchObject({ Fee: "12", Sequence: 7, LastLedgerSequence: 2 ** 32 - 1 });
+      expect(calls.map((c) => c.method), String(ledger)).not.toContain("ledger_current");
     }
     const { client } = stub(h);
     expect((await Effect.runPromise(autofill(client, { Account: "rA", LastLedgerSequence: 5 }))).LastLedgerSequence).toBe(5);
@@ -559,15 +559,6 @@ describe("websocket client, Promise API", () => {
     await c.close();
     expect((await pending)?.reason).toBe("closed");
     expect(FakeWS.last.closed).toBe(true);
-  });
-
-  it("request resolves to the result", async () => {
-    const c = createWsPromiseClient({ url: "ws://x", WebSocket: FakeWS as unknown as typeof WebSocket });
-    const p = c.request("ping");
-    await tick();
-    FakeWS.last.emit("message", { data: JSON.stringify({ id: FakeWS.last.sent[0].id, status: "success", result: { v: 1 } }) });
-    expect(await p).toEqual({ v: 1 });
-    await c.close();
   });
 });
 

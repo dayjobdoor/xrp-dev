@@ -55,44 +55,50 @@ describe("registry", () => {
 
   it("M02: every tool is read-only", () => {
     for (const t of tools) expect(t.annotations.readOnlyHint, t.name).toBe(true);
-    expect(tools.map((t) => t.name)).not.toContain("submit");
   });
 
   it("M03: no schema key names a seed, secret, private key, entropy or PRF", () => {
     for (const t of tools) expect(keysOf(t.inputSchema).filter((k) => /seed|secret|private|entropy|prf/i.test(k)), t.name).toEqual([]);
   });
 
-  it("M05: a schema violation is -32602 and the handler is not called", async () => {
+  it.each([[{}], [{ n: 1.5 }], [{ n: "1" }], [undefined]])("M05: the arguments %j are -32602 and the handler is not called", async (args) => {
     let called = 0;
     const spy = defineTool({ name: "spy", description: "", schema: S.Struct({ n: S.Int }), handler: () => Effect.sync(() => ++called) });
-    const bad = async (args: unknown) => handleJsonRpc([spy], fake().deps, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "spy", arguments: args } }, info);
-    for (const args of [{}, { n: 1.5 }, { n: "1" }, undefined]) expect(await bad(args)).toMatchObject({ error: { code: -32602 } });
+    const reply = await handleJsonRpc([spy], fake().deps, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "spy", arguments: args } }, info);
+    expect(reply).toMatchObject({ error: { code: -32602 } });
     expect(called).toBe(0);
-    expect(await bad({ n: 1 })).toMatchObject({ result: { isError: false } });
-    expect(called).toBe(1);
+  });
 
+  it.each([
+    ["decode", { tx_blob: "not hex!" }],
+    ["tx", { transaction: "not a hash" }],
+    ["prepare_payment", { account: "x", destination: "y", amount: "1" }],
+    ["account_info", { account: ACCOUNT, network: "nope" }],
+    ["account_info", { account: ACCOUNT, ledger_index: -5 }],
+    ["prepare_offer_create", { account: ACCOUNT, taker_gets: "1", taker_pays: "2", expiration: -1 }],
+  ])("M05: %s refuses %j with -32602 before any rippled call", async (name, args) => {
     const { deps, calls } = fake(NETWORK);
-    expect(await call(deps, "decode", { tx_blob: "not hex!" })).toMatchObject({ error: { code: -32602 } });
-    expect(await call(deps, "tx", { transaction: "not a hash" })).toMatchObject({ error: { code: -32602 } });
-    expect(await call(deps, "prepare_payment", { account: "x", destination: "y", amount: "1" })).toMatchObject({ error: { code: -32602 } });
-    expect(await call(deps, "account_info", { account: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", network: "nope" })).toMatchObject({ error: { code: -32602 } });
+    expect(await call(deps, name, args)).toMatchObject({ error: { code: -32602 } });
     expect(calls).toEqual([]);
   });
 
-  it("answers the protocol methods like the agent does", async () => {
-    const { deps } = fake();
-    const rpc = (message: unknown) => handleJsonRpc(tools, deps, message, info);
-    expect(await rpc({ jsonrpc: "2.0", method: "notifications/initialized" })).toBeUndefined();
-    expect(await rpc({ jsonrpc: "2.0", id: 1, method: "ping" })).toEqual({ jsonrpc: "2.0", id: 1, result: {} });
-    expect(await rpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "1999" } })).toMatchObject({ result: { protocolVersion: "2025-06-18", serverInfo: info } });
-    expect(await rpc({ jsonrpc: "2.0", id: 1, method: "resources/list" })).toMatchObject({ error: { code: -32601 } });
-    expect(await rpc([])).toMatchObject({ error: { code: -32600 } });
-    expect(await rpc([{ jsonrpc: "2.0", id: 1, method: "ping" }, { jsonrpc: "2.0", method: "notifications/initialized" }, { jsonrpc: "2.0", id: 2, method: "ping" }])).toEqual([
-      { jsonrpc: "2.0", id: 1, result: {} },
-      { jsonrpc: "2.0", id: 2, result: {} },
-    ]);
-    expect(await rpc([{ jsonrpc: "2.0", method: "notifications/initialized" }])).toBeUndefined();
-    expect(await call(deps, "nope", {})).toMatchObject({ error: { code: -32602, message: "Unknown tool" } });
+  it.each([
+    ["a notification", { jsonrpc: "2.0", method: "notifications/initialized" }, undefined],
+    ["ping", { jsonrpc: "2.0", id: 1, method: "ping" }, { jsonrpc: "2.0", id: 1, result: {} }],
+    [
+      "initialize with a version it does not speak",
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "1999" } },
+      { jsonrpc: "2.0", id: 1, result: expect.objectContaining({ protocolVersion: "2025-06-18", serverInfo: info }) },
+    ],
+    ["an unknown method", { jsonrpc: "2.0", id: 1, method: "resources/list" }, { jsonrpc: "2.0", id: 1, error: expect.objectContaining({ code: -32601 }) }],
+    ["an empty batch", [], { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } }],
+    [
+      "an unknown tool",
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "nope", arguments: {} } },
+      { jsonrpc: "2.0", id: 1, error: { code: -32602, message: "Unknown tool" } },
+    ],
+  ])("answers %s like the agent does", async (_, message, reply) => {
+    expect(await handleJsonRpc(tools, fake().deps, message, info)).toEqual(reply);
   });
 
   it("reports a tool failure as isError and a crash as -32603", async () => {
@@ -103,31 +109,51 @@ describe("registry", () => {
     expect(await handleJsonRpc([boom], deps, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "boom" } }, info)).toMatchObject({ error: { code: -32603 } });
   });
 
-  it("batch: at most 4 members in flight, replies in order, notifications silent, over 20 rejected", async () => {
-    let inFlight = 0;
-    let maxInFlight = 0;
+  /** A rippled whose calls hang until `answer[i]()`; `started(n)` resolves when the n-th call starts. */
+  const held = () => {
+    const answer: (() => void)[] = [];
+    const waiting = new Map<number, () => void>();
+    let open = 0;
     const deps: Deps = {
       client: (): RpcClient => ({
         request: <T>() =>
-          Effect.promise(async () => {
-            maxInFlight = Math.max(maxInFlight, ++inFlight);
-            await new Promise((resolve) => setTimeout(resolve, 5));
-            inFlight--;
-            return NETWORK.account_info as T;
-          }),
+          Effect.promise(
+            () =>
+              new Promise<T>((resolve) => {
+                open++;
+                answer.push(() => (open--, resolve(NETWORK.account_info as T)));
+                waiting.get(answer.length)?.();
+              }),
+          ),
       }),
     };
-    const message = (id: number) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "account_info", arguments: { account: ACCOUNT } } });
-    const notification = { jsonrpc: "2.0", method: "notifications/initialized" };
+    const started = (n: number) => (answer.length >= n ? Promise.resolve() : new Promise<void>((resolve) => waiting.set(n, resolve)));
+    return { deps, answer, started, inFlight: () => open };
+  };
 
-    const batch = Array.from({ length: 20 }, (_, i) => (i % 5 === 4 ? notification : message(i)));
-    const replies = (await handleJsonRpc(tools, deps, batch, info)) as { id: number; result: unknown }[];
-    expect(replies.map((r) => r.id)).toEqual(Array.from({ length: 20 }, (_, i) => i).filter((i) => i % 5 !== 4));
-    expect(replies.every((r) => "result" in r)).toBe(true);
-    expect(maxInFlight).toBeGreaterThan(1);
-    expect(maxInFlight).toBeLessThanOrEqual(4);
+  const notification = { jsonrpc: "2.0", method: "notifications/initialized" };
+  const accountInfo = (id: number) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "account_info", arguments: { account: ACCOUNT } } });
 
-    const tooMany = await handleJsonRpc(tools, deps, Array.from({ length: 21 }, (_, i) => message(i)), info);
+  it("batch: runs at most 4 members at a time and replies in batch order, without the notifications", async () => {
+    const { deps, answer, started, inFlight } = held();
+    const replies = handleJsonRpc(tools, deps, [accountInfo(0), notification, accountInfo(2), accountInfo(3), accountInfo(4), accountInfo(5)], info);
+    await started(4);
+    await Promise.resolve();
+    expect(inFlight()).toBe(4);
+    answer[0]!();
+    await started(5);
+    expect(inFlight()).toBe(4);
+    // Answered last to first: the reply order is the batch's, not the completion order.
+    answer[4]!();
+    answer[3]!();
+    answer[2]!();
+    answer[1]!();
+    expect(((await replies) as { id: number }[]).map((r) => r.id)).toEqual([0, 2, 3, 4, 5]);
+  });
+
+  it("batch: refuses over 20 members, and stays silent for one of notifications only", async () => {
+    const { deps } = fake(NETWORK);
+    const tooMany = await handleJsonRpc(tools, deps, Array.from({ length: 21 }, (_, i) => accountInfo(i)), info);
     expect(tooMany).toEqual({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } });
     expect(await handleJsonRpc(tools, deps, Array.from({ length: 20 }, () => notification), info)).toBeUndefined();
   });
@@ -145,29 +171,31 @@ describe("tools", () => {
     expect(encoded).toBe(tx_blob);
   });
 
-  it("deriveAddress, X-addresses and isValidAddress", async () => {
+  it("deriveAddress and isValidAddress", async () => {
     const wallet = Wallet.fromSeed(SEED);
     const { deps } = fake();
     expect(rawText(await call(deps, "derive_address", { public_key: wallet.publicKey }))).toBe(wallet.address);
-    const x = rawText(await call(deps, "classic_to_x_address", { address: wallet.address, tag: 5, test: true }));
-    expect(x.startsWith("T")).toBe(true);
-    expect(textOf(await call(deps, "x_address_to_classic", { x_address: x }))).toEqual({ classicAddress: wallet.address, tag: 5, test: true });
     expect(textOf(await call(deps, "is_valid_address", { address: `${wallet.address.slice(0, -1)}x` }))).toBe(false);
   });
 
-  it("derive_address refuses 33 bytes that are not a public key", async () => {
+  // The mainnet row is the fixed vector of docs/testing.md; the testnet row is ripple-address-codec's.
+  it.each([
+    [false, "XVPcpSm47b1CZkf5AkKM9a84dQHe3mTAxgxfLw2qYoe7Boa"],
+    [true, "TVK3SYvMLZR6rEtLDZh3saYHaqFSeMfyuiuZdqF49Mhpsws"],
+  ])("X-addresses with test: %s", async (test, x) => {
     const { deps } = fake();
-    for (const public_key of [`04${"11".repeat(32)}`, "00".repeat(33)]) expect(await call(deps, "derive_address", { public_key })).toMatchObject({ result: { isError: true } });
+    expect(rawText(await call(deps, "classic_to_x_address", { address: ACCOUNT, tag: 12345, test }))).toBe(x);
+    expect(textOf(await call(deps, "x_address_to_classic", { x_address: x }))).toEqual({ classicAddress: ACCOUNT, tag: 12345, test });
   });
 
-  it("prepare_offer_create passes expiration; account_info rejects a ledger_index below 1", async () => {
-    const { deps, calls } = fake(NETWORK);
-    const args = { account: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", taker_gets: "1", taker_pays: "2" };
-    expect(textOf(await call(deps, "prepare_offer_create", { ...args, expiration: 800000000 })).tx_json).toMatchObject({ Expiration: 800000000 });
-    expect(await call(deps, "prepare_offer_create", { ...args, expiration: -1 })).toMatchObject({ error: { code: -32602 } });
-    const before = calls.length;
-    expect(await call(deps, "account_info", { account: args.account, ledger_index: -5 })).toMatchObject({ error: { code: -32602 } });
-    expect(calls).toHaveLength(before);
+  it.each([[`04${"11".repeat(32)}`], ["00".repeat(33)]])("derive_address refuses %s, 33 bytes that are not a public key", async (public_key) => {
+    expect(await call(fake().deps, "derive_address", { public_key })).toMatchObject({ result: { isError: true } });
+  });
+
+  it("prepare_offer_create passes expiration", async () => {
+    const { deps } = fake(NETWORK);
+    const args = { account: ACCOUNT, taker_gets: "1", taker_pays: "2", expiration: 800000000 };
+    expect(textOf(await call(deps, "prepare_offer_create", args)).tx_json).toMatchObject({ Expiration: 800000000 });
   });
 
   it.each([

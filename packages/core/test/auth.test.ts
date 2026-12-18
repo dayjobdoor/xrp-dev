@@ -1,5 +1,5 @@
 import { sign as keypairSign } from "ripple-keypairs";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { Wallet as XrplWallet, multisign } from "xrpl";
 import {
   CHALLENGE_TTL_MS,
@@ -171,13 +171,9 @@ describe("verifyLogin", () => {
   it("ignores a `now` smuggled in with the request body", async () => {
     const good = await signed();
     const issuedAt = Number(good.challenge.split(".")[0]);
-    const realNow = Date.now;
-    Date.now = () => issuedAt + 6 * 60_000;
-    try {
-      expect(await verifyLogin(SECRET, { ...good, now: issuedAt + 1 } as typeof good)).toEqual({ code: "challenge_invalid" });
-    } finally {
-      Date.now = realNow;
-    }
+    const now = vi.spyOn(Date, "now").mockReturnValue(issuedAt + 6 * 60_000);
+    onTestFinished(() => now.mockRestore());
+    expect(await verifyLogin(SECRET, { ...good, now: issuedAt + 1 } as typeof good)).toEqual({ code: "challenge_invalid" });
   });
 
   it("binds the name: the signature of one name does not carry another", async () => {

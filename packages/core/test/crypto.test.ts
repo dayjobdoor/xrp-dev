@@ -1,7 +1,7 @@
-import { Effect, Exit } from "effect";
+import { Effect } from "effect";
 import fc from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
-import { base58CheckDecode, base58CheckEncode, base58Decode, base58Encode, bytesToHex, hexToBytes, ripemd160, sha256, sha512, sha512Half } from "../src/effect/crypto.js";
+import { base58CheckDecode, base58CheckEncode, base58Decode, base58Encode, bytesToHex, ripemd160, sha256, sha512, sha512Half } from "../src/effect/crypto.js";
 
 const run = Effect.runPromise;
 const utf8 = (s: string) => new TextEncoder().encode(s);
@@ -19,11 +19,9 @@ describe("W-C01 hashes", () => {
 });
 
 describe("W-C02 RIPEMD-160", () => {
-  it("fixed vectors", () => {
+  it("known answers (RIPEMD-160 reference vectors)", () => {
     expect(lower(ripemd160(utf8("")))).toBe("9c1185a5c5e9fc54612808977ee8f548b2258d31");
     expect(lower(ripemd160(utf8("abc")))).toBe("8eb208f7e05d987a9b044a8e98c6b087f15a0bfc");
-  });
-  it("known answers (RIPEMD-160 reference vectors)", () => {
     expect(lower(ripemd160(utf8("a")))).toBe("0bdc9d2d256b3ee9daae347be6f4dc835a467ffe");
     expect(lower(ripemd160(utf8("message digest")))).toBe("5d0689ef49d2fae572b881b123a85ffa21595f36");
     expect(lower(ripemd160(utf8("abcdefghijklmnopqrstuvwxyz")))).toBe("f71c27109c692c1b56bbdceb5b9d2865b3708dbc");
@@ -46,10 +44,6 @@ describe("W-C03 base58", () => {
       }),
     );
   });
-  it("rejects characters outside the XRPL alphabet", async () => {
-    const exit = await Effect.runPromiseExit(base58Decode("r0"));
-    expect(Exit.isFailure(exit) && JSON.stringify(exit.cause)).toContain("bad_base58");
-  });
 });
 
 describe("W-C04 base58check", () => {
@@ -59,14 +53,5 @@ describe("W-C04 base58check", () => {
     const tampered = text.slice(0, i) + (text[i] === "p" ? "s" : "p") + text.slice(i + 1);
     const err = await run(Effect.flip(base58CheckDecode(tampered)));
     expect(err.reason).toBe("bad_checksum");
-  });
-});
-
-describe("hex", () => {
-  it("is upper-case and rejects odd or non-hex input", async () => {
-    expect(bytesToHex(Uint8Array.of(0xab, 0x01))).toBe("AB01");
-    expect(await run(hexToBytes("ab01"))).toEqual(Uint8Array.of(0xab, 0x01));
-    expect((await run(Effect.flip(hexToBytes("abc")))).reason).toBe("bad_hex");
-    expect((await run(Effect.flip(hexToBytes("zz")))).reason).toBe("bad_hex");
   });
 });

@@ -42,14 +42,16 @@ describe("W-E03 known answers", () => {
     expect(bytesToHex(sig).toLowerCase()).toBe(SATOSHI_DER);
     expect(await run(verify(sig, d, pub))).toBe(true);
   });
+});
 
-  it("addScalars wraps mod n", () => {
+describe("addScalars", () => {
+  it("wraps mod n", () => {
     expect(addScalars(to32(n - 1n), to32(1n))).toEqual(to32(0n));
     expect(addScalars(to32(n - 1n), to32(n - 1n))).toEqual(to32(n - 2n));
     expect(addScalars(to32(2n), to32(3n))).toEqual(to32(5n));
   });
 
-  it("addScalars is (a+b) mod n", () => {
+  it("is (a+b) mod n", () => {
     fc.assert(
       fc.property(priv, priv, (a, b) => {
         expect(big(addScalars(a, b))).toBe((big(a) + big(b)) % n);

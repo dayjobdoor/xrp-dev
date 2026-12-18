@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import fc from "fast-check";
 import * as oracle from "ripple-address-codec";
+import { deriveAddress, deriveKeypair, generateSeed } from "ripple-keypairs";
 import { describe, expect, it } from "vite-plus/test";
 import {
   classicToXAddress,
@@ -11,6 +12,7 @@ import {
   encodeSeed,
   isValidClassicAddress,
   parseClassicAddress,
+  publicKeyToAddress,
   xAddressToClassic,
 } from "../src/effect/address.js";
 import { base58CheckEncode, hexToBytes } from "../src/effect/crypto.js";
@@ -23,6 +25,15 @@ describe("W-A01 public key to address", () => {
   it("genesis", async () => {
     const id = await run(deriveAccountId(await run(hexToBytes(GENESIS_PUB))));
     expect(await run(encodeAccountId(id))).toBe(GENESIS);
+  });
+  it("the address of any ripple-keypairs key, ed25519 or secp256k1, is ripple-keypairs' address", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.uint8Array({ minLength: 16, maxLength: 16 }), fc.constantFrom("ed25519", "ecdsa-secp256k1"), async (entropy, algorithm) => {
+        const { publicKey } = deriveKeypair(generateSeed({ entropy, algorithm }));
+        expect(await run(publicKeyToAddress(publicKey))).toBe(deriveAddress(publicKey));
+      }),
+      { numRuns: 200 },
+    );
   });
   it("AccountID encoding matches ripple-address-codec", async () => {
     await fc.assert(

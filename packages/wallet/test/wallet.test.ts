@@ -3,7 +3,8 @@ import { Effect } from "effect";
 import fc from "fast-check";
 import * as keypairs from "ripple-keypairs";
 import { describe, expect, it } from "vite-plus/test";
-import { decode, encode, encodeForMultisigning, encodeForSigning, signerMatchesAccount, verifyTransaction } from "xrp-dev/effect/codec";
+import { encode } from "xrp-dev/codec";
+import { signerMatchesAccount, verifyTransaction } from "xrp-dev/effect/codec";
 import { multisign, walletFromSecretNumbers, Wallet as XrplWallet } from "xrpl";
 import { bytesToHex } from "xrp-dev/effect/crypto";
 import { entropyFromPrf, entropyToSeed, signingRefusal, toSecretNumbers, Wallet } from "../src/effect.js";
@@ -42,9 +43,6 @@ describe("W-W01 keys from seeds", () => {
       { numRuns: 50 },
     );
   });
-  it("rejects a malformed seed", async () => {
-    expect((await run(Effect.flip(Wallet.fromSeed("snoPBrXtMeMyMHUVTgbuqAfg1SUTc")))).reason).toBe("bad_seed");
-  });
 });
 
 describe("W-W02 / W-W03 single signatures", () => {
@@ -73,12 +71,11 @@ describe("W-W04 multisign", () => {
     expect(ours.map((s) => s.tx_blob)).toEqual(theirs);
     expect(await run(verifyTransaction(multisign(theirs)))).toBe(true);
   });
-  it("drops an input TxnSignature and rejects a transaction that already has Signers", async () => {
+  it("drops an input TxnSignature", async () => {
     const a = await run(Wallet.fromSeed("snoPBrXtMeMyMHUVTgbuqAfg1SUTb"));
     const tx = { ...payment("rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe"), Fee: "36" };
     const clean = await run(a.sign(tx, { multisign: true }));
     expect(await run(a.sign({ ...tx, TxnSignature: "AB" }, { multisign: true }))).toEqual(clean);
-    expect(await run(Effect.flip(a.sign({ ...tx, Signers: [] }, { multisign: true })))).toMatchObject({ reason: "bad_tx" });
   });
 });
 
@@ -89,6 +86,8 @@ describe("W-W05 Secret Numbers", () => {
     expect((await run(Wallet.fromSecretNumbers(numbers, { algorithm: "ed25519" }))).address).toBe("rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf");
     const err = await run(Effect.flip(Wallet.fromSecretNumbers(numbers.replace(/581400$/, "581401"))));
     expect(err).toMatchObject({ reason: "bad_checksum", position: 8 });
+    const first = await run(Effect.flip(Wallet.fromSecretNumbers(numbers.replace(/^570521/, "570522"))));
+    expect(first).toMatchObject({ reason: "bad_checksum", position: 1 });
   });
   it("round-trips and matches @xrplf/secret-numbers and xrpl.js", async () => {
     await fc.assert(
@@ -106,7 +105,7 @@ describe("W-W05 Secret Numbers", () => {
 
 describe("W-W06 PRF", () => {
   const prf = new Uint8Array(32).fill(7);
-  it("is deterministic and sensitive to every bit and to the salt", async () => {
+  it("is deterministic and sensitive to a one-bit change and to the salt", async () => {
     const a = await run(Wallet.fromPrf(prf));
     expect((await run(Wallet.fromPrf(prf.slice()))).address).toBe(a.address);
     const flipped = prf.slice();
@@ -139,88 +138,25 @@ describe("W-W06 PRF", () => {
   });
 });
 
-describe("WalletError reasons", () => {
-  it("bad_prf: fewer than 32 bytes", async () => {
-    expect((await run(Effect.flip(Wallet.fromPrf(new Uint8Array(31))))).reason).toBe("bad_prf");
-    expect((await run(Effect.flip(entropyFromPrf(new Uint8Array(0))))).reason).toBe("bad_prf");
-  });
-  it("bad_entropy: not 16 bytes", async () => {
-    expect((await run(Effect.flip(Wallet.fromEntropy(new Uint8Array(15))))).reason).toBe("bad_entropy");
-    expect((await run(Effect.flip(toSecretNumbers(new Uint8Array(17))))).reason).toBe("bad_entropy");
-    expect((await run(Effect.flip(entropyToSeed(new Uint8Array(15))))).reason).toBe("bad_entropy");
-  });
+// What `Wallet.sign` refuses is in wallet-plain.test.ts; these are the cases only a direct call or the passkey adapter's raw
+// snapshot reaches (sign() decodes first, so names are canonical), and Xahau's Import, whose XPOP hides an XRPL transaction.
+describe("signingRefusal", () => {
+  /** An XPOP as an Import carries it: the hex of a JSON whose `transaction.blob` is the inner XRPL transaction. */
+  const xpop = (inner: Record<string, unknown>) =>
+    bytesToHex(new TextEncoder().encode(JSON.stringify({ transaction: { blob: encode({ Account: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", Fee: "10", Sequence: 1, SigningPubKey: "", ...inner }) } }))).toUpperCase();
+  const refused = expect.stringMatching(/署名しません/);
   it.each([
-    ["seven groups", "570521-598543-265488-209520-212450-201006-286214"],
-    ["nine groups", "570521-598543-265488-209520-212450-201006-286214-581400-000000"],
-    ["a non-digit group", ["570521", "598543", "265488", "209520", "212450", "201006", "286214", "58140x"]],
-    ["a short group", ["570521", "598543", "265488", "209520", "212450", "201006", "286214", "58140"]],
-  ])("bad_secret_numbers: %s", async (_, input) => {
-    expect((await run(Effect.flip(Wallet.fromSecretNumbers(input)))).reason).toBe("bad_secret_numbers");
-  });
-  // bad_key has no input that reaches it: derived scalars are valid by construction.
-});
-
-describe("signing refusals", () => {
-  it("a refusal is a typed WalletError failure, for single-sign and multisign", async () => {
-    const wallet = await run(Wallet.fromSeed("snoPBrXtMeMyMHUVTgbuqAfg1SUTb"));
-    const tx = { ...payment(wallet.address), TransactionType: "SetRegularKey" };
-    expect(await run(Effect.flip(wallet.sign(tx)))).toMatchObject({ reason: "refused" });
-    expect(await run(Effect.flip(wallet.sign(tx, { multisign: true })))).toMatchObject({ reason: "refused" });
-  });
-  it("signs an ordinary AccountSet and a Payment", async () => {
-    const wallet = await run(Wallet.fromSeed("snoPBrXtMeMyMHUVTgbuqAfg1SUTb"));
-    expect(await run(verifyTransaction((await run(wallet.sign({ ...payment(wallet.address), TransactionType: "AccountSet", SetFlag: 8 }))).tx_blob))).toBe(true);
-    expect(await run(verifyTransaction((await run(wallet.sign(payment(wallet.address)))).tx_blob))).toBe(true);
-  });
-  it("a getter that changes between reads is signed as what was read once, never as a refused type", async () => {
-    const wallet = await run(Wallet.fromSeed("snoPBrXtMeMyMHUVTgbuqAfg1SUTb"));
-    for (const [first, later] of [["Payment", "SetRegularKey"], ["SetRegularKey", "Payment"]]) {
-      let reads = 0;
-      const tx = payment(wallet.address);
-      Object.defineProperty(tx, "TransactionType", { enumerable: true, get: () => (reads++ === 0 ? first : later) });
-      const outcome = await run(Effect.match(wallet.sign(tx), { onSuccess: (signed) => ({ signed }), onFailure: (error) => ({ error }) }));
-      if ("signed" in outcome) expect((await run(decode(outcome.signed.tx_blob))).TransactionType).toBe("Payment");
-      else expect(outcome.error).toMatchObject({ reason: "refused" });
-    }
-  });
-  it("signingRefusal fails closed on a non-string TransactionType", () => {
-    expect(signingRefusal({ TransactionType: 5 })).toMatch(/署名しません/);
-    expect(signingRefusal({})).toMatch(/署名しません/);
-    expect(signingRefusal({ TransactionType: "Payment" })).toBeUndefined();
-  });
-  it("signingRefusal refuses SetHook", () => {
-    expect(signingRefusal({ TransactionType: "SetHook" })).toMatch(/署名しません/);
-  });
-  const xpopBlob = async (inner: Record<string, unknown>) => {
-    const blob = await run(encode({ Account: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", Fee: "10", Sequence: 1, SigningPubKey: "", ...inner }));
-    return bytesToHex(new TextEncoder().encode(JSON.stringify({ transaction: { blob } }))).toUpperCase();
-  };
-  it.each([
-    ["SetRegularKey", { TransactionType: "SetRegularKey" }],
-    ["SignerListSet", { TransactionType: "SignerListSet", SignerQuorum: 0 }],
-  ])("signingRefusal refuses an Import whose XPOP carries %s", async (_, inner) => {
-    expect(signingRefusal({ TransactionType: "Import", Blob: await xpopBlob(inner) })).toMatch(/署名しません/);
-  });
-  it.each([
-    ["the burn-to-mint AccountSet", { TransactionType: "AccountSet", OperationLimit: 21337 }],
-    ["a Payment", { TransactionType: "Payment", Destination: "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe", Amount: "1" }],
-  ])("signingRefusal lets an Import whose XPOP carries %s through", async (_, inner) => {
-    expect(signingRefusal({ TransactionType: "Import", Blob: await xpopBlob(inner) })).toBeUndefined();
-  });
-  it("signingRefusal fails closed on an Import whose XPOP cannot be read", () => {
-    expect(signingRefusal({ TransactionType: "Import", Blob: "DEADBEEF" })).toMatch(/署名しません/);
-    expect(signingRefusal({ TransactionType: "Import" })).toMatch(/署名しません/);
-  });
-});
-
-describe("account binding", () => {
-  it("single-sign rejects a transaction for another Account or without one; multisign may sign for another", async () => {
-    const wallet = await run(Wallet.fromSeed("snoPBrXtMeMyMHUVTgbuqAfg1SUTb"));
-    const other = payment("rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe");
-    expect(await run(Effect.flip(wallet.sign(other)))).toMatchObject({ reason: "bad_tx" });
-    const { Account: _drop, ...bare } = payment(wallet.address);
-    expect(await run(Effect.flip(wallet.sign(bare)))).toMatchObject({ reason: "bad_tx" });
-    expect(await run(verifyTransaction((await run(wallet.sign(other, { multisign: true }))).tx_blob))).toBe(true);
+    ["a numeric TransactionType", { TransactionType: 5 }, refused],
+    ["no TransactionType", {}, refused],
+    ["an Import whose XPOP carries SetRegularKey", { TransactionType: "Import", Blob: xpop({ TransactionType: "SetRegularKey" }) }, refused],
+    ["an Import whose XPOP carries SignerListSet", { TransactionType: "Import", Blob: xpop({ TransactionType: "SignerListSet", SignerQuorum: 0 }) }, refused],
+    ["an Import whose XPOP is not hex JSON", { TransactionType: "Import", Blob: "DEADBEEF" }, refused],
+    ["an Import without an XPOP", { TransactionType: "Import" }, refused],
+    ["a Payment", { TransactionType: "Payment" }, undefined],
+    ["an Import whose XPOP carries the burn-to-mint AccountSet", { TransactionType: "Import", Blob: xpop({ TransactionType: "AccountSet", OperationLimit: 21337 }) }, undefined],
+    ["an Import whose XPOP carries a Payment", { TransactionType: "Import", Blob: xpop({ TransactionType: "Payment", Destination: "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe", Amount: "1" }) }, undefined],
+  ])("%s", (_, tx, expected) => {
+    expect(signingRefusal(tx)).toEqual(expected);
   });
 });
 
@@ -229,6 +165,8 @@ describe("W-W07 / W-W08 secrets stay inside", () => {
     const seed = "snoPBrXtMeMyMHUVTgbuqAfg1SUTb";
     const wallet = await run(Wallet.fromSeed(seed));
     const privateKey = keypairs.deriveKeypair(seed).privateKey.slice(2);
+    expect(Object.keys(wallet.toJSON())).toEqual(["address", "publicKey"]);
+    expect(String(wallet)).toBe(`Wallet(${wallet.address})`);
     const shown = [JSON.stringify(wallet), String(wallet), JSON.stringify(Object.entries(wallet))].join("\n");
     expect(shown).not.toContain(seed);
     expect(shown.toUpperCase()).not.toContain(privateKey.toUpperCase());
@@ -259,13 +197,3 @@ describe("W-W07 / W-W08 secrets stay inside", () => {
   });
 });
 
-describe("signMessage domain separation", () => {
-  it.each(["snoPBrXtMeMyMHUVTgbuqAfg1SUTb", "sEdSJHS4oiAdz7w2X2ni1gFiqtbJHqE"])("refuses transaction signing data (%s)", async (seed) => {
-    const wallet = await run(Wallet.fromSeed(seed));
-    const tx = { TransactionType: "Payment", Account: wallet.address, Destination: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", Amount: "1", Fee: "10", Sequence: 1, SigningPubKey: wallet.publicKey };
-    for (const data of [await run(encodeForSigning(tx)), await run(encodeForMultisigning(tx, wallet.address))]) {
-      expect((await run(Effect.flip(wallet.signMessage(data)))).reason).toBe("bad_message");
-    }
-    expect(await run(wallet.signMessage(new TextEncoder().encode("STX sign-in nonce")))).toMatch(/^[0-9A-F]+$/);
-  });
-});

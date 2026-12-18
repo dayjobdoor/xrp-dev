@@ -13,12 +13,7 @@ afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
 const parse = (text: string) => {
   const m = /^---\n([\s\S]*?)\n---\n/.exec(text);
-  const fm: Record<string, string> = {};
-  for (const line of (m?.[1] ?? "").split("\n")) {
-    const kv = /^(\w+):\s*(.*)$/.exec(line);
-    if (kv) fm[kv[1]!] = kv[2]!;
-  }
-  return { fm, body: text.slice(m?.[0].length ?? 0) };
+  return { fm: (m ? Bun.YAML.parse(m[1]!) : {}) as { name?: unknown; description?: unknown }, body: text.slice(m?.[0].length ?? 0) };
 };
 
 const markers: Record<string, string[][]> = {
@@ -37,7 +32,7 @@ describe("skills", () => {
 
     it(`S01 ${name}: frontmatter`, () => {
       expect(fm.name).toBe(name);
-      expect(fm.description?.trim().length).toBeGreaterThan(0);
+      expect(fm.description).toEqual(expect.stringMatching(/\S/));
     });
 
     describe(`S02 ${name}: code blocks`, () => {
@@ -50,7 +45,7 @@ describe("skills", () => {
           expect(res.typecheck).toBe("");
           expect(res.err).toBe("");
           expect(res.code).toBe(0);
-          for (const marker of markers[name]![i]!) expect(res.out).toContain(marker);
+          expect(markers[name]![i]!.filter((marker) => !res.out.includes(marker))).toEqual([]);
         }, 180_000);
       });
     });

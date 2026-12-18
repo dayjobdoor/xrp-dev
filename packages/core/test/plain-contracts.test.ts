@@ -7,6 +7,7 @@ import {
   base58CheckEncode,
   base58Decode,
   base58Encode,
+  bytesToHex,
   decode,
   decodeAccountId,
   ed25519,
@@ -27,6 +28,7 @@ const reason = (f: () => unknown, ctor: new (...a: never[]) => Error): unknown =
     f();
   } catch (e) {
     expect(e).toBeInstanceOf(ctor);
+    expect(e).toBeInstanceOf(Error);
     return (e as { reason: unknown }).reason;
   }
   throw new Error("did not throw");
@@ -39,6 +41,11 @@ describe("crypto: what throws, and which reason", () => {
     expect(reason(() => hexToBytes("abc"), CryptoError)).toBe("bad_hex");
     expect(reason(() => hexToBytes("zz"), CryptoError)).toBe("bad_hex");
     expect(hexToBytes("")).toEqual(new Uint8Array());
+  });
+
+  it("hex: bytesToHex writes upper case, hexToBytes reads lower case too", () => {
+    expect(bytesToHex(Uint8Array.of(0xab, 0x01))).toBe("AB01");
+    expect(hexToBytes("ab01")).toEqual(Uint8Array.of(0xab, 0x01));
   });
 
   it("base58Decode and base58CheckDecode", () => {

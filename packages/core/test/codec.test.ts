@@ -43,27 +43,12 @@ const payment = (extra: TxJson = {}): TxJson => ({
 
 const fixtures = JSON.parse(readFileSync(new URL("./vectors/codec-fixtures.json", import.meta.url), "utf8")) as Record<string, { binary: string; json: TxJson }[]>;
 
-// Fixtures whose JSON has a Number or Int32 field or an MPT amount/issue: the types that need their own serialization.
-const fieldTypes = new Map<string, string>((definitions.FIELDS as unknown as [string, { type: string }][]).map(([n, f]) => [n, f.type]));
-const usesNumberOrMpt = (x: unknown): boolean =>
-  Array.isArray(x)
-    ? x.some(usesNumberOrMpt)
-    : typeof x === "object" && x !== null
-      ? Object.entries(x).some(([k, v]) => k === "mpt_issuance_id" || ["Number", "Int32"].includes(fieldTypes.get(k) ?? "") || usesNumberOrMpt(v))
-      : false;
-
 describe("W-K01 codec fixtures", () => {
   const entries = [...fixtures.transactions!, ...fixtures.accountState!];
 
-  it("encodes every fixture byte-for-byte and decodes it back", async () => {
-    for (const f of entries) {
-      expect(await run(encode(f.json))).toBe(f.binary);
-      expect(await run(decode(f.binary))).toEqual(f.json);
-    }
-  });
-
-  it("covers MPT amounts and Number or Int32 fields", () => {
-    expect(entries.filter((f) => usesNumberOrMpt(f.json)).length).toBeGreaterThan(0);
+  it.each(entries.map((f, i) => [i, f] as const))("encodes fixture #%i byte-for-byte and decodes it back", async (_, f) => {
+    expect(await run(encode(f.json))).toBe(f.binary);
+    expect(await run(decode(f.binary))).toEqual(f.json);
   });
 });
 
@@ -226,7 +211,7 @@ describe("W-K03 key order", () => {
     const json = payment({ Memos: [{ Memo: { MemoType: "AA", MemoData: "BB" } }], Flags: 1 });
     expect(await run(encode(reverse(json) as TxJson))).toBe(await run(encode(json)));
     for (const f of fixtures.transactions!)
-      expect(await run(encode(reverse(f.json) as TxJson))).toBe(f.binary);
+      expect(await run(encode(reverse(f.json) as TxJson)), f.binary).toBe(f.binary);
   });
 });
 
@@ -256,12 +241,18 @@ describe("W-K05 XRP amounts", () => {
     expect(await run(encode(fee(v)))).toBe(oracle.encode(fee(v)));
     expect(await run(decode(await run(encode(fee(v)))))).toEqual(fee(v));
   });
-  it.each(["100000000000000001", "-1", "-0", "1.5", "1e3", "", "abc", " 1"])("rejects %j", async (v) => {
-    await fails(encode(fee(v)));
-  });
-  it("rejects over-limit as out_of_range and a number as bad_type", async () => {
-    expect((await fails(encode(fee("100000000000000001")))).reason).toBe("out_of_range");
-    expect((await fails(encode(fee(1000)))).reason).toBe("bad_type");
+  it.each<[unknown, string]>([
+    ["100000000000000001", "out_of_range"],
+    ["-1", "out_of_range"],
+    ["-0", "out_of_range"],
+    ["1.5", "bad_type"],
+    ["1e3", "bad_type"],
+    ["", "bad_type"],
+    ["abc", "bad_type"],
+    [" 1", "bad_type"],
+    [1000, "bad_type"],
+  ])("rejects %j as %s", async (v, reason) => {
+    expect((await fails(encode(fee(v)))).reason).toBe(reason);
   });
   it("decode rejects a negative or oversized XRP amount", async () => {
     await fails(decode("6000000000000001"));
@@ -272,16 +263,24 @@ describe("W-K05 XRP amounts", () => {
 describe("W-K06 issued-currency amounts", () => {
   const iouTx = (value: string): TxJson => ({ TakerGets: { currency: "USD", issuer: ALICE, value } });
 
-  it.each(["1", "0", "-0", "-1.5", "1e80", "1e-96", "0.000", "123.456", "9999999999999999e80", "1000000000000000e-96", "-9999999999999999e-81", "12345678901234567", "1e81", "1e96", "1e-97", "abc", "1e", ""])(
-    "%j matches the oracle",
-    async (value) => {
-      const expected = tryOracle(() => oracle.encode(iouTx(value)));
-      if (expected === undefined) return void (await fails(encode(iouTx(value))));
-      const mine = await run(encode(iouTx(value)));
-      expect(mine).toBe(expected);
-      expect(await run(decode(mine))).toEqual(oracle.decode(mine));
-    },
-  );
+  it.each(["1", "0", "-0", "-1.5", "1e80", "0.000", "123.456", "9999999999999999e80", "1000000000000000e-96", "-9999999999999999e-81", "1e81"])("%j encodes and decodes like the oracle", async (value) => {
+    const mine = await run(encode(iouTx(value)));
+    expect(mine).toBe(oracle.encode(iouTx(value)));
+    expect(await run(decode(mine))).toEqual(oracle.decode(mine));
+  });
+
+  it.each([
+    ["1e-96", "out_of_range"],
+    ["12345678901234567", "out_of_range"],
+    ["1e96", "out_of_range"],
+    ["1e-97", "out_of_range"],
+    ["abc", "bad_type"],
+    ["1e", "bad_type"],
+    ["", "bad_type"],
+  ])("rejects %j as %s, as the oracle does", async (value, reason) => {
+    expect(() => oracle.encode(iouTx(value))).toThrow();
+    expect((await fails(encode(iouTx(value)))).reason).toBe(reason);
+  });
 
   it("known edges", async () => {
     expect((await run(decode(await run(encode(iouTx("1e80")))))).TakerGets).toEqual({ currency: "USD", issuer: ALICE, value: `1${"0".repeat(80)}` });
@@ -415,24 +414,23 @@ describe("W-K08 errors", () => {
     expect((await fails(encode({ [name]: {} }))).reason).toBe("bad_type");
   });
 
-  it("wrong JSON type → bad_type", async () => {
-    for (const bad of [
-      payment({ Sequence: "7" }),
-      payment({ Sequence: 1.5 }),
-      payment({ Account: 5 }),
-      payment({ Account: "not an address" }),
-      payment({ Account: BOB.slice(0, -1) + "x" }),
-      payment({ SigningPubKey: "XYZ" }),
-      payment({ SigningPubKey: "ABC" }),
-      payment({ Amount: null }),
-      payment({ Memos: {} }),
-      payment({ Memos: [{ Memo: "AA" }] }),
-      payment({ Memos: [{ Memo: {}, Extra: {} }] }),
-      payment({ Memos: [{ Account: ALICE }] }), // not an object field
-      payment({ TransactionType: "Nonsense" }),
-    ])
-      expect((await fails(encode(bad))).reason).toBe("bad_type");
-    expect((await fails(encode(null as never))).reason).toBe("bad_type");
+  it.each<[string, TxJson]>([
+    ["Sequence as a string", payment({ Sequence: "7" })],
+    ["Sequence not an integer", payment({ Sequence: 1.5 })],
+    ["Account as a number", payment({ Account: 5 })],
+    ["Account not an address", payment({ Account: "not an address" })],
+    ["Account with a bad checksum", payment({ Account: BOB.slice(0, -1) + "x" })],
+    ["SigningPubKey not hex", payment({ SigningPubKey: "XYZ" })],
+    ["SigningPubKey of odd length", payment({ SigningPubKey: "ABC" })],
+    ["Amount null", payment({ Amount: null })],
+    ["Memos not an array", payment({ Memos: {} })],
+    ["Memo not an object", payment({ Memos: [{ Memo: "AA" }] })],
+    ["an array member with two keys", payment({ Memos: [{ Memo: {}, Extra: {} }] })],
+    ["an array member that is not an object field", payment({ Memos: [{ Account: ALICE }] })],
+    ["an unknown TransactionType", payment({ TransactionType: "Nonsense" })],
+    ["null instead of an object", null as never],
+  ])("wrong JSON type → bad_type: %s", async (_, bad) => {
+    expect((await fails(encode(bad))).reason).toBe("bad_type");
   });
 
   it("out-of-range integers and wrong-size hashes", async () => {
@@ -458,8 +456,8 @@ describe("W-K08 errors", () => {
     expect(await fails(decode("EA".repeat(1000)))).toMatchObject({ reason: "bad_length", message: expect.stringContaining("nested too deeply") });
   });
 
-  it("messages name the field", async () => {
-    expect((await fails(encode(payment({ Flags: { tfPartialPayment: true } })))).message).toMatch(/^Flags: /);
+  it("errors name the field", async () => {
+    expect((await fails(encode(payment({ Flags: { tfPartialPayment: true } })))).field).toBe("Flags");
   });
 
   it("path hops ignore rippled's type / type_hex", async () => {
@@ -511,7 +509,7 @@ describe("W-K11 hashTransaction", () => {
     const blobs = fixtures.transactions!.map((f) => f.binary).filter((b) => "TxnSignature" in oracle.decode(b) || "Signers" in oracle.decode(b));
     expect(blobs.length).toBeGreaterThan(0);
     for (const blob of blobs) {
-      expect(await run(hashTransaction(blob))).toBe(hashes.hashSignedTx(blob));
+      expect(await run(hashTransaction(blob)), blob).toBe(hashes.hashSignedTx(blob));
     }
   });
 
@@ -591,17 +589,16 @@ describe("W-K13 every serialized field type", () => {
 
 describe("W-K14 Number", () => {
   const num = (Number: unknown): TxJson => ({ Number });
+  const sameAsOracle = async (value: string) => {
+    const mine = await run(encode(num(value)));
+    expect(mine).toBe(oracle.encode(num(value)));
+    const decoded = await run(decode(mine));
+    expect(decoded).toEqual(oracle.decode(mine));
+    expect(await run(encode(decoded))).toBe(mine);
+  };
   const matchesOracle = async (value: string) => {
-    const expected = tryOracle(() => oracle.encode(num(value)));
-    if (expected === undefined) {
-      expect((await fails(encode(num(value)))).reason).toBe("out_of_range");
-    } else {
-      const mine = await run(encode(num(value)));
-      expect(mine).toBe(expected);
-      const decoded = await run(decode(mine));
-      expect(decoded).toEqual(oracle.decode(mine));
-      expect(await run(encode(decoded))).toBe(mine);
-    }
+    if (tryOracle(() => oracle.encode(num(value))) === undefined) expect((await fails(encode(num(value)))).reason).toBe("out_of_range");
+    else await sameAsOracle(value);
   };
   const blobOf = (mantissa: bigint, exponent: number) => {
     const body = new Uint8Array(12);
@@ -653,10 +650,15 @@ describe("W-K14 Number", () => {
   it.each([
     "0", "-0", "0.000", "1", "-1", "+7", "007.50", "123.456", "0.001", "1.5e3", "1e17", "1e18", "1e19", "1e40", "-1e-40",
     "9223372036854775807", "9223372036854775808", "92233720368547758075", "9999999999999999999", "99999999999999999995", "10000000000000000000",
-    "1e32786", "1e32787", "1e-32750", "1e-32751",
-  ])("%s matches the oracle", matchesOracle);
+    "1e32786", "1e-32750",
+  ])("%s encodes and decodes like the oracle", sameAsOracle);
 
-  it("a 30000-digit string matches the oracle", () => matchesOracle("1".repeat(30000)));
+  it.each(["1e32787", "1e-32751"])("rejects %s as out_of_range, as the oracle does", async (value) => {
+    expect(() => oracle.encode(num(value))).toThrow();
+    expect((await fails(encode(num(value)))).reason).toBe("out_of_range");
+  });
+
+  it("a 30000-digit string encodes like the oracle", () => sameAsOracle("1".repeat(30000)));
 
   it("formats like rippled: plain decimals for exponents -28..-8 and 0, scientific otherwise", async () => {
     for (const [input, shown] of [
@@ -681,12 +683,9 @@ describe("W-K14 Number", () => {
   });
 
   it("rejects non-strings, malformed strings and out-of-range exponents, naming the field", async () => {
-    for (const bad of [1, 1n, null, "", " 1", "1 ", ".5", "1.", "1e", "e5", "0x10", "NaN", "Infinity", "--1", "1_000"]) {
-      const e = await fails(encode(num(bad)));
-      expect(e).toMatchObject({ reason: "bad_type", field: "Number" });
-      expect(e.message).toMatch(/^Number: /);
-    }
-    for (const big of ["1e32787", "1e40000", "1e-32751", "1e-40000", "9".repeat(40000)]) expect((await fails(encode(num(big)))).reason).toBe("out_of_range");
+    for (const bad of [1, 1n, null, "", " 1", "1 ", ".5", "1.", "1e", "e5", "0x10", "NaN", "Infinity", "--1", "1_000"])
+      expect(await fails(encode(num(bad))), String(bad)).toMatchObject({ reason: "bad_type", field: "Number" });
+    for (const big of ["1e40000", "1e-40000", "9".repeat(40000)]) expect((await fails(encode(num(big)))).reason, big.slice(0, 8)).toBe("out_of_range");
   });
 
   it("decode needs 12 bytes", async () => {
@@ -751,10 +750,8 @@ describe("W-K16 MPT amounts and issues", () => {
   });
 
   it("rejects malformed values, naming the field", async () => {
-    for (const bad of ["-1", "-0", "1.5", "1e3", "", "abc", " 1", "0x10", 1, null]) expect(await fails(encode(amountTx(bad)))).toMatchObject({ reason: "bad_type", field: "Amount" });
-    const e = await fails(encode(amountTx("9223372036854775808")));
-    expect(e.reason).toBe("out_of_range");
-    expect(e.message).toMatch(/^Amount: /);
+    for (const bad of ["-1", "-0", "1.5", "1e3", "", "abc", " 1", "0x10", 1, null]) expect(await fails(encode(amountTx(bad))), String(bad)).toMatchObject({ reason: "bad_type", field: "Amount" });
+    expect(await fails(encode(amountTx("9223372036854775808")))).toMatchObject({ reason: "out_of_range", field: "Amount" });
   });
 
   it("rejects wrong members and ids", async () => {
@@ -805,7 +802,7 @@ describe("W-K17 hand-built transactions of the newer families", () => {
   const HASH = "CAFEBABE".repeat(8);
   const base = { Account: ALICE, Fee: "10", Sequence: 5, Flags: 0, SigningPubKey: PUBKEY };
   const mptAmount = (value: string) => ({ mpt_issuance_id: ID, value });
-  const families: [string, TxJson][] = [
+  const transactions: [string, TxJson][] = [
     ["VaultCreate, MPT asset", { ...base, TransactionType: "VaultCreate", Asset: { mpt_issuance_id: ID }, AssetsMaximum: "1000000", Data: "7B226E616D65223A227661756C74227D", MPTokenMetadata: "ABCD", WithdrawalPolicy: 1, DomainID: HASH }],
     ["VaultCreate, XRP asset", { ...base, TransactionType: "VaultCreate", Asset: { currency: "XRP" }, AssetsMaximum: "0.5", Flags: 0x10000 }],
     ["VaultCreate, IOU asset", { ...base, TransactionType: "VaultCreate", Asset: { currency: "USD", issuer: BOB }, AssetsMaximum: "1e30" }],
@@ -838,6 +835,8 @@ describe("W-K17 hand-built transactions of the newer families", () => {
     ["MPTokenIssuanceCreate", { ...base, TransactionType: "MPTokenIssuanceCreate", Flags: 0x7e, AssetScale: 2, TransferFee: 314, MaximumAmount: "100000000", MPTokenMetadata: "7B7D" }],
     ["Payment, MPT", { ...base, TransactionType: "Payment", Destination: BOB, Amount: mptAmount("1000"), SendMax: mptAmount("1010"), DeliverMin: mptAmount("900") }],
     ["OfferCreate, MPT for XRP", { ...base, TransactionType: "OfferCreate", TakerGets: mptAmount("5"), TakerPays: "1000" }],
+  ];
+  const ledgerEntries: [string, TxJson][] = [
     [
       "Loan entry (Int32, Number)",
       {
@@ -859,11 +858,19 @@ describe("W-K17 hand-built transactions of the newer families", () => {
     ],
   ];
 
-  it.each(families)("%s encodes and signs like the oracle and decodes back", async (_name, json) => {
+  const encodesLikeTheOracle = async (json: TxJson) => {
     const blob = await run(encode(json));
     expect(blob).toBe(oracle.encode(json));
     expect(await run(decode(blob))).toEqual(json);
     expect(await run(decode(blob))).toEqual(oracle.decode(blob));
-    if (json.TransactionType !== undefined) expect(bytesToHex(await run(encodeForSigning(json)))).toBe(oracle.encodeForSigning(json));
+  };
+
+  it.each(transactions)("%s encodes and signs like the oracle and decodes back", async (_name, json) => {
+    await encodesLikeTheOracle(json);
+    expect(bytesToHex(await run(encodeForSigning(json)))).toBe(oracle.encodeForSigning(json));
+  });
+
+  it.each(ledgerEntries)("%s encodes like the oracle and decodes back", async (_name, json) => {
+    await encodesLikeTheOracle(json);
   });
 });

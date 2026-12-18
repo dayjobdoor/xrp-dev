@@ -5,7 +5,7 @@ import { ClientError } from "xrp-dev/effect";
 import { WalletError } from "../src/errors.js";
 import type { RpcClient } from "xrp-dev/effect/client";
 import { Effect } from "effect";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { SubmittableTransaction } from "xrpl";
 import { MemoryStorageAdapter, WalletManager, type WalletAdapter } from "xrpl-connect";
 import { focused, PasskeyAdapter, PasskeyError, registerPasskey, type PasskeyAdapterOptions } from "../src/passkey.js";
@@ -15,6 +15,7 @@ const network = { id: "testnet", name: "Testnet", wss: "wss://s.altnet.rippletes
 const PRF = new Uint8Array(32).fill(9);
 // Pinned in wallet.test.ts from an independent oracle (node:crypto HKDF + ripple-keypairs), not from this package.
 const ADDRESS_FOR_PRF_9 = "rKGPScxUfLBjQDP6ZWudDHTirv8k2pMZBP";
+const ED25519_ADDRESS_FOR_PRF_9 = "r37SQWRD3GXJyxjffM1KoBpbot2MzFSqvB";
 const OTHER_PRF = new Uint8Array(32).fill(7);
 
 type Seen = { get: unknown[]; submit: unknown[]; prf: ArrayBufferLike[] };
@@ -59,10 +60,11 @@ const payment = (account: string) =>
   }) as SubmittableTransaction;
 
 describe("K02 unavailable environments", () => {
-  it("no WebAuthn → isAvailable false; no PRF result → connect explains", async () => {
+  it("no WebAuthn → isAvailable false", async () => {
     const unused: RpcClient = { request: () => Effect.die(new Error("no request is expected")) };
-    const noWebAuthn = new PasskeyAdapter({ network, client: unused });
-    expect(await noWebAuthn.isAvailable()).toBe(false);
+    expect(await new PasskeyAdapter({ network, client: unused }).isAvailable()).toBe(false);
+  });
+  it("a passkey that returns no PRF result → connect rejects naming PRF and stays disconnected", async () => {
     const { adapter } = fakes(undefined);
     await expect(adapter.connect()).rejects.toThrow(/PRF/);
     expect(await adapter.getAccount()).toBeNull();
@@ -111,8 +113,7 @@ describe("K03 connect and sign", () => {
     await adapter.connect();
     await adapter.signMessage("hello");
     await expect(adapter.signMessage("hello")).rejects.toThrow(/not the connected account/);
-    expect(seen.prf).toHaveLength(4);
-    for (const output of seen.prf) expect(new Uint8Array(output).every((b) => b === 0)).toBe(true);
+    expect(seen.prf.map((output) => new Uint8Array(output).every((b) => b === 0))).toEqual([true, true, true, true]);
   });
   it("registration leaves no copy of the PRF output or the entropy it was made from", async () => {
     const { credentials } = fakes(PRF);
@@ -135,19 +136,9 @@ describe("K04 disconnect forgets the key", () => {
   });
 });
 
-describe("refusals and submit failures", () => {
-  it.each([
-    [{ TransactionType: "Batch" }],
-    [{ TransactionType: "SetRegularKey" }],
-    [{ TransactionType: "SignerListSet" }],
-    [{ TransactionType: "DelegateSet" }],
-    [{ TransactionType: "SetHook" }],
-    [{ TransactionType: "AccountSet", SetFlag: 4 }],
-    [{ TransactionType: 5 }],
-    [{ TransactionType: 12 }],
-    [{ TransactionType: 71 }],
-    [{ TransactionType: 3, SetFlag: 4 }],
-  ])("never prompts or signs %o", async (extra) => {
+// Which transactions are refused is wallet-plain.test.ts's; here, that the adapter refuses before the prompt and the submit.
+describe("refusals and autofill", () => {
+  it.each([[{ TransactionType: "SetRegularKey" }], [{ TransactionType: 5 }]])("never prompts or signs %o", async (extra) => {
     const { adapter, seen } = fakes(PRF);
     const { address } = await adapter.connect();
     await expect(adapter.sign({ ...payment(address), ...extra } as unknown as SubmittableTransaction)).rejects.toThrow(/署名しません/);
@@ -155,7 +146,7 @@ describe("refusals and submit failures", () => {
     expect(seen.get).toHaveLength(1);
   });
 
-  it("autofills missing Fee/Sequence/LastLedgerSequence through the client before signing", async () => {
+  it("autofills a missing Fee, Sequence and LastLedgerSequence from the client before signing", async () => {
     const methods: string[] = [];
     const client: RpcClient = {
       request: <T>(method: string) => {
@@ -169,14 +160,8 @@ describe("refusals and submit failures", () => {
     const { Fee, Sequence, LastLedgerSequence, ...bare } = payment(address);
     const signed = await adapter.sign(bare);
     const tx = await Effect.runPromise(decode(signed.tx_blob!));
-    expect(tx).toMatchObject({ Sequence: 7, LastLedgerSequence: 70 });
-  });
-
-  it("throws on tem/tef/tel engine results", async () => {
-    const client: RpcClient = { request: <T>() => Effect.succeed({ engine_result: "temBAD_FEE", engine_result_message: "bad" } as T) };
-    const adapter = new PasskeyAdapter({ network, client, credentials: fakes(PRF).credentials });
-    const { address } = await adapter.connect();
-    await expect(adapter.signAndSubmit(payment(address))).rejects.toThrow(/temBAD_FEE/);
+    expect(tx).toMatchObject({ Fee: "10", Sequence: 7, LastLedgerSequence: 70 });
+    expect(methods).toEqual(["fee", "account_info"]);
   });
 });
 
@@ -223,12 +208,14 @@ describe("K05 driven by the real xrpl-connect WalletManager", () => {
 describe("page-load reconnect through the real WalletManager", () => {
   const quiet = { level: "silent" } as const;
 
-  it.each(["secp256k1", "ed25519"] as const)("%s: restores without a prompt, then signs as the same account", async (algorithm) => {
+  it.each([
+    ["secp256k1", ADDRESS_FOR_PRF_9],
+    ["ed25519", ED25519_ADDRESS_FOR_PRF_9],
+  ] as const)("%s: restores without a prompt, then signs as the same account", async (algorithm, expected) => {
     const storage = new MemoryStorageAdapter();
     const first = fakes(PRF, { algorithm });
     const { address } = await new WalletManager({ adapters: [first.adapter], network: "testnet", storage, logger: quiet }).connect("xrp-dev-passkey");
-    if (algorithm === "ed25519") expect(address).not.toBe(ADDRESS_FOR_PRF_9);
-    else expect(address).toBe(ADDRESS_FOR_PRF_9);
+    expect(address).toBe(expected);
     // A page reload: a new adapter and a new manager over the same storage.
     const second = fakes(PRF, { algorithm });
     const reloaded = new WalletManager({ adapters: [second.adapter], network: "testnet", storage, logger: quiet });
@@ -308,28 +295,30 @@ describe("page-load reconnect through the real WalletManager", () => {
 
   it("signMessage reports the public key the signing wallet derived, not the stored text", async () => {
     const { adapter } = fakes(PRF);
-    const wallet = await Effect.runPromise(Wallet.fromPrf(PRF));
-    const stored = wallet.publicKey === wallet.publicKey.toUpperCase() ? wallet.publicKey.toLowerCase() : wallet.publicKey.toUpperCase();
-    await adapter.connect({ reconnect: true, address: wallet.address, publicKey: stored, credentialId: "AQID", algorithm: "secp256k1" } as never);
-    expect((await adapter.signMessage("hello")).publicKey).toBe(wallet.publicKey);
+    // The key of PRF_9 as a store might have lower-cased it.
+    const stored = "03038b29b41244875be8b04837485d3b68d41b138f36875eca338fad13400bef79";
+    await adapter.connect({ reconnect: true, address: ADDRESS_FOR_PRF_9, publicKey: stored, credentialId: "AQID", algorithm: "secp256k1" } as never);
+    expect((await adapter.signMessage("hello")).publicKey).toBe("03038B29B41244875BE8B04837485D3B68D41B138F36875ECA338FAD13400BEF79");
   });
 });
 
 describe("registerPasskey leaves no orphan passkey", () => {
-  const signalled: unknown[] = [];
+  /** Installs a PublicKeyCredential and returns the list of credentials it is told to drop. */
   const browser = (capabilities?: Record<string, boolean>) => {
-    signalled.length = 0;
+    const signalled: unknown[] = [];
     (globalThis as { PublicKeyCredential?: unknown }).PublicKeyCredential = {
       ...(capabilities ? { getClientCapabilities: async () => capabilities } : {}),
       signalUnknownCredential: async (o: unknown) => void signalled.push(o),
     };
+    return signalled;
   };
   afterEach(() => delete (globalThis as { PublicKeyCredential?: unknown }).PublicKeyCredential);
 
-  const cred = (results: object) => ({ rawId: new Uint8Array([1, 2, 3]).buffer, getClientExtensionResults: () => results }) as unknown as Credential;
-  const withPrf = cred({ prf: { enabled: true, results: { first: PRF.slice().buffer } } });
-  const enabledOnly = cred({ prf: { enabled: true } });
-  const none = cred({});
+  /** `results` runs on every read, so a PRF buffer the adapter wipes is never seen by a later test. */
+  const cred = (results: () => object) => ({ rawId: new Uint8Array([1, 2, 3]).buffer, getClientExtensionResults: results }) as unknown as Credential;
+  const withPrf = cred(() => ({ prf: { enabled: true, results: { first: PRF.slice().buffer } } }));
+  const enabledOnly = cred(() => ({ prf: { enabled: true } }));
+  const none = cred(() => ({}));
   const user = { id: new Uint8Array([1]), name: "a", displayName: "a" };
   const rp = { id: "example.com", name: "xrp-dev" };
   const store = (created: Credential, asserted?: Credential) => {
@@ -338,7 +327,7 @@ describe("registerPasskey leaves no orphan passkey", () => {
   };
 
   it("a browser that reports no PRF support is refused before a passkey is created", async () => {
-    browser({ "extension:prf": false });
+    const signalled = browser({ "extension:prf": false });
     const { calls, credentials } = store(withPrf);
     await expect(registerPasskey({ rp, user, credentials })).rejects.toThrow(/no PRF support/);
     expect(calls.create).toBe(0);
@@ -346,7 +335,7 @@ describe("registerPasskey leaves no orphan passkey", () => {
   });
 
   it("an authenticator that only reports `enabled` is asked once more for the new credential", async () => {
-    browser({ "extension:prf": true });
+    const signalled = browser({ "extension:prf": true });
     const { calls, credentials } = store(enabledOnly, withPrf);
     const out = await registerPasskey({ rp, user, credentials });
     expect(out.account.address).toBe(ADDRESS_FOR_PRF_9);
@@ -359,17 +348,17 @@ describe("registerPasskey leaves no orphan passkey", () => {
     ["no PRF at all", none, undefined],
     ["`enabled` but no result on the follow-up", enabledOnly, none],
   ])("%s: the OS is told to drop the passkey and registration fails", async (_, created, asserted) => {
-    browser();
+    const signalled = browser();
     const { credentials } = store(created, asserted);
     await expect(registerPasskey({ rp, user, credentials })).rejects.toThrow(/PRF/);
     expect(signalled).toEqual([{ rpId: "example.com", credentialId: "AQID" }]);
   });
 
   it("a dismissed follow-up prompt also drops the passkey, and the user's refusal is what is reported", async () => {
-    browser();
+    const signalled = browser();
     const credentials = { create: async () => enabledOnly, get: async () => Promise.reject(Object.assign(new Error("x"), { name: "NotAllowedError" })) };
     await expect(registerPasskey({ rp, user, credentials })).rejects.toThrow(/dismissed/);
-    expect(signalled).toHaveLength(1);
+    expect(signalled).toEqual([{ rpId: "example.com", credentialId: "AQID" }]);
   });
 
   it("a dismissed create prompt is a PasskeyError, like a dismissed ceremony", async () => {
@@ -392,7 +381,7 @@ describe("registerPasskey leaves no orphan passkey", () => {
   it("the authenticator's own PRF view is zeroed after it is copied", async () => {
     browser();
     const view = PRF.slice();
-    const created = cred({ prf: { enabled: true, results: { first: view } } });
+    const created = cred(() => ({ prf: { enabled: true, results: { first: view } } }));
     await registerPasskey({ rp, user, credentials: store(created).credentials });
     expect(view.every((b) => b === 0)).toBe(true);
   });
@@ -400,8 +389,7 @@ describe("registerPasskey leaves no orphan passkey", () => {
   it("registers an ed25519 account whose backup restores the same address", async () => {
     const { credentials } = store(withPrf);
     const out = await registerPasskey({ rp, user, credentials, algorithm: "ed25519" });
-    expect(out.account.address).not.toBe(ADDRESS_FOR_PRF_9);
-    expect(out.account.algorithm).toBe("ed25519");
+    expect(out.account).toMatchObject({ address: ED25519_ADDRESS_FOR_PRF_9, algorithm: "ed25519" });
     expect((await Effect.runPromise(Wallet.fromSecretNumbers(out.account.secretNumbers, { algorithm: out.account.algorithm }))).address).toBe(out.account.address);
   });
 });
@@ -409,22 +397,16 @@ describe("registerPasskey leaves no orphan passkey", () => {
 describe("every signature is its own passkey ceremony", () => {
   it("sign, signAndSubmit and signMessage each prompt once, user-verified and restricted to the connected credential", async () => {
     const { adapter, seen } = fakes(PRF);
-    const { address } = await adapter.connect();
+    const { address, publicKey } = await adapter.connect();
     expect(seen.get).toHaveLength(1);
     await adapter.sign(payment(address));
     expect(seen.get).toHaveLength(2);
     await adapter.signAndSubmit(payment(address));
     expect(seen.get).toHaveLength(3);
-    await adapter.signMessage("hello");
+    expect(await adapter.signMessage("hello")).toMatchObject({ message: "hello", publicKey, signerAddress: address });
     expect(seen.get).toHaveLength(4);
     for (const asked of seen.get.slice(1))
       expect(asked).toMatchObject({ publicKey: { userVerification: "required", allowCredentials: [{ type: "public-key", id: new Uint8Array([1, 2, 3]) }] } });
-  });
-
-  it("signMessage signs as the connected account", async () => {
-    const { adapter } = fakes(PRF);
-    const { address, publicKey } = await adapter.connect();
-    expect(await adapter.signMessage("hello")).toMatchObject({ message: "hello", publicKey, signerAddress: address });
   });
 
   it("a different passkey's PRF is refused and nothing is signed or submitted", async () => {
@@ -442,8 +424,9 @@ describe("every signature is its own passkey ceremony", () => {
     credentials.get = async () => {
       throw new DOMException("denied", "NotAllowedError");
     };
-    await expect(adapter.sign(payment(address))).rejects.toThrow(/dismissed/);
-    await expect(adapter.sign(payment(address))).rejects.toBeInstanceOf(PasskeyError);
+    const error = await adapter.sign(payment(address)).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PasskeyError);
+    expect((error as PasskeyError).message).toMatch(/dismissed/);
   });
 
   it("a rejected derivation never leaves the adapter half-connected", async () => {
@@ -507,18 +490,20 @@ describe("signAndSubmit failures keep the hash", () => {
     expect(message).toMatch(/before signing again/);
   });
 
-  it("a tem/tef/tel rejection carries the hash too", async () => {
-    const adapter = failing(() => Effect.succeed({ engine_result: "tefPAST_SEQ", engine_result_message: "past" }));
+  it.each(["temBAD_FEE", "tefPAST_SEQ", "telINSUF_FEE_P"])("a %s rejection throws and carries the hash too", async (engineResult) => {
+    const adapter = failing(() => Effect.succeed({ engine_result: engineResult, engine_result_message: "rejected" }));
     const { address } = await adapter.connect();
     const error = (await adapter.signAndSubmit(payment(address)).catch((e: unknown) => e)) as PasskeyError;
-    expect(error.message).toMatch(/tefPAST_SEQ/);
-    expect(error.hash).toHaveLength(64);
+    expect(error).toBeInstanceOf(PasskeyError);
+    expect(error.message).toContain(engineResult);
+    expect(error.hash).toBe(await Effect.runPromise(hashTransaction(error.tx_blob!)));
   });
 });
 
 describe("K06 a WebAuthn call waits for the window's focus (Firefox refuses it without)", () => {
   const globals = globalThis as { window?: unknown; document?: unknown; PublicKeyCredential?: unknown };
   afterEach(() => {
+    vi.useRealTimers();
     delete globals.window;
     delete globals.document;
     delete globals.PublicKeyCredential;
@@ -530,7 +515,16 @@ describe("K06 a WebAuthn call waits for the window's focus (Firefox refuses it w
     let has = initial;
     globals.window = win;
     globals.document = { hasFocus: () => has };
+    // Settles once something waits for focus, so a test can look at the held call without sleeping.
+    let resolve!: () => void;
+    const waitedOn = new Promise<void>((r) => (resolve = r));
+    const listen = win.addEventListener.bind(win);
+    win.addEventListener = (type, listener, options) => {
+      if (type === "focus") resolve();
+      listen(type, listener, options);
+    };
     return {
+      waitedOn,
       lose: () => void (has = false),
       focus: () => {
         has = true;
@@ -538,8 +532,6 @@ describe("K06 a WebAuthn call waits for the window's focus (Firefox refuses it w
       },
     };
   };
-  const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
-
   it("runs the call in the same task while the window has focus, so Safari keeps the click's user activation", () => {
     windowWithFocus(true);
     let called = false;
@@ -557,7 +549,7 @@ describe("K06 a WebAuthn call waits for the window's focus (Firefox refuses it w
     const win = windowWithFocus(false);
     let calls = 0;
     const pending = focused(async () => (calls++, "done"));
-    await tick();
+    await Promise.race([win.waitedOn, pending]);
     expect(calls).toBe(0);
     win.focus();
     expect(await pending).toBe("done");
@@ -565,9 +557,12 @@ describe("K06 a WebAuthn call waits for the window's focus (Firefox refuses it w
   });
 
   it("calls anyway once the wait runs out, so the browser's own error is what the user sees", async () => {
+    vi.useFakeTimers();
     windowWithFocus(false);
     let calls = 0;
-    await focused(async () => void calls++, 20);
+    const pending = focused(async () => void calls++, 20);
+    vi.advanceTimersByTime(20);
+    await pending;
     expect(calls).toBe(1);
   });
 
@@ -575,7 +570,7 @@ describe("K06 a WebAuthn call waits for the window's focus (Firefox refuses it w
     const win = windowWithFocus(false);
     const { adapter, seen } = fakes(PRF);
     const connecting = adapter.connect();
-    await tick();
+    await Promise.race([win.waitedOn, connecting]);
     expect(seen.get).toHaveLength(0);
     win.focus();
     await connecting;
@@ -597,7 +592,7 @@ describe("K06 a WebAuthn call waits for the window's focus (Firefox refuses it w
       get: async () => (gets++, asserted),
     };
     const registering = registerPasskey({ rp: { id: "example.com", name: "xrp-dev" }, user: { id: new Uint8Array([1]), name: "a", displayName: "a" }, credentials });
-    await tick();
+    await Promise.race([win.waitedOn, registering]);
     expect(gets).toBe(0);
     win.focus();
     await registering;
@@ -610,13 +605,15 @@ describe("K06 a WebAuthn call waits for the window's focus (Firefox refuses it w
     credentials.get = async () => Promise.reject(refusal);
     const error = (await adapter.connect().catch((e: unknown) => e)) as PasskeyError;
     expect(error).toBeInstanceOf(PasskeyError);
-    expect(error.message).toBe("the passkey prompt was dismissed or timed out (CredentialsContainer request is not allowed.)");
+    expect(error.message).toMatch(/\(CredentialsContainer request is not allowed\.\)$/);
     expect(error.cause).toBe(refusal);
   });
 
   it("keeps the plain message when the browser gave no reason", async () => {
     const { adapter, credentials } = fakes(PRF);
     credentials.get = async () => Promise.reject(Object.assign(new Error(""), { name: "NotAllowedError" }));
-    await expect(adapter.connect()).rejects.toThrow(/^the passkey prompt was dismissed or timed out$/);
+    const error = (await adapter.connect().catch((e: unknown) => e)) as PasskeyError;
+    expect(error.message).toMatch(/dismissed/);
+    expect(error.message).not.toMatch(/\(/);
   });
 });

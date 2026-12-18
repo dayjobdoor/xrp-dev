@@ -48,8 +48,7 @@ describe("key material does not outlive its use", () => {
   });
 
   it("a group that fails its checksum leaves none of the entropy decoded before it", async () => {
-    const groups = toSecretNumbers(ENTROPY);
-    const bad = [...groups.slice(0, 7), `${groups[7]!.slice(0, 5)}${(Number(groups[7]![5]) + 1) % 9}`];
+    const bad = [...toSecretNumbers(ENTROPY).slice(0, 7), "377867"]; // the eighth group is 377866
     const { arrays, error } = await recordAllocations(() => Wallet.fromSecretNumbers(bad));
     expect(error).toMatchObject({ reason: "bad_checksum", position: 8 });
     expect(copiesOf(arrays, ENTROPY.slice(0, 8))).toBe(0);

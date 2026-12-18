@@ -1,11 +1,18 @@
 // Wallet half of the P04 runner Worker: bundled by portability.test.ts, run in workerd without nodejs_compat.
 import { verifyTransaction } from "xrp-dev/codec";
-import { Wallet } from "../../src/index.js";
+import { entropyFromPrf, Wallet } from "../../src/index.js";
+import { PasskeyAdapter } from "../../src/passkey.js";
 
 interface Expected {
   ed25519Zero: string;
   payments: { seed: string; tx: Record<string, unknown>; tx_blob: string; hash: string }[];
+  multisigned: { seed: string; tx: Record<string, unknown>; tx_blob: string }[];
+  prf: { input: number[]; entropyHex: string; secp256k1: string; ed25519: string };
+  /** A transaction for the passkey adapter to sign, without `Account`: the adapter fills in the connected one. */
+  passkeyTx: Record<string, unknown>;
 }
+
+const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
 const GENESIS = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
 const NUMBERS = "570521-598543-265488-209520-212450-201006-286214-581400";
@@ -39,6 +46,25 @@ export default {
         return { ...signed, verified: verifyTransaction(signed.tx_blob) };
       }, { tx_blob: p.tx_blob, hash: p.hash, verified: true });
     }
+    for (const m of expected.multisigned) {
+      await check(`multisign ${m.seed.slice(0, 5)}`, async () => Wallet.fromSeed(m.seed).sign(m.tx, { multisign: true }).tx_blob, m.tx_blob);
+    }
+
+    // The PRF path is the one that needs WebCrypto (HKDF through crypto.subtle).
+    const prf = Uint8Array.from(expected.prf.input);
+    await check("PRF entropy", async () => hex(await entropyFromPrf(prf)), expected.prf.entropyHex);
+    await check("PRF addresses", async () => [(await Wallet.fromPrf(prf)).address, (await Wallet.fromPrf(prf, { algorithm: "ed25519" })).address], [expected.prf.secp256k1, expected.prf.ed25519]);
+    await check("passkey adapter connects and signs", async () => {
+      const credential = { rawId: new Uint8Array([1, 2, 3]).buffer, getClientExtensionResults: () => ({ prf: { enabled: true, results: { first: prf.slice().buffer } } }) };
+      const adapter = new PasskeyAdapter({
+        network: { id: "testnet", name: "Testnet", wss: "wss://s.altnet.rippletest.net:51233" },
+        client: { request: async () => Promise.reject(new Error("no request is expected")) },
+        credentials: { get: async () => credential, create: async () => credential } as never,
+      });
+      const { address } = await adapter.connect();
+      const signed = await adapter.sign(expected.passkeyTx as never);
+      return { address, verified: verifyTransaction(signed.tx_blob!) };
+    }, { address: expected.prf.secp256k1, verified: true });
 
     return Response.json({ failures, ran });
   },

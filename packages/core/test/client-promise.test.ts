@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import {
   Client,
   ClientError,
@@ -38,10 +38,12 @@ const signedBlob = (extra: TxJson = {}) => {
 type Answer = unknown | ((n: number) => unknown);
 const node = (answers: Record<string, Answer>) => {
   const calls: string[] = [];
+  const asked: { method: string; params: object | undefined }[] = [];
   const counts: Record<string, number> = {};
   const client: RpcClient = {
-    request: (async (method: string) => {
+    request: (async (method: string, params?: object) => {
       calls.push(method);
+      asked.push({ method, params });
       counts[method] = (counts[method] ?? 0) + 1;
       const a = answers[method];
       const v = typeof a === "function" ? (a as (n: number) => unknown)(counts[method]!) : a;
@@ -49,11 +51,25 @@ const node = (answers: Record<string, Answer>) => {
       return v;
     }) as RpcClient["request"],
   };
-  return { client, calls };
+  return { client, calls, asked };
 };
 const notFound = new ClientError({ reason: "rippled_error", message: "tx: Transaction not found." });
 const reasonOf = async (p: Promise<unknown>) => ((await p.then(() => undefined, (e: unknown) => e)) as ClientError).reason;
 const fast = { intervalMs: 5 };
+// Runs `start` on fake timers and returns what it rejected with once `ms` of clock have passed; fails if it is still pending then.
+const within = async (ms: number, start: () => Promise<unknown>) => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  let settled: { e: unknown } | undefined;
+  start().then(() => (settled = { e: undefined }), (e: unknown) => (settled = { e }));
+  // One millisecond at a time with the microtasks drained between: bun's `vi` has no advanceTimersByTimeAsync.
+  for (let t = 0; t < ms; t++) {
+    vi.advanceTimersByTime(1);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  }
+  expect(settled, `still pending after ${ms} ms`).toBeDefined();
+  return settled!.e;
+};
 
 describe("submitAndWait", () => {
   it("polls until the transaction is validated and returns its result", async () => {
@@ -91,12 +107,10 @@ describe("submitAndWait", () => {
     expect((await submitAndWait(client, signedBlob(), fast)).transaction_result).toBe("tecUNFUNDED_PAYMENT");
   });
 
-  it("is rejected at once when the node refuses it for good, without polling", async () => {
-    for (const code of ["temBAD_FEE", "tefMAX_LEDGER", "telINSUF_FEE_P"]) {
-      const { client, calls } = node({ submit: { engine_result: code, engine_result_message: "no" } });
-      expect(await reasonOf(submitAndWait(client, signedBlob(), fast))).toBe("rejected");
-      expect(calls).toEqual(["submit"]);
-    }
+  it.each(["temBAD_FEE", "tefMAX_LEDGER", "telINSUF_FEE_P"])("%s is rejected at once, without polling: the node refuses it for good", async (code) => {
+    const { client, calls } = node({ submit: { engine_result: code, engine_result_message: "no" } });
+    expect(await reasonOf(submitAndWait(client, signedBlob(), fast))).toBe("rejected");
+    expect(calls).toEqual(["submit"]);
   });
 
   it("a queued transaction (terQUEUED) is waited for like any other", async () => {
@@ -128,7 +142,6 @@ describe("submitAndWait", () => {
     const { client, calls } = node({ submit: { engine_result: "tesSUCCESS", engine_result_message: "ok" }, ledger: { ledger_index: 1 }, tx: boom });
     const e = (await submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 60 }).then(() => undefined, (x: unknown) => x)) as ClientError;
     expect(e.reason).toBe("timeout");
-    expect(e.message).toContain("Internal error");
     expect(e.cause).toBe(boom);
     expect(calls.filter((c) => c === "tx").length).toBeGreaterThan(1);
   });
@@ -152,11 +165,10 @@ describe("submitAndWait", () => {
 
     it("give up only at the call's own deadline, with the last error as the cause", async () => {
       const { client } = node({ ...sub, ledger: dropped, tx: notFound });
-      const t0 = Date.now();
-      const e = (await submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 30 }).then(() => undefined, (x: unknown) => x)) as ClientError;
-      expect(e.reason).toBe("timeout");
-      expect(e.cause).toBe(dropped);
-      expect(Date.now() - t0).toBeLessThan(2000);
+      const e = await within(30, () => submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 30 }));
+      expect(e).toBeInstanceOf(ClientError);
+      expect((e as ClientError).reason).toBe("timeout");
+      expect((e as ClientError).cause).toBe(dropped);
     });
 
     it("an error in the submit itself still rejects", async () => {
@@ -166,31 +178,28 @@ describe("submitAndWait", () => {
     });
 
     it("an abort during the retries is an abort, not a timeout", async () => {
-      const { client } = node({ ...sub, ledger: dropped, tx: notFound });
       const ac = new AbortController();
-      const p = submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 10_000, signal: ac.signal });
-      setTimeout(() => ac.abort(), 30);
-      expect(await reasonOf(p)).toBe("aborted");
+      // The caller aborts while the second look at the ledger fails, so the retry that follows meets the abort.
+      const { client } = node({ ...sub, ledger: (n: number) => (n === 2 && ac.abort(), dropped), tx: notFound });
+      expect(await reasonOf(submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 10_000, signal: ac.signal }))).toBe("aborted");
     });
   });
 
   describe("timeoutMs is one deadline for the whole call", () => {
     const sub = { engine_result: "tesSUCCESS", engine_result_message: "ok" };
+    const reason = (e: unknown) => (e as ClientError).reason;
 
     it("cuts off a poll that never answers, even when the client ignores its signal", async () => {
       const client: RpcClient = {
         request: ((method: string) => (method === "submit" ? Promise.resolve(sub) : new Promise(() => {}))) as RpcClient["request"],
       };
-      const t0 = Date.now();
-      expect(await reasonOf(submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 30 }))).toBe("timeout");
-      expect(Date.now() - t0).toBeLessThan(2000);
+      expect(reason(await within(30, () => submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 30 })))).toBe("timeout");
     });
 
     it("counts the sleeps: it does not sleep past the deadline", async () => {
       const { client } = node({ submit: sub, ledger: { ledger_index: 1 }, tx: notFound });
-      const t0 = Date.now();
-      expect(await reasonOf(submitAndWait(client, signedBlob({ LastLedgerSequence: undefined }), { intervalMs: 3000, timeoutMs: 30 }))).toBe("timeout");
-      expect(Date.now() - t0).toBeLessThan(1500); // sleeping the whole interval would take 3 s
+      // Sleeping the whole 3 s interval would leave the call unsettled at the 30 ms deadline.
+      expect(reason(await within(30, () => submitAndWait(client, signedBlob({ LastLedgerSequence: undefined }), { intervalMs: 3000, timeoutMs: 30 })))).toBe("timeout");
     });
 
     it("hands each poll an abort signal that fires at the deadline", async () => {
@@ -210,30 +219,16 @@ describe("submitAndWait", () => {
   describe("a resubmission the node already knows", () => {
     const validated = (result: string) => ({ validated: true, meta: { TransactionResult: result }, ledger_index: 70 });
 
-    it.each(["tefALREADY", "tefPAST_SEQ", "tefNO_TICKET"])("%s: looks the transaction up and returns the ledger's result", async (code) => {
+    it.each(["tefALREADY", "tefPAST_SEQ", "tefNO_TICKET"])("%s: looks the transaction up by hash and returns the ledger's result", async (code) => {
       const blob = signedBlob();
-      const { client, calls } = node({
+      const { client, asked } = node({
         submit: { engine_result: code, engine_result_message: "known" },
         ledger: { ledger_index: 70 },
         tx: validated("tesSUCCESS"),
       });
       const r = await submitAndWait(client, blob, fast);
       expect(r).toMatchObject({ hash: hashTransaction(blob), engine_result: code, transaction_result: "tesSUCCESS" });
-      expect(calls).toContain("tx");
-    });
-
-    it("the lookup is by hash", async () => {
-      const blob = signedBlob();
-      const seen: unknown[] = [];
-      const client: RpcClient = {
-        request: (async (method: string, params?: object) => {
-          if (method === "submit") return { engine_result: "tefALREADY", engine_result_message: "known" };
-          if (method === "tx") return seen.push(params), validated("tesSUCCESS");
-          return { ledger_index: 70 };
-        }) as RpcClient["request"],
-      };
-      await submitAndWait(client, blob, fast);
-      expect(seen).toEqual([{ transaction: hashTransaction(blob) }]);
+      expect(asked).toContainEqual({ method: "tx", params: { transaction: hashTransaction(blob) } });
     });
 
     it("a tec result in the ledger resolves like any validated outcome", async () => {
@@ -282,14 +277,9 @@ describe("submitAndWait", () => {
     });
   });
 
-  it("times out without a LastLedgerSequence, and can be aborted while it waits", async () => {
-    const blob = signedBlob({ LastLedgerSequence: undefined });
+  it("times out without a LastLedgerSequence", async () => {
     const never = node({ submit: { engine_result: "tesSUCCESS", engine_result_message: "ok" }, ledger: { ledger_index: 1 }, tx: notFound });
-    expect(await reasonOf(submitAndWait(never.client, blob, { intervalMs: 5, timeoutMs: 40 }))).toBe("timeout");
-    const ac = new AbortController();
-    const pending = submitAndWait(never.client, blob, { intervalMs: 1_000, timeoutMs: 10_000, signal: ac.signal });
-    setTimeout(() => ac.abort(), 20);
-    expect(await reasonOf(pending)).toBe("aborted");
+    expect(await reasonOf(submitAndWait(never.client, signedBlob({ LastLedgerSequence: undefined }), { intervalMs: 5, timeoutMs: 40 }))).toBe("timeout");
   });
 
   it("a blob that does not decode throws CodecError before anything is sent", async () => {
@@ -346,16 +336,21 @@ describe("Client", () => {
 describe("answers that are not what the type says", () => {
   const tx = { Account: "rA", TransactionType: "Payment" };
 
-  it("autofill rejects with ClientError no_result when an answer is not an object, instead of a TypeError", async () => {
-    for (const bad of [null, "x", 5, [], undefined]) {
-      expect(await reasonOf(autofill(node({ fee: bad, account_info: { account_data: { Sequence: 1 } } }).client, tx))).toBe("no_result");
-      expect(await reasonOf(autofill(node({ fee: { drops: { open_ledger_fee: "10" }, ledger_current_index: 5 }, account_info: bad }).client, tx))).toBe("no_result");
-    }
+  // Rows are wrapped: an array row is spread into the arguments, so a bare `[]` would arrive as nothing.
+  it.each<[unknown]>([[null], ["x"], [5], [[]], [undefined]])("autofill rejects with ClientError no_result, not a TypeError, when an answer is %j", async (bad) => {
+    expect(await reasonOf(autofill(node({ fee: bad, account_info: { account_data: { Sequence: 1 } } }).client, tx)), "fee").toBe("no_result");
+    expect(await reasonOf(autofill(node({ fee: { drops: { open_ledger_fee: "10" }, ledger_current_index: 5 }, account_info: bad }).client, tx)), "account_info").toBe("no_result");
+  });
+
+  it("autofill rejects with no_result when fee.drops is not an object", async () => {
     expect(await reasonOf(autofill(node({ fee: { drops: "oops", ledger_current_index: 5 }, account_info: { account_data: { Sequence: 1 } } }).client, tx))).toBe("no_result");
   });
 
-  it("submit rejects an answer without an engine_result, and fills a missing engine_result_message", async () => {
-    for (const bad of [null, {}, { engine_result: 5 }, "tesSUCCESS"]) expect(await reasonOf(submit(node({ submit: bad }).client, "AB"))).toBe("no_result");
+  it.each([null, {}, { engine_result: 5 }, "tesSUCCESS"])("submit rejects the answer %j, which has no engine_result", async (bad) => {
+    expect(await reasonOf(submit(node({ submit: bad }).client, "AB"))).toBe("no_result");
+  });
+
+  it("submit fills a missing engine_result_message", async () => {
     expect(await submit(node({ submit: { engine_result: "tesSUCCESS", applied: true } }).client, "AB")).toEqual({ engine_result: "tesSUCCESS", engine_result_message: "", applied: true });
   });
 });

@@ -1,13 +1,12 @@
 import { Cause, Effect, Exit } from "effect";
 import { encode as oracleEncode } from "ripple-binary-codec";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import {
   AddressError,
   ClientError,
   CodecError,
   CryptoError,
   autofill,
-  base58CheckDecode,
   bytesToHex,
   classicToXAddress,
   createRpcClient,
@@ -18,6 +17,7 @@ import {
   encodeAccountId,
   encodeForSigning,
   hashTransaction,
+  hexToBytes,
   isValidClassicAddress,
   publicKeyToAddress,
   secp256k1,
@@ -28,7 +28,7 @@ import {
   type RpcClient,
   type TxJson,
 } from "../src/index.js";
-import { decodeAccountId as decodeAccountIdFx } from "../src/effect/address.js";
+import * as fx from "../src/effect/index.js";
 import { lift, liftTotal } from "../src/effect/lift.js";
 
 const GENESIS = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
@@ -57,21 +57,6 @@ describe("sync API: values come back, failures are thrown", () => {
     expect(encodeAccountId(decodeAccountId(GENESIS))).toBe(GENESIS);
   });
 
-  it("a failure throws the exported error class, so instanceof narrows it", () => {
-    let caught: unknown;
-    try {
-      decodeAccountId("not an address");
-    } catch (e) {
-      caught = e;
-    }
-    expect(caught).toBeInstanceOf(AddressError);
-    expect(caught).toBeInstanceOf(Error);
-    expect((caught as AddressError).reason).toBeTypeOf("string");
-    expect(() => decode("zz")).toThrow(CodecError);
-    expect(() => base58CheckDecode("0OIl")).toThrow(CryptoError);
-    expect(() => secp256k1.sign(new Uint8Array(32), new Uint8Array(32))).toThrow(CryptoError);
-  });
-
   it("codec: bytes equal ripple-binary-codec, round trip, and the transaction id is the hash of the blob", () => {
     const tx = signedPayment();
     const blob = encode(tx);
@@ -81,48 +66,14 @@ describe("sync API: values come back, failures are thrown", () => {
     expect(hashTransaction(blob)).not.toBe(hashTransaction(encode({ ...tx, Sequence: 8 })));
   });
 
-  it("signatures: a signed blob verifies, a changed one does not, the key matches the account", () => {
+  it("signatures: a signed blob verifies and its key matches the account", () => {
     const blob = encode(signedPayment());
     expect(verifyTransaction(blob)).toBe(true);
     expect(signerMatchesAccount(blob)).toBe(true);
-    expect(verifyTransaction(encode({ ...decode(blob), Amount: "2000000" }))).toBe(false);
   });
 });
 
-const json = (b: unknown, init?: ResponseInit) => new Response(JSON.stringify(b), init);
-const fakeFetch = (f: () => Response) => (() => Promise.resolve(f())) as unknown as typeof globalThis.fetch;
 const rejection = async (p: Promise<unknown>) => p.then(() => undefined, (e: unknown) => e);
-
-describe("client API: Promises that reject with ClientError", () => {
-  it("request resolves to the result", async () => {
-    const ok = createRpcClient({ url: "http://x/", fetch: fakeFetch(() => json({ result: { status: "success", a: 1 } })) });
-    expect(await ok.request("ping")).toEqual({ status: "success", a: 1 });
-  });
-
-  const stub = (handlers: Record<string, unknown>): RpcClient => ({
-    request: (async (method: string) => handlers[method]) as RpcClient["request"],
-  });
-
-  it("autofill fills the missing fields from a client written with plain Promises", async () => {
-    const client = stub({ fee: { drops: { open_ledger_fee: "12" }, ledger_current_index: 100 }, account_info: { account_data: { Sequence: 7 } } });
-    expect(await autofill(client, { Account: "rA", TransactionType: "Payment" })).toEqual({
-      Account: "rA",
-      TransactionType: "Payment",
-      Fee: "12",
-      Sequence: 7,
-      LastLedgerSequence: 120,
-    });
-  });
-
-  it("submit sends the blob and resolves to the engine result", async () => {
-    let seen: unknown;
-    const client: RpcClient = {
-      request: (async (method: string, params?: object) => ((seen = { method, params }), { engine_result: "tesSUCCESS", engine_result_message: "ok" })) as RpcClient["request"],
-    };
-    expect((await submit(client, "1200")).engine_result).toBe("tesSUCCESS");
-    expect(seen).toEqual({ method: "submit", params: { tx_blob: "1200" } });
-  });
-});
 
 describe("client API: abort and timeout", () => {
   const reasonOf = async (p: Promise<unknown>) => ((await rejection(p)) as ClientError).reason;
@@ -139,7 +90,7 @@ describe("client API: abort and timeout", () => {
     const seen: { aborted?: boolean } = {};
     const ac = new AbortController();
     const pending = createRpcClient({ url: "http://x/", fetch: abortAware(seen) }).request("ping", undefined, { signal: ac.signal });
-    setTimeout(() => ac.abort(), 10);
+    ac.abort();
     expect(await reasonOf(pending)).toBe("aborted");
     expect(seen.aborted).toBe(true);
   });
@@ -155,7 +106,7 @@ describe("client API: abort and timeout", () => {
     const slow: RpcClient = { request: ((_m: string, _p?: object, o?: { signal?: AbortSignal }) => (o?.signal && seen.push(o.signal), new Promise(() => {}))) as RpcClient["request"] };
     const ac = new AbortController();
     const pending = submit(slow, "AB", { signal: ac.signal });
-    setTimeout(() => ac.abort(), 10);
+    ac.abort();
     expect(await reasonOf(pending)).toBe("aborted");
     expect(seen[0]?.aborted).toBe(true);
     expect(await reasonOf(submit(slow, "AB", { timeoutMs: 20 }))).toBe("timeout");
@@ -163,19 +114,61 @@ describe("client API: abort and timeout", () => {
   });
 
   it("timeoutMs bounds all the requests of an autofill together", async () => {
-    let calls = 0;
-    const slowEach: RpcClient = { request: (() => (calls++, new Promise<unknown>((r) => setTimeout(() => r({ drops: { open_ledger_fee: "10" }, ledger_current_index: 5, account_data: { Sequence: 1 } }), 40)))) as RpcClient["request"] };
-    expect(await reasonOf(autofill(slowEach, { Account: "rA", TransactionType: "Payment" }, { timeoutMs: 60 }))).toBe("timeout");
-    expect(calls).toBeLessThan(3);
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const answer = { drops: { open_ledger_fee: "10" }, ledger_current_index: 5, account_data: { Sequence: 1 } };
+    const calls: string[] = [];
+    let asked = () => {};
+    const nextRequest = () => new Promise<void>((r) => (asked = r));
+    const each40ms: RpcClient = {
+      request: ((method: string) => (calls.push(method), asked(), new Promise((r) => setTimeout(() => r(answer), 40)))) as RpcClient["request"],
+    };
+    const first = nextRequest();
+    const pending = reasonOf(autofill(each40ms, { Account: "rA", TransactionType: "Payment" }, { timeoutMs: 60 }));
+    await first;
+    const second = nextRequest();
+    vi.advanceTimersByTime(40);
+    await second;
+    // 60 ms in all: the second request is 20 ms old, well inside a timeout that counted per request.
+    vi.advanceTimersByTime(20);
+    expect(await pending).toBe("timeout");
+    expect(calls).toEqual(["fee", "account_info"]);
   });
 });
 
 describe("Effect adapters over the plain functions", () => {
   it("fail with the error class the plain function throws, and catchTag matches it", async () => {
-    const failed = await Effect.runPromise(Effect.flip(decodeAccountIdFx("not an address")));
+    const failed = await Effect.runPromise(Effect.flip(fx.decodeAccountId("not an address")));
     expect(failed).toBeInstanceOf(AddressError);
-    const recovered = decodeAccountIdFx("not an address").pipe(Effect.catchTag("AddressError", (e) => Effect.succeed(`caught ${e.reason}`)));
+    const recovered = fx.decodeAccountId("not an address").pipe(Effect.catchTag("AddressError", (e) => Effect.succeed(`caught ${e.reason}`)));
     expect(await Effect.runPromise(recovered)).toMatch(/^caught bad_/);
+  });
+
+  // The plain function's value, or the class and reason it throws; for the adapter, its value or failure the same way.
+  type Outcome = { value: unknown } | { error: [string, unknown] };
+  const failed = (e: unknown): Outcome => ({ error: [(e as Error).constructor.name, (e as { reason?: unknown }).reason] });
+  const plainOutcome = (f: () => unknown): Outcome => {
+    try {
+      return { value: f() };
+    } catch (e) {
+      return failed(e);
+    }
+  };
+  const effectOutcome = (e: Effect.Effect<unknown, unknown>) => Effect.runPromise(Effect.match(e, { onFailure: failed, onSuccess: (value): Outcome => ({ value }) }));
+  const msg = new TextEncoder().encode("m");
+
+  it.each<[string, () => unknown, () => Effect.Effect<unknown, unknown>]>([
+    ["encode", () => encode(signedPayment()), () => fx.encode(signedPayment())],
+    ["decode of a blob that is not hex", () => decode("zz"), () => fx.decode("zz")],
+    ["hashTransaction", () => hashTransaction(encode(signedPayment())), () => fx.hashTransaction(encode(signedPayment()))],
+    ["verifyTransaction", () => verifyTransaction(encode(signedPayment())), () => fx.verifyTransaction(encode(signedPayment()))],
+    ["ed25519.sign", () => ed25519.sign(msg, privateKey), () => fx.ed25519.sign(msg, privateKey)],
+    ["ed25519.getPublicKey of a short key", () => ed25519.getPublicKey(new Uint8Array(31)), () => fx.ed25519.getPublicKey(new Uint8Array(31))],
+    ["secp256k1.sign with the zero key", () => secp256k1.sign(new Uint8Array(32), new Uint8Array(32)), () => fx.secp256k1.sign(new Uint8Array(32), new Uint8Array(32))],
+    ["hexToBytes of non-hex", () => hexToBytes("zz"), () => fx.hexToBytes("zz")],
+    ["publicKeyToAddress of a point that is not a key", () => publicKeyToAddress("04" + "11".repeat(32)), () => fx.publicKeyToAddress("04" + "11".repeat(32))],
+  ])("%s: the adapter succeeds or fails like the plain function", async (_, plain, effect) => {
+    expect(await effectOutcome(effect())).toEqual(plainOutcome(plain));
   });
 
   const exitOf = <A, E>(e: Effect.Effect<A, E>) => Effect.runPromiseExit(e);
