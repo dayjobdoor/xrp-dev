@@ -16,7 +16,9 @@ describe("verifyTransaction / signerMatchesAccount", () => {
     const { tx_blob } = a!.sign(tx(a!.address) as never);
     expect(await run(verifyTransaction(tx_blob))).toBe(true);
     expect(await run(signerMatchesAccount(tx_blob))).toBe(true);
-    expect(await run(signerMatchesAccount(b!.sign(tx(a!.address) as never).tx_blob))).toBe(false);
+    // b's key signing for a, as a regular key would; xrpl.js signs another account only with `masterAddress`.
+    const byRegularKey = XrplWallet.fromSeed("sEdSJHS4oiAdz7w2X2ni1gFiqtbJHqE", { masterAddress: a!.address });
+    expect(await run(signerMatchesAccount(byRegularKey.sign(tx(a!.address) as never).tx_blob))).toBe(false);
   });
 
   it("multisigned: ascending Signers verify; reversed or duplicated do not", async () => {

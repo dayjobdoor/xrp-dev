@@ -27,18 +27,18 @@
       "devDependencies": {
         "@types/node": "26.6.12",
         "fast-check": "^4.11.1",
-        "ripple-address-codec": "^5.0.1",
-        "ripple-binary-codec": "^2.11.1",
-        "ripple-keypairs": "^3.1.0",
+        "ripple-address-codec": "^6.0.0",
+        "ripple-binary-codec": "^3.0.0",
+        "ripple-keypairs": "^4.0.0",
         "vite": "catalog:",
         "vite-plus": "catalog:",
         "workerd": "1.20261210.1",
-        "xrpl": "^5.4.0",
+        "xrpl": "^6.0.0",
       },
       "peerDependencies": {
         "hono": "^4.0.0 || ^5.0.0",
         "mppx": "^0.22.14 || ^0.23.0",
-        "xrpl": "^4.0.0 || ^5.0.0",
+        "xrpl": "^4.0.0 || ^5.0.0 || ^6.0.0",
         "xrpl-connect": "^1.0.0",
       },
       "optionalPeers": [
@@ -79,7 +79,7 @@
         "workerd": "1.20261210.1",
       },
       "peerDependencies": {
-        "mppx": "^0.22.14",
+        "mppx": "^0.22.14 || ^0.23.0",
       },
     },
     "packages/wallet": {
@@ -90,14 +90,14 @@
       },
       "devDependencies": {
         "@types/node": "26.6.12",
-        "@xrplf/secret-numbers": "^3.0.0",
+        "@xrplf/secret-numbers": "^4.0.0",
         "effect": "^4.2.0",
         "fast-check": "^4.11.1",
-        "ripple-keypairs": "^3.1.0",
+        "ripple-keypairs": "^4.0.0",
         "vite": "catalog:",
         "vite-plus": "catalog:",
         "workerd": "1.20261210.1",
-        "xrpl": "^5.4.0",
+        "xrpl": "^6.0.0",
         "xrpl-connect": "1.1.0",
       },
       "peerDependencies": {
@@ -392,11 +392,11 @@
 
     "@walletconnect/types": ["@walletconnect/types@2.23.10", "", { "dependencies": { "@walletconnect/events": "1.0.1", "@walletconnect/heartbeat": "1.2.2", "@walletconnect/jsonrpc-types": "1.0.4", "@walletconnect/keyvaluestorage": "1.1.1", "@walletconnect/logger": "3.0.2", "events": "3.3.0" } }, "sha512-XP8d41979anTrc1OJF3ISF+g81cvp1wim+ObdNnbcaT/jhwLwv+0T7rRe9VwRv+h8EaRgLyeb5YGy7oJ49vxVg=="],
 
-    "@xrplf/isomorphic": ["@xrplf/isomorphic@1.0.2", "", { "dependencies": { "@noble/hashes": "^2.0.1", "eventemitter3": "5.0.1", "ws": "^8.20.0" } }, "sha512-ncZUdMXr6VlSXtdoiDi0jTH+gBrgGxwVeEidhoegII3PmyErbQsyj6e+j7acmR4LW/lvBkPkzb9QzRfJH0n3rA=="],
+    "@xrplf/isomorphic": ["@xrplf/isomorphic@2.0.0", "", { "dependencies": { "@noble/hashes": "^2.2.0", "eventemitter3": "5.0.4", "ws": "^8.22.0" } }, "sha512-drvB8At4JJEO2Jg8hMcDKwHGufYODa1EBGNzGvelyJyFYwtRVcylRx2faNOgOgwn0yXeQgqR9+mytfJWiE9SWQ=="],
 
-    "@xrplf/mpt-crypto": ["@xrplf/mpt-crypto@0.1.1", "", {}, "sha512-Wv9wbk60DRGWvI+B9DITwfWygCWDfEjv8yWxiLJyDf/G8UPkfhVlUKIflF9nMaBFMygPRkXrpO1jNqTj6/vJow=="],
+    "@xrplf/mpt-crypto": ["@xrplf/mpt-crypto@0.2.0", "", {}, "sha512-VD1ff8yaJ9dxt1Z7x5DIIYdNvLv1tBT6aiqCed0ksACGPGbSvBVVHmenFPzdNAL6MZ6QZnKAhDTEURtdbaApqw=="],
 
-    "@xrplf/secret-numbers": ["@xrplf/secret-numbers@3.0.0", "", { "dependencies": { "@xrplf/isomorphic": "^1.0.2", "ripple-keypairs": "^3.0.0" } }, "sha512-qpGhAZXv5noMDjCtfzq5NK0y5rrdwTVjKhhPcAYSE+a/gogBOgqdpCKyieprVVPCnmVmJnGeRoZKBAqpCGegsA=="],
+    "@xrplf/secret-numbers": ["@xrplf/secret-numbers@4.0.0", "", { "dependencies": { "@xrplf/isomorphic": "^2.0.0", "ripple-keypairs": "^4.0.0" } }, "sha512-8r/VuyHtPuudNceGmX34a0oZLBp4ue0zaOAFwHYs0bizoUGWcq6yroH24p9lnblWg8D5aRUa7ooQbkwxZIGmhg=="],
 
     "@xyrawallet/sdk": ["@xyrawallet/sdk@0.3.2", "", {}, "sha512-/T0yOyuJqUGK6MhBEcSfeMFTljkBMqWRdUvLG4AEHCWDtit1UiBQ5SXv7L00c9pqg+1fFxs8g9IIY9gWAKDfdQ=="],
 
@@ -786,11 +786,11 @@
 
     "require-from-string": ["require-from-string@2.0.2", "", {}, "sha512-Xf0nWe6RseziFMu+Ap9biiUbmplq6S9/p+7w7YXP/JBHhrUDDUhwa+vANyubuqfZWTveU//DYVGsDG7RKL/vEw=="],
 
-    "ripple-address-codec": ["ripple-address-codec@5.0.1", "", { "dependencies": { "@scure/base": "^2.0.0", "@xrplf/isomorphic": "^1.0.2" } }, "sha512-JQHLKuVJV8lv9Qobmn4aUM2Dpv9WRRLKnNWfM8tN02fAbUtG8mUPsu9q9UYX8P76G4qzytEc5ZKMp/3JggNYmw=="],
+    "ripple-address-codec": ["ripple-address-codec@6.0.0", "", { "dependencies": { "@scure/base": "^2.0.0", "@xrplf/isomorphic": "^2.0.0" } }, "sha512-VLyuNXLx6BX4KZksa1ZywKDNQGsyKpahST2qABvVeCbOecc4qSbrGa5K4kMRFCAzYeoDKZin9zM4Y/7IWLS93w=="],
 
-    "ripple-binary-codec": ["ripple-binary-codec@2.11.1", "", { "dependencies": { "@xrplf/isomorphic": "^1.0.2", "bignumber.js": "^11.1.4", "ripple-address-codec": "^5.0.1" } }, "sha512-FCzke90n2YnIqGdOm8eM4De6EyfGQ3YBvXFr3f/UlGVc8ljdBfBLYtNXHIQopeqTKB0fpCrgztTIlsc7dlIRkA=="],
+    "ripple-binary-codec": ["ripple-binary-codec@3.0.0", "", { "dependencies": { "@xrplf/isomorphic": "^2.0.0", "bignumber.js": "^11.1.4", "ripple-address-codec": "^6.0.0" } }, "sha512-tLWLDOR5riNxMlm5gi4zV+o4NrTNRvODLVErCISFMxe9J9LmgRHyfCNUyKr0yRawXGtkI4HMGHkoZz8TzolbbQ=="],
 
-    "ripple-keypairs": ["ripple-keypairs@3.1.0", "", { "dependencies": { "@noble/curves": "^2.0.1", "@xrplf/isomorphic": "^1.0.2", "ripple-address-codec": "^5.0.1" } }, "sha512-yeqN768gaHStQ76qwaJ2TGxIGMXA4c9tg32n1zMHUWbyfEKXA70XOUH8SQdnAnIQNCASd8hzBZ8Edoqcd+a+IA=="],
+    "ripple-keypairs": ["ripple-keypairs@4.0.0", "", { "dependencies": { "@noble/curves": "^2.2.0", "@xrplf/isomorphic": "^2.0.0", "ripple-address-codec": "^6.0.0" } }, "sha512-fnHomqqT+Q3wuqH9rPsWDb8ilkuoUb4kadmxJx1O7vv5vlaBYsUedL6Quf9uBze3iYVBRc8Dj961GlxiQXiDuQ=="],
 
     "router": ["router@2.3.0", "", { "dependencies": { "debug": "^4.4.0", "depd": "^2.0.0", "is-promise": "^4.0.0", "parseurl": "^1.3.3", "path-to-regexp": "^8.0.0" } }, "sha512-bpowRfGjEPe8t9R6fJIzhwmyCGAXwKvxBUsgJm+bJukwdcWmUXbMo7p22w7aYmQBPQTUMNqMV39YX0kMou3z8w=="],
 
@@ -918,7 +918,7 @@
 
     "xrp-dev-x402": ["xrp-dev-x402@workspace:packages/x402"],
 
-    "xrpl": ["xrpl@5.4.0", "", { "dependencies": { "@scure/bip32": "^2.2.0", "@scure/bip39": "^2.2.0", "@xrplf/isomorphic": "^1.0.2", "@xrplf/mpt-crypto": "^0.1.1", "@xrplf/secret-numbers": "^3.0.0", "bignumber.js": "^11.1.4", "eventemitter3": "^5.0.4", "fast-json-stable-stringify": "^2.1.0", "ripple-address-codec": "^5.0.1", "ripple-binary-codec": "^2.11.1", "ripple-keypairs": "^3.1.0" } }, "sha512-cQdyNosWRVIqlmiv04qBCjRGEpjNg/KSr7VD9ND9JsfzEB1jWUEfuliNXgoYKnbm8Vcj97UeHELZ4VT2OQWmNQ=="],
+    "xrpl": ["xrpl@6.0.0", "", { "dependencies": { "@scure/bip32": "^2.2.0", "@scure/bip39": "^2.2.0", "@xrplf/isomorphic": "^2.0.0", "@xrplf/mpt-crypto": "^0.2.0", "@xrplf/secret-numbers": "^4.0.0", "bignumber.js": "^11.1.4", "eventemitter3": "^5.0.4", "fast-json-stable-stringify": "^2.1.0", "ripple-address-codec": "^6.0.0", "ripple-binary-codec": "^3.0.0", "ripple-keypairs": "^4.0.0" } }, "sha512-GLn4FXlwJTVpcr2WfmPszTCMv53d7JfOxEnS2CguUC/QRC8HRJG+QlEYdHrIHTkHjK/ItHyLuNoB3wn06x1NUw=="],
 
     "xrpl-connect": ["xrpl-connect@1.1.0", "", { "dependencies": { "@gemwallet/api": "^3.7.0", "@types/chrome": "^0.0.253", "@types/node": "^20.14.0", "@walletconnect/types": "2.23.10", "@xyrawallet/sdk": "^0.3.2", "xumm": "^1.8.0", "xumm-oauth2-pkce": "^2.6.0" }, "peerDependencies": { "xrpl": "^3.0.0 || ^4.0.0 || ^5.0.0" } }, "sha512-7vLi7LvncfITLVeg/Y3Gahjr/4eJ0RqB5ipZjT6GuWbJnUV6INQx+LhFhQrk9/jkAFBI++vzR+EvKElqv90hgA=="],
 
@@ -951,8 +951,6 @@
     "@scure/bip32/@noble/hashes": ["@noble/hashes@2.5.0", "", {}, "sha512-SJV8dKyHXdSX3YveupF9LGoP5fzCZVsB0uC9m30zc0b3/K6yElQq4VKAaCnw06yr2/sznoE7FrBBFRVtiUi7nA=="],
 
     "@scure/bip39/@noble/hashes": ["@noble/hashes@2.5.0", "", {}, "sha512-SJV8dKyHXdSX3YveupF9LGoP5fzCZVsB0uC9m30zc0b3/K6yElQq4VKAaCnw06yr2/sznoE7FrBBFRVtiUi7nA=="],
-
-    "@xrplf/isomorphic/eventemitter3": ["eventemitter3@5.0.1", "", {}, "sha512-GWkBvjiSZK87ELrYOSESUYeVIc9mvLLf/nXalMOS5dYrgZq9o5OVkbZAVM06CVxYsCwH9BDZFPlQTlPA1j4ahA=="],
 
     "anymatch/picomatch": ["picomatch@2.3.2", "", {}, "sha512-V7+vQEJ06Z+c5tSye8S+nHUfI51xoXIXjHQ99cQtKUkQqqO1kO/KCJUfZXuB47h/YBlDhah2H3hdUGXn8ie0oA=="],
 
@@ -992,6 +990,8 @@
 
     "xrpl-connect/@types/node": ["@types/node@20.19.43", "", { "dependencies": { "undici-types": "~6.21.0" } }, "sha512-6oYBAi5ikg4Pl+kGsoYtawUMBT2zZMCvPNF7pVLnHZfd1zf38DRiWn/gT01RYCdUqkv7Fhr+C9ot4/tb+2sVvA=="],
 
+    "xrpl-connect/xrpl": ["xrpl@5.4.0", "", { "dependencies": { "@scure/bip32": "^2.2.0", "@scure/bip39": "^2.2.0", "@xrplf/isomorphic": "^1.0.2", "@xrplf/mpt-crypto": "^0.1.1", "@xrplf/secret-numbers": "^3.0.0", "bignumber.js": "^11.1.4", "eventemitter3": "^5.0.4", "fast-json-stable-stringify": "^2.1.0", "ripple-address-codec": "^5.0.1", "ripple-binary-codec": "^2.11.1", "ripple-keypairs": "^3.1.0" } }, "sha512-cQdyNosWRVIqlmiv04qBCjRGEpjNg/KSr7VD9ND9JsfzEB1jWUEfuliNXgoYKnbm8Vcj97UeHELZ4VT2OQWmNQ=="],
+
     "xrpl-mpp-sdk/mppx": ["mppx@0.9.3", "", { "dependencies": { "@stripe/stripe-js": "9.13.0", "eventsource-parser": "3.1.1", "ox": "0.14.33", "structured-headers": "2.0.3", "zod": "^4.4.3" }, "peerDependencies": { "@modelcontextprotocol/sdk": ">=1.25.0", "@x402/core": ">=2.22.0", "@x402/express": ">=2.22.0", "@x402/hono": ">=2.22.0", "@x402/mcp": ">=2.22.0", "@x402/next": ">=2.22.0", "elysia": ">=1", "express": ">=5", "hono": ">=4.12.25", "next": ">=16.2.6", "viem": ">=2.54.0" }, "optionalPeers": ["@modelcontextprotocol/sdk", "@x402/core", "@x402/express", "@x402/hono", "@x402/mcp", "@x402/next", "elysia", "express", "hono", "next"], "bin": { "mppx": "./dist/bin.js" } }, "sha512-hrmPRP4c7KecQXwBBZSCfP0BU7kfmcZ6sNRmJC9QkK2gDYzkGV1Y/ZQvCMTCcBj7JaHgs8cS58oNhlrWN7vMgQ=="],
 
     "xrpl-mpp-sdk/xrpl": ["xrpl@4.7.0", "", { "dependencies": { "@scure/bip32": "^1.3.1", "@scure/bip39": "^1.2.1", "@xrplf/isomorphic": "^1.0.1", "@xrplf/secret-numbers": "^2.0.0", "bignumber.js": "^9.0.0", "eventemitter3": "^5.0.1", "fast-json-stable-stringify": "^2.1.0", "ripple-address-codec": "^5.0.0", "ripple-binary-codec": "^2.7.0", "ripple-keypairs": "^2.0.0" } }, "sha512-HCGf6Kk8dcJZmk4Fc42P2jb3SKRLcznr5fEtHsOzMy2TDze/EOuX93lWgrnFKb9q0Nxqoz5Z96WYcC6p1+7+sg=="],
@@ -1012,6 +1012,18 @@
 
     "xrpl-connect/@types/node/undici-types": ["undici-types@6.21.0", "", {}, "sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ=="],
 
+    "xrpl-connect/xrpl/@xrplf/isomorphic": ["@xrplf/isomorphic@1.0.2", "", { "dependencies": { "@noble/hashes": "^2.0.1", "eventemitter3": "5.0.1", "ws": "^8.20.0" } }, "sha512-ncZUdMXr6VlSXtdoiDi0jTH+gBrgGxwVeEidhoegII3PmyErbQsyj6e+j7acmR4LW/lvBkPkzb9QzRfJH0n3rA=="],
+
+    "xrpl-connect/xrpl/@xrplf/mpt-crypto": ["@xrplf/mpt-crypto@0.1.1", "", {}, "sha512-Wv9wbk60DRGWvI+B9DITwfWygCWDfEjv8yWxiLJyDf/G8UPkfhVlUKIflF9nMaBFMygPRkXrpO1jNqTj6/vJow=="],
+
+    "xrpl-connect/xrpl/@xrplf/secret-numbers": ["@xrplf/secret-numbers@3.0.0", "", { "dependencies": { "@xrplf/isomorphic": "^1.0.2", "ripple-keypairs": "^3.0.0" } }, "sha512-qpGhAZXv5noMDjCtfzq5NK0y5rrdwTVjKhhPcAYSE+a/gogBOgqdpCKyieprVVPCnmVmJnGeRoZKBAqpCGegsA=="],
+
+    "xrpl-connect/xrpl/ripple-address-codec": ["ripple-address-codec@5.0.1", "", { "dependencies": { "@scure/base": "^2.0.0", "@xrplf/isomorphic": "^1.0.2" } }, "sha512-JQHLKuVJV8lv9Qobmn4aUM2Dpv9WRRLKnNWfM8tN02fAbUtG8mUPsu9q9UYX8P76G4qzytEc5ZKMp/3JggNYmw=="],
+
+    "xrpl-connect/xrpl/ripple-binary-codec": ["ripple-binary-codec@2.11.1", "", { "dependencies": { "@xrplf/isomorphic": "^1.0.2", "bignumber.js": "^11.1.4", "ripple-address-codec": "^5.0.1" } }, "sha512-FCzke90n2YnIqGdOm8eM4De6EyfGQ3YBvXFr3f/UlGVc8ljdBfBLYtNXHIQopeqTKB0fpCrgztTIlsc7dlIRkA=="],
+
+    "xrpl-connect/xrpl/ripple-keypairs": ["ripple-keypairs@3.1.0", "", { "dependencies": { "@noble/curves": "^2.0.1", "@xrplf/isomorphic": "^1.0.2", "ripple-address-codec": "^5.0.1" } }, "sha512-yeqN768gaHStQ76qwaJ2TGxIGMXA4c9tg32n1zMHUWbyfEKXA70XOUH8SQdnAnIQNCASd8hzBZ8Edoqcd+a+IA=="],
+
     "xrpl-mpp-sdk/mppx/ox": ["ox@0.14.33", "", { "dependencies": { "@adraffy/ens-normalize": "^1.11.0", "@noble/ciphers": "^1.3.0", "@noble/curves": "1.9.1", "@noble/hashes": "^1.8.0", "@scure/bip32": "^1.7.0", "@scure/bip39": "^1.6.0", "abitype": "^1.2.3", "eventemitter3": "5.0.1" }, "peerDependencies": { "typescript": ">=5.4.0" }, "optionalPeers": ["typescript"] }, "sha512-rooA/4o7bBof4Ge2VH/eovfNPb/AEEYyrNj03wggc55g5HZD8Pjs/OeWhttgjic3dDcqn0r29bDuvQEdTiUemQ=="],
 
     "xrpl-mpp-sdk/mppx/structured-headers": ["structured-headers@2.0.3", "", {}, "sha512-4g5yxhlDMClRwCcfKfLeS7Z8yAVdOWGDADwm80Poh1iReU2KVKLGBlqwpHWJ2qovq0+ZIf1atAEO1eua2o9Rgg=="],
@@ -1020,11 +1032,19 @@
 
     "xrpl-mpp-sdk/xrpl/@scure/bip39": ["@scure/bip39@1.6.0", "", { "dependencies": { "@noble/hashes": "~1.8.0", "@scure/base": "~1.2.5" } }, "sha512-+lF0BbLiJNwVlev4eKelw1WWLaiKXw7sSl8T6FvBlWkdX+94aGJ4o8XjUdlyhTCjd8c+B3KT3JfS8P0bLRNU6A=="],
 
+    "xrpl-mpp-sdk/xrpl/@xrplf/isomorphic": ["@xrplf/isomorphic@1.0.2", "", { "dependencies": { "@noble/hashes": "^2.0.1", "eventemitter3": "5.0.1", "ws": "^8.20.0" } }, "sha512-ncZUdMXr6VlSXtdoiDi0jTH+gBrgGxwVeEidhoegII3PmyErbQsyj6e+j7acmR4LW/lvBkPkzb9QzRfJH0n3rA=="],
+
     "xrpl-mpp-sdk/xrpl/@xrplf/secret-numbers": ["@xrplf/secret-numbers@2.0.0", "", { "dependencies": { "@xrplf/isomorphic": "^1.0.1", "ripple-keypairs": "^2.0.0" } }, "sha512-z3AOibRTE9E8MbjgzxqMpG1RNaBhQ1jnfhNCa1cGf2reZUJzPMYs4TggQTc7j8+0WyV3cr7y/U8Oz99SXIkN5Q=="],
 
     "xrpl-mpp-sdk/xrpl/bignumber.js": ["bignumber.js@9.3.1", "", {}, "sha512-Ko0uX15oIUS7wJ3Rb30Fs6SkVbLmPBAKdlm7q9+ak9bbIeFf0MwuBsQV6z7+X768/cHsfg+WlysDWJcmthjsjQ=="],
 
+    "xrpl-mpp-sdk/xrpl/ripple-address-codec": ["ripple-address-codec@5.0.1", "", { "dependencies": { "@scure/base": "^2.0.0", "@xrplf/isomorphic": "^1.0.2" } }, "sha512-JQHLKuVJV8lv9Qobmn4aUM2Dpv9WRRLKnNWfM8tN02fAbUtG8mUPsu9q9UYX8P76G4qzytEc5ZKMp/3JggNYmw=="],
+
+    "xrpl-mpp-sdk/xrpl/ripple-binary-codec": ["ripple-binary-codec@2.11.1", "", { "dependencies": { "@xrplf/isomorphic": "^1.0.2", "bignumber.js": "^11.1.4", "ripple-address-codec": "^5.0.1" } }, "sha512-FCzke90n2YnIqGdOm8eM4De6EyfGQ3YBvXFr3f/UlGVc8ljdBfBLYtNXHIQopeqTKB0fpCrgztTIlsc7dlIRkA=="],
+
     "xrpl-mpp-sdk/xrpl/ripple-keypairs": ["ripple-keypairs@2.1.0", "", { "dependencies": { "@noble/curves": "^1.0.0", "@xrplf/isomorphic": "^1.0.1", "ripple-address-codec": "^5.0.0" } }, "sha512-B+Pf4A2EOQhU8LavUVz+ilQsS8yLXivmDFrJ0FswmCjL3bMHNvFovfqQVdffsJOZnIVHQDNehy9uiKJBfQSnbw=="],
+
+    "xrpl-connect/xrpl/@xrplf/isomorphic/eventemitter3": ["eventemitter3@5.0.1", "", {}, "sha512-GWkBvjiSZK87ELrYOSESUYeVIc9mvLLf/nXalMOS5dYrgZq9o5OVkbZAVM06CVxYsCwH9BDZFPlQTlPA1j4ahA=="],
 
     "xrpl-mpp-sdk/mppx/ox/@noble/curves": ["@noble/curves@1.9.1", "", { "dependencies": { "@noble/hashes": "1.8.0" } }, "sha512-k11yZxZg+t+gWvBbIswW0yoJlu8cHOC7dhunwOzoWH/mXGBiYyR4YY6hAEK/3EUs4UpB8la1RfdRpeGsFHkWsA=="],
 
@@ -1045,6 +1065,10 @@
     "xrpl-mpp-sdk/xrpl/@scure/bip39/@noble/hashes": ["@noble/hashes@1.8.0", "", {}, "sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A=="],
 
     "xrpl-mpp-sdk/xrpl/@scure/bip39/@scure/base": ["@scure/base@1.2.6", "", {}, "sha512-g/nm5FgUa//MCj1gV09zTJTaM6KBAHqLN907YVQqf7zC49+DcO4B1so4ZX07Ef10Twr6nuqYEH9GEggFXA4Fmg=="],
+
+    "xrpl-mpp-sdk/xrpl/@xrplf/isomorphic/eventemitter3": ["eventemitter3@5.0.1", "", {}, "sha512-GWkBvjiSZK87ELrYOSESUYeVIc9mvLLf/nXalMOS5dYrgZq9o5OVkbZAVM06CVxYsCwH9BDZFPlQTlPA1j4ahA=="],
+
+    "xrpl-mpp-sdk/xrpl/ripple-binary-codec/bignumber.js": ["bignumber.js@11.1.5", "", {}, "sha512-6WmzCNtUnfKpbozq+hOgWaZMMzORmYBwF1xZScyoIX3QRYWeKTtxxwDOW5tIz7C9BdjkIYHGTcelCLkXg0mndw=="],
 
     "xrpl-mpp-sdk/xrpl/ripple-keypairs/@noble/curves": ["@noble/curves@1.9.1", "", { "dependencies": { "@noble/hashes": "1.8.0" } }, "sha512-k11yZxZg+t+gWvBbIswW0yoJlu8cHOC7dhunwOzoWH/mXGBiYyR4YY6hAEK/3EUs4UpB8la1RfdRpeGsFHkWsA=="],
 

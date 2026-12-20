@@ -50,7 +50,7 @@ These values are asserted in the tests named in the last column.
 | `rHb9…` with tag 12345, mainnet | `XVPcpSm47b1CZkf5AkKM9a84dQHe3mTAxgxfLw2qYoe7Boa` | `address.test.ts` |
 | `rHb9…` without tag, testnet | `TVK3SYvMLZR6rEtLDZh3saYHaqFSeMpn3Dz7EsmQC63VUwh` | `address.test.ts` |
 | Secret Numbers `570521-598543-265488-209520-212450-201006-286214-581400` | secp256k1 (default, as xrpl.js and Xaman): `rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh`; ed25519 (the default of `Account` in `@xrplf/secret-numbers`): `rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf`; last block `581401` is a checksum error | `wallet.test.ts` |
-| `definitions.json` | SHA-256 `fde3c253d21e10f2507b8c0062763cd04c94abb2aab01e0e18db83fe51cc46e7` | W-K12 |
+| `definitions.json` | SHA-256 `209379dc345590d3affc02d1b5ef125b0be813a9f6e8797ec8638284a34695d1` | W-K12 |
 
 ## Tests by ID
 

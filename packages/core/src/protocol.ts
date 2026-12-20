@@ -10,7 +10,7 @@ export const XRPL_PROTOCOL = {
   repository: "XRPLF/rippled",
   definitionsSource: "https://s1.ripple.com:51234/",
   definitionsMethod: "server_definitions",
-  capturedOn: "2026-10-11",
+  capturedOn: "2026-12-20",
 } as const;
 
 /** Sizes of the four tables counted here. Derived, so they cannot drift from the JSON. */

@@ -43,6 +43,15 @@ const payment = (extra: TxJson = {}): TxJson => ({
 
 const fixtures = JSON.parse(readFileSync(new URL("./vectors/codec-fixtures.json", import.meta.url), "utf8")) as Record<string, { binary: string; json: TxJson }[]>;
 
+type Tables = { FIELDS: [string, unknown][] } & Record<"TYPES" | "TRANSACTION_TYPES" | "LEDGER_ENTRY_TYPES" | "TRANSACTION_RESULTS", Record<string, number>>;
+// Same definitions.json format as ours; W-K12 fails on any shape it does not expect.
+const theirs: Tables = createRequire(import.meta.url)("ripple-binary-codec/dist/enums/definitions.json");
+const oracleFields = new Set(theirs.FIELDS.map(([n]) => n));
+// ripple-binary-codec 3 dropped XChainBridge, which mainnet still defines: comparisons with the oracle skip what it
+// cannot encode, and W-K01's fixed vectors keep covering it.
+const oracleEncodes = (json: TxJson) =>
+  Object.keys(json).every((k) => oracleFields.has(k)) && (typeof json.TransactionType !== "string" || json.TransactionType in theirs.TRANSACTION_TYPES);
+
 describe("W-K01 codec fixtures", () => {
   const entries = [...fixtures.transactions!, ...fixtures.accountState!];
 
@@ -73,7 +82,6 @@ const mptId = hex(24, 24);
 const mpt = fc.record({ mpt_issuance_id: mptId, value: fc.bigInt({ min: 0n, max: 2n ** 63n - 1n }).map(String) });
 const amount = fc.oneof(xrp, iou, mpt);
 const issue = fc.oneof(fc.constant({ currency: "XRP" }), fc.record({ currency, issuer: account }), fc.record({ mpt_issuance_id: mptId }));
-const bridge = fc.record({ LockingChainDoor: account, LockingChainIssue: issue, IssuingChainDoor: account, IssuingChainIssue: issue });
 const u8 = fc.integer({ min: 0, max: 0xff });
 const u16 = fc.integer({ min: 0, max: 0xffff });
 const u64Decimal = fc.bigInt({ min: 0n, max: 2n ** 64n - 1n }).map(String); // MaximumAmount and friends are decimal strings
@@ -166,7 +174,6 @@ const txs = fc.oneof(
   }),
   tx("MPTokenIssuanceCreate", [], { AssetScale: u8, TransferFee: u16, MaximumAmount: u64Decimal, MPTokenMetadata: hex(0, 100) }),
   tx("AMMDeposit", ["Asset", "Asset2"], { Asset: issue, Asset2: issue, Amount: amount, Amount2: amount }),
-  tx("XChainCreateBridge", ["XChainBridge", "SignatureReward"], { XChainBridge: bridge, SignatureReward: xrp, MinAccountCreateAmount: xrp }),
   // ledger objects: Number and Int32 fields
   fc.record(
     {
@@ -484,7 +491,8 @@ describe("W-K09 encodeForSigning", () => {
   });
 
   it("matches the oracle on every fixture transaction", async () => {
-    for (const f of fixtures.transactions!) expect(bytesToHex(await run(encodeForSigning(f.json)))).toBe(oracle.encodeForSigning(f.json));
+    for (const f of fixtures.transactions!.filter((f) => oracleEncodes(f.json)))
+      expect(bytesToHex(await run(encodeForSigning(f.json))), String(f.json.TransactionType)).toBe(oracle.encodeForSigning(f.json));
   });
 });
 
@@ -506,7 +514,7 @@ describe("W-K10 encodeForMultisigning", () => {
 describe("W-K11 hashTransaction", () => {
   it("is sha512Half(TXN\\0 + blob)", async () => {
     // The oracle hashes only signed transactions.
-    const blobs = fixtures.transactions!.map((f) => f.binary).filter((b) => "TxnSignature" in oracle.decode(b) || "Signers" in oracle.decode(b));
+    const blobs = fixtures.transactions!.filter(({ json }) => oracleEncodes(json) && ("TxnSignature" in json || "Signers" in json)).map((f) => f.binary);
     expect(blobs.length).toBeGreaterThan(0);
     for (const blob of blobs) {
       expect(await run(hashTransaction(blob)), blob).toBe(hashes.hashSignedTx(blob));
@@ -522,19 +530,14 @@ describe("W-K12 definitions snapshot", () => {
   it("definitions.json is the pinned version", () => {
     const file = readFileSync(new URL("../src/codec/definitions.json", import.meta.url));
     // Update only when deliberately refreshing with scripts/definitions.ts.
-    expect(createHash("sha256").update(file).digest("hex")).toBe("fde3c253d21e10f2507b8c0062763cd04c94abb2aab01e0e18db83fe51cc46e7");
+    expect(createHash("sha256").update(file).digest("hex")).toBe("209379dc345590d3affc02d1b5ef125b0be813a9f6e8797ec8638284a34695d1");
   });
 
   it("every field, enum value and result code of the pinned ripple-binary-codec is in definitions.json", () => {
-    type Tables = { FIELDS: [string, unknown][] } & Record<(typeof tables)[number], Record<string, number>>;
     const tables = ["TYPES", "TRANSACTION_TYPES", "LEDGER_ENTRY_TYPES", "TRANSACTION_RESULTS"] as const;
-    // Both are the same definitions.json format; the comparison below fails on any shape it does not expect.
-    const theirs: Tables = createRequire(import.meta.url)("ripple-binary-codec/dist/enums/definitions.json");
     const ours = definitions as unknown as Tables;
-    // Fields of an amendment that is not live on the node definitions.json was taken from (all UInt32, serialized).
-    const notLiveOnOurNode = new Set(["IssuerKeyEpoch", "AuditorKeyEpoch", "IssuerKeyMirrorEpoch", "AuditorKeyMirrorEpoch"]);
     const ourFields = new Map(ours.FIELDS);
-    const missing = theirs.FIELDS.map(([n]) => n).filter((n) => !ourFields.has(n) && !notLiveOnOurNode.has(n));
+    const missing = theirs.FIELDS.map(([n]) => n).filter((n) => !ourFields.has(n));
     for (const table of tables) for (const [name, code] of Object.entries(theirs[table])) if (ours[table][name] !== code) missing.push(`${table}.${name}`);
     expect(missing).toEqual([]);
   });
@@ -577,7 +580,7 @@ describe("W-K13 every serialized field type", () => {
   });
 
   it("every field encodes and decodes like the oracle with a sample of its type", async () => {
-    for (const [name, f] of fields)
+    for (const [name, f] of fields.filter(([name]) => oracleFields.has(name)))
       for (const value of name in named ? [named[name]] : samples[f.type]!) {
         const json = { [name]: value };
         const blob = oracle.encode(json);
