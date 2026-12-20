@@ -28,7 +28,7 @@ DevDependencies only; none is a runtime dependency (P02 fails on one in a bundle
 | `@xrplf/secret-numbers` | `^3.0.0` | Secret Numbers |
 | `xrpl` | `^5.4.0` | multi-signing (W-W04), transaction hashes (W-K11), wallets in the auth, name and verify tests |
 | `xrpl-connect` | `1.1.0` | the real `WalletManager` around the passkey adapter (K05) |
-| `mppx` | `0.22.14` | the real MPP server and client beside the x402 gate and around `xrp-dev/mpp`; only the Stripe API is a stub |
+| `mppx` | `0.23.5` | the real MPP server and client beside the x402 gate and around `xrp-dev/mpp`; only the Stripe API is a stub |
 | `xrpl-mpp-sdk` | `0.1.0-beta.4` | the reference implementation of the MPP `xrpl` charge, with the mppx (0.9) and xrpl.js (4) it installs under itself: pays `xrp-dev/mpp/server` and is paid by `xrp-dev/mpp/client` |
 | `fast-check` | `^4.11.0` | property tests |
 | Wycheproof `ecdsa_secp256k1_sha256`, `ed25519` | vendored | W-E02 |

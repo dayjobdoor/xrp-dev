@@ -1,5 +1,5 @@
 // The `xrpl` charge of xrp-dev/mpp against draft-xrpl-charge-00 and against xrpl-mpp-sdk, the reference implementation. The
-// SDK runs with the mppx and xrpl.js it was published for (0.9 and 4, installed under it), this package with mppx 0.22, so
+// SDK runs with the mppx and xrpl.js it was published for (0.9 and 4, installed under it), this package with mppx 0.23, so
 // the two meet only on the wire. The ledger is test/fake-ledger.ts behind a real HTTP and WebSocket port.
 import { afterEach, describe, expect, it } from "bun:test";
 import { Challenge, Credential, Receipt } from "mppx";

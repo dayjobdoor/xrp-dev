@@ -37,7 +37,7 @@
       },
       "peerDependencies": {
         "hono": "^4.0.0 || ^5.0.0",
-        "mppx": "^0.22.14",
+        "mppx": "^0.22.14 || ^0.23.0",
         "xrpl": "^4.0.0 || ^5.0.0",
         "xrpl-connect": "^1.0.0",
       },
@@ -73,7 +73,7 @@
         "xrp-dev": "workspace:^",
       },
       "devDependencies": {
-        "mppx": "0.22.27",
+        "mppx": "0.23.5",
         "vite": "catalog:",
         "vite-plus": "catalog:",
         "workerd": "1.20261210.1",
@@ -115,7 +115,7 @@
       "version": "0.1.0-beta.5",
       "devDependencies": {
         "hono": "5.0.3",
-        "mppx": "0.22.27",
+        "mppx": "0.23.5",
         "vite": "catalog:",
         "vite-plus": "catalog:",
         "workerd": "1.20261210.1",
@@ -682,7 +682,7 @@
 
     "mime-types": ["mime-types@3.0.2", "", { "dependencies": { "mime-db": "^1.54.0" } }, "sha512-Lbgzdk0h4juoQ9fCKXW4by0UJqj+nOOrI9MJ1sSj4nI8aI2eo1qmvQEie4VD1glsS250n15LsWsYtCugiStS5A=="],
 
-    "mppx": ["mppx@0.22.27", "", { "dependencies": { "ox": "0.14.65", "structured-headers": "2.1.1", "zod": "^4.6.7" }, "peerDependencies": { "@modelcontextprotocol/sdk": ">=1.25.0", "@stripe/agent-identity": ">=0.3.0", "@x402/core": ">=2.22.0", "@x402/evm": ">=2.22.0", "@x402/express": ">=2.22.0", "@x402/hono": ">=2.22.0", "@x402/mcp": ">=2.22.0", "@x402/next": ">=2.22.0", "elysia": ">=1.2.0", "express": ">=5", "hono": ">=4.12.25", "next": ">=16.2.6", "viem": ">=2.57.19" }, "optionalPeers": ["@modelcontextprotocol/sdk", "@stripe/agent-identity", "@x402/core", "@x402/evm", "@x402/express", "@x402/hono", "@x402/mcp", "@x402/next", "elysia", "express", "hono", "next"], "bin": { "mppx": "./dist/bin.js" } }, "sha512-P6ejNHJT/2N5USawQWpz4rYX4zfwI7QkXw5g5dfkGEBha69DbjCb7mEKJcP+Nomx+3Zn67gSOXMjjGuqsZAKwQ=="],
+    "mppx": ["mppx@0.23.5", "", { "dependencies": { "ox": "0.14.65", "structured-headers": "2.1.1", "zod": "^4.6.7" }, "peerDependencies": { "@modelcontextprotocol/sdk": ">=1.25.0", "@stripe/agent-identity": ">=0.3.0", "@x402/core": ">=2.22.0", "@x402/evm": ">=2.22.0", "@x402/express": ">=2.22.0", "@x402/hono": ">=2.22.0", "@x402/mcp": ">=2.22.0", "@x402/next": ">=2.22.0", "elysia": ">=1.2.0", "express": ">=5", "hono": ">=4.12.25", "next": ">=16.2.6", "viem": ">=2.57.19" }, "optionalPeers": ["@modelcontextprotocol/sdk", "@stripe/agent-identity", "@x402/core", "@x402/evm", "@x402/express", "@x402/hono", "@x402/mcp", "@x402/next", "elysia", "express", "hono", "next"], "bin": { "mppx": "./dist/bin.js" } }, "sha512-n0kSeS86lX9Iz7mToVmQLZcQb2ELiEF2o/mdGAmBltH28mbi0ena3v4R75g//O81iWF730bxSBHP1FivTLfHug=="],
 
     "mrmime": ["mrmime@2.0.1", "", {}, "sha512-Y3wQdFg2Va6etvQ5I82yUhGdsKrcYox6p7FfL1LbK2J4V01F9TGlepTIhnK24t7koZibmg82KGglhA1XK5IsLQ=="],
 

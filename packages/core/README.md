@@ -246,7 +246,7 @@ Implement `release` too (`DEL claim:<id>`): the gate calls it when the request e
 
 ## MPP `xrpl` charge (`xrp-dev/mpp/server`, `xrp-dev/mpp/client`)
 
-The `xrpl` payment method of [MPP](https://mpp.dev/payment-methods/xrpl/charge), `charge` intent, for [mppx](https://github.com/wevm/mppx): one XRP Ledger `Payment` per paid request, in XRP, an issued currency or an MPT. It follows [draft-xrpl-charge-00](https://paymentauth.org/draft-xrpl-charge-00.html) and speaks the wire format of [`xrpl-mpp-sdk`](https://github.com/ripple/xrpl-mpp-sdk) (tested against 0.1.0-beta.4 in both directions), so either side may be the other implementation. It needs no xrpl.js and runs on Cloudflare Workers without `nodejs_compat`. Install `mppx` (`^0.22.14`) yourself.
+The `xrpl` payment method of [MPP](https://mpp.dev/payment-methods/xrpl/charge), `charge` intent, for [mppx](https://github.com/wevm/mppx): one XRP Ledger `Payment` per paid request, in XRP, an issued currency or an MPT. It follows [draft-xrpl-charge-00](https://paymentauth.org/draft-xrpl-charge-00.html) and speaks the wire format of [`xrpl-mpp-sdk`](https://github.com/ripple/xrpl-mpp-sdk) (tested against 0.1.0-beta.4 in both directions), so either side may be the other implementation. It needs no xrpl.js and runs on Cloudflare Workers without `nodejs_compat`. Install `mppx` (`^0.22.14 || ^0.23.0`) yourself.
 
 ```ts
 import { Mppx, Store } from "mppx/server";

@@ -14,7 +14,7 @@
   },
   "devDependencies": {
     "hono": "5.0.3",
-    "mppx": "0.22.27",
+    "mppx": "0.23.5",
     "workerd": "1.20261210.1",
     "vite": "catalog:",
     "vite-plus": "catalog:"
