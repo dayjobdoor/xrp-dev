@@ -36,7 +36,7 @@
   "devDependencies": {
     "vite": "catalog:",
     "vite-plus": "catalog:",
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@types/node": "26.6.12",
     "xrp-dev-wallet": "workspace:*",
     "effect": "^4.2.0"

@@ -40,8 +40,8 @@
   "files": ["dist", "README.md", "LICENSE", "CHANGELOG.md"],
   "publishConfig": { "access": "public" },
   "dependencies": {
-    "@noble/curves": "^2.4.0",
-    "@noble/hashes": "^2.4.0",
+    "@noble/curves": "^2.5.1",
+    "@noble/hashes": "^2.5.1",
     "effect": "^4.2.0"
   },
   "peerDependencies": {
@@ -58,7 +58,7 @@
   },
   "devDependencies": {
     "@types/node": "26.6.12",
-    "fast-check": "^4.11.0",
+    "fast-check": "^4.11.1",
     "workerd": "1.20261210.1",
     "ripple-address-codec": "^5.0.1",
     "ripple-binary-codec": "^2.11.1",

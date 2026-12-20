@@ -19,7 +19,7 @@
     "mppx": "^0.22.14"
   },
   "devDependencies": {
-    "mppx": "0.22.14",
+    "mppx": "0.22.27",
     "workerd": "1.20261210.1",
     "vite": "catalog:",
     "vite-plus": "catalog:"
