@@ -79,6 +79,11 @@ export const serializeCurrency = (currency: Currency): string => {
 /** The `InvoiceID` that binds a Payment to one challenge: SHA-512Half of the challenge id's UTF-8, upper-case hex. */
 export const invoiceIdFor = (challengeId: string): string => bytesToHex(sha512Half(new TextEncoder().encode(challengeId)));
 
+const NETWORK_IDS: Record<string, number> = { mainnet: 0, testnet: 1, devnet: 2 };
+
+/** A node's `server_info.network_id` names `network`. Mainnet nodes may leave it out (0); any other network must say it. */
+export const isNetworkId = (id: unknown, network: string): boolean => id === NETWORK_IDS[network] || (id === undefined && network === "mainnet");
+
 /** The credential's `source`, which names the paying account. */
 export const didFor = (network: string, address: string): string => `did:pkh:xrpl:${network}:${address}`;
 

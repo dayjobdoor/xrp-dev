@@ -4,7 +4,7 @@ import { Errors, Method, Receipt, type Store } from "mppx";
 import { isValidClassicAddress } from "xrp-dev/address";
 import { Client, ClientError, PUBLIC_RPC_URLS, submit, type Network } from "xrp-dev/client";
 import { decode, hashTransaction, verifyTransaction } from "xrp-dev/codec";
-import { addressFromDid, charge as method, compareDecimal, invoiceIdFor, parseCurrency, serializeCurrency, type Currency } from "./method.js";
+import { addressFromDid, charge as method, compareDecimal, invoiceIdFor, isNetworkId, parseCurrency, serializeCurrency, type Currency } from "./method.js";
 
 export { didFor, invoiceIdFor, type Currency, type IssuedCurrency, type MptCurrency } from "./method.js";
 
@@ -224,10 +224,11 @@ export const charge = (parameters: ChargeParameters) => {
 
   /** A LastLedgerSequence that lets the transaction land after `expires` would let an intercepted blob outlive the challenge. */
   const checkLastLedger = async (node: Client, lastLedger: unknown, expiresMs: number): Promise<void> => {
-    if (lastLedger === undefined) return;
+    const current = await ledgerIndex(node, "current");
+    // Measured after the node answered, so a slow answer does not widen the cap.
     const left = expiresMs - Date.now();
     if (left <= LEDGER_INTERVAL_MS) throw fail("CHALLENGE_TOO_SHORT", "the challenge expires before another ledger closes");
-    const cap = (await ledgerIndex(node, "current")) + Math.ceil(left / LEDGER_INTERVAL_MS) + SLACK_LEDGERS;
+    const cap = current + Math.ceil(left / LEDGER_INTERVAL_MS) + SLACK_LEDGERS;
     if (typeof lastLedger !== "number" || lastLedger > cap) throw fail("LAST_LEDGER_TOO_LATE", `LastLedgerSequence lets the transaction land after the challenge expires (cap ${cap})`);
   };
 
@@ -235,8 +236,6 @@ export const charge = (parameters: ChargeParameters) => {
   const checkAge = async (node: Client, txLedger: number, expiresMs: number): Promise<void> => {
     const issuedNotBefore = expiresMs - maxChallengeLifetime;
     const now = Date.now();
-    // An `expires` window longer than maxChallengeLifetime gives no lower bound; refusing would refuse every payment.
-    if (issuedNotBefore > now) return;
     const earliest = (await ledgerIndex(node, "current")) - Math.ceil((now - issuedNotBefore) / LEDGER_INTERVAL_MS) - SLACK_LEDGERS;
     if (txLedger < earliest) throw fail("PAYMENT_TOO_OLD", "the payment was validated before this challenge was issued");
   };
@@ -303,7 +302,11 @@ export const charge = (parameters: ChargeParameters) => {
       destinationTag: terms.methodDetails?.destinationTag,
       sourceTag: terms.methodDetails?.sourceTag,
     };
-    if (payload.type === "hash") return { checks, expiresMs, hash: payload.hash.toUpperCase(), pull: undefined };
+    if (payload.type === "hash") {
+      // How old a hash may be is measured from `expires - maxChallengeLifetime`, which says nothing for a longer window.
+      if (expiresMs - Date.now() > maxChallengeLifetime) throw fail("CHALLENGE_TOO_LONG", "the challenge's expires is beyond maxChallengeLifetime, so a hash cannot be dated against it");
+      return { checks, expiresMs, hash: payload.hash.toUpperCase(), pull: undefined };
+    }
     // A blob is checked before anything is claimed or sent, so a wrong one costs the payer nothing.
     let decoded: Record<string, unknown>;
     try {
@@ -314,49 +317,94 @@ export const charge = (parameters: ChargeParameters) => {
     // The node would refuse a bad signature as an RPC error, not a payment failure, and only after the claims.
     if (!verifyTransaction(payload.blob)) throw fail("INVALID_SIGNATURE", "the blob's signature does not verify");
     const pull = { tx: readPayment(decoded), blob: payload.blob };
+    // Without it a blob that does not settle in time stays valid for ever.
+    if (pull.tx.LastLedgerSequence === undefined) throw fail("LAST_LEDGER_REQUIRED", "the blob has no LastLedgerSequence");
     checkPayment(pull.tx, checks);
     return { checks, expiresMs, hash: hashTransaction(payload.blob), pull };
   };
 
+  // Once a node has said it is on `network`, it is not asked again; a failed answer is asked again next time.
+  let onNetwork: Promise<void> | undefined;
+  /** A payment settled on another ledger than the challenge's is worth nothing here, so the node must say which it is on. */
+  const nodeOnNetwork = (node: Client): Promise<void> =>
+    (onNetwork ??= node.request("server_info").then((info) => {
+      const id = isRecord(info) && isRecord(info.info) ? info.info.network_id : undefined;
+      if (!isNetworkId(id, network)) throw new Error(`the node at ${rpcUrl} is on network ${String(id ?? "unknown")}, not ${network}`);
+    })).catch((e: unknown) => {
+      onNetwork = undefined;
+      throw e;
+    });
+
+  /** Marks the hash paid. Exactly one verification wins, so a payment buys one receipt however many look it up. */
+  const confirm = (txKey: string, retentionMs: number) =>
+    store.update(txKey, (current): Store.Change<unknown, boolean> => {
+      if (isRecord(current) && current.status === "confirmed") return { op: "noop", result: false };
+      // The record carries its own `expiresAt`; a backend TTL would wrap it in a shape xrpl-mpp-sdk does not read.
+      return { op: "set", value: { ...(isRecord(current) ? current : {}), status: "confirmed", usedAt: new Date().toISOString(), expiresAt: Date.now() + retentionMs }, result: true };
+    });
+
+  /** Records that this verification's blob reached the node, so the same credential may later ask the ledger about it. */
+  const markSubmitted = (challengeKey: string, owner: string) =>
+    store.update(challengeKey, (current): Store.Change<unknown, undefined> =>
+      isRecord(current) && current.owner === owner ? { op: "set", value: { ...current, submitted: true }, result: undefined } : { op: "noop", result: undefined },
+    );
+
+  /** The challenge was answered with this very blob, which was submitted and has not settled as far as the store knows. */
+  const submittedEarlier = async (challengeKey: string, txKey: string, hash: string): Promise<boolean> => {
+    const [answered, tx] = await Promise.all([store.get(challengeKey), store.get(txKey)]);
+    return isRecord(answered) && answered.hash === hash && answered.submitted === true && isRecord(tx) && tx.status === "pending";
+  };
+
   /** Claims the challenge and the transaction, submits a blob, waits for the ledger and checks what it recorded. */
   const settle = async (challenge: Context["credential"]["challenge"], { checks, expiresMs, hash, pull }: ReturnType<typeof check>) => {
-    const retentionMs = expiresMs - Date.now() + pollTimeout + RETENTION_SKEW_MS;
+    // As long as this challenge can be presented, and as long as a later challenge could still take the same hash
+    // (`maxChallengeLifetime` bounds how old a hash may be).
+    const retentionMs = Math.max(expiresMs - Date.now(), maxChallengeLifetime) + pollTimeout + RETENTION_SKEW_MS;
     const owner = crypto.randomUUID();
     const challengeKey = keys.challenge(challenge.id);
     const txKey = keys.tx(hash);
-    if (!(await claim(challengeKey, { usedAt: new Date().toISOString() }, retentionMs, owner))) throw new Errors.CredentialReplayedError({ reason: "[REPLAY_DETECTED] this challenge was already answered" });
-    if (!(await claim(txKey, { status: "pending", startedAt: Date.now() }, retentionMs, owner))) {
-      await release(challengeKey, owner);
-      // The challenge itself is unspent, so this is no `invalid-challenge`.
-      throw fail("REPLAY_DETECTED", "this transaction already paid for a challenge");
-    }
-
+    const held: string[] = [];
     const node = new Client(rpcUrl);
     let submitted = false;
     try {
-      if (pull) {
-        await checkLastLedger(node, pull.tx.LastLedgerSequence, expiresMs);
-        let sent;
-        try {
-          sent = await submit(node, pull.blob);
-        } catch (e) {
-          // The node refused the request itself: nothing was applied.
-          if (e instanceof ClientError && e.reason === "rippled_error") throw fail("SUBMISSION_FAILED", "the node refused the blob");
-          throw e;
+      await nodeOnNetwork(node);
+      if (await claim(challengeKey, { usedAt: new Date().toISOString(), hash }, retentionMs, owner)) {
+        held.push(challengeKey);
+        // The challenge itself is unspent, so this is no `invalid-challenge`.
+        if (!(await claim(txKey, { status: "pending", startedAt: Date.now() }, retentionMs, owner))) throw fail("REPLAY_DETECTED", "this transaction already paid for a challenge");
+        held.push(txKey);
+        if (pull) {
+          await checkLastLedger(node, pull.tx.LastLedgerSequence, expiresMs);
+          let sent;
+          try {
+            sent = await submit(node, pull.blob);
+          } catch (e) {
+            // The node refused the request itself: nothing was applied.
+            if (e instanceof ClientError && e.reason === "rippled_error") throw fail("SUBMISSION_FAILED", "the node refused the blob");
+            // A lost answer says nothing: the blob may be in the node, so from here on the ledger decides.
+            submitted = true;
+            await markSubmitted(challengeKey, owner);
+            throw e;
+          }
+          // A `tem`, `tef` or `tel` answer is final and nothing was applied; `tefPAST_SEQ` among them is how the ledger
+          // itself stops a replayed blob, even when the store has lost its record. Any other answer (`tes`, `tec`, `ter`)
+          // is provisional, so the validated ledger decides.
+          if (/^te[mfl]/.test(sent.engine_result)) throw ledgerFailure(sent.engine_result, pull.tx);
+          submitted = true;
+          await markSubmitted(challengeKey, owner);
         }
-        // A `tem`, `tef` or `tel` answer is final and nothing was applied; `tefPAST_SEQ` among them is how the ledger
-        // itself stops a replayed blob, even when the store has lost its record. Any other answer (`tes`, `tec`, `ter`)
-        // is provisional, so the validated ledger decides.
-        if (/^te[mfl]/.test(sent.engine_result)) throw ledgerFailure(sent.engine_result, pull.tx);
+      } else if (pull && (await submittedEarlier(challengeKey, txKey, hash))) {
+        // The same credential again, after a wait that ended before the ledger did: the ledger answers it, not a resubmit.
         submitted = true;
+      } else {
+        throw new Errors.CredentialReplayedError({ reason: "[REPLAY_DETECTED] this challenge was already answered" });
       }
       const settled = await awaitValidated(node, hash, pull?.tx);
       // A hash's LastLedgerSequence is spent once it is validated, and its binding ties it to this challenge alone.
       if (!pull) await checkAge(node, settled.ledgerIndex, expiresMs);
       // Again against what the ledger recorded, which alone has `delivered_amount`.
       checkPayment(settled.tx, checks, settled.delivered);
-      // The record carries its own `expiresAt`; a backend TTL would wrap it in a shape xrpl-mpp-sdk does not read.
-      await store.put(txKey, { status: "confirmed", usedAt: new Date().toISOString(), expiresAt: Date.now() + retentionMs });
+      if (!(await confirm(txKey, retentionMs))) throw fail("REPLAY_DETECTED", "this transaction already paid for a challenge");
       return Receipt.from({
         method: "xrpl",
         reference: hash,
@@ -369,7 +417,7 @@ export const charge = (parameters: ChargeParameters) => {
     } catch (e) {
       // Nothing was sent, or the payment is the client's own on the ledger: the claims go, so the credential can be
       // presented again. A submitted blob keeps them, since it may still settle.
-      if (!submitted) await Promise.all([release(challengeKey, owner), release(txKey, owner)]);
+      if (!submitted) await Promise.all(held.map((key) => release(key, owner)));
       throw e;
     } finally {
       await node.disconnect();
@@ -386,15 +434,14 @@ export const charge = (parameters: ChargeParameters) => {
     }),
     async validate(context) {
       const { credential } = context;
-      const { checks, pull } = check(context);
+      check(context);
+      // No `payer`: whether the key may sign for the account is the ledger's to say, which `validate` does not ask.
       return {
         challenge: credential.challenge,
         credential,
         details: {},
         intent: method.intent,
         method: method.name,
-        // Only a signed blob proves its payer here; a hash's payer is the credential's word until the ledger is asked.
-        ...(pull ? { payer: checks.sender } : {}),
         request: credential.challenge.request,
         ...(credential.source === undefined ? {} : { source: credential.source }),
       };

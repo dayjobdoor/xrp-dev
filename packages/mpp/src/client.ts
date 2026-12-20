@@ -1,10 +1,10 @@
 // The client side of the `xrpl` charge (draft-xrpl-charge-00): answers a challenge with a Payment that the caller's wallet
 // signs, as a signed blob for the server to submit (pull, the default) or as the hash of one it submitted itself (push).
 import { Credential, Method, z } from "mppx";
-import { autofill, Client, NETWORK_PRESETS, NETWORKS, PUBLIC_RPC_URLS, submitAndWait, type Network } from "xrp-dev/client";
+import { autofill, Client, NETWORKS, PUBLIC_RPC_URLS, submitAndWait, type Network } from "xrp-dev/client";
 import type { TxJson } from "xrp-dev/codec";
 import { bytesToHex } from "xrp-dev/crypto";
-import { charge as method, compareDecimal, didFor, invoiceIdFor, parseCurrency, type Currency } from "./method.js";
+import { charge as method, compareDecimal, didFor, invoiceIdFor, isNetworkId, parseCurrency, type Currency } from "./method.js";
 
 export { didFor, invoiceIdFor, type Currency, type IssuedCurrency, type MptCurrency } from "./method.js";
 
@@ -94,9 +94,14 @@ export const charge = (parameters: ChargeParameters) => {
       }
       if (asset === "XRP" && !/^\d+$/.test(amount)) throw refuse(`an XRP amount is whole drops, not ${amount}`);
       const mode = context?.mode ?? defaultMode;
-      const left = (challenge.expires === undefined ? Number.NaN : Date.parse(challenge.expires)) - Date.now();
-      const ledgersLeft = Math.ceil(left / LEDGER_INTERVAL_MS) - (mode === "push" ? PUSH_MARGIN_LEDGERS : 0);
-      if (!(left > LEDGER_INTERVAL_MS && ledgersLeft >= 1)) throw refuse("the challenge expires before the payment could be validated");
+      const expiresMs = challenge.expires === undefined ? Number.NaN : Date.parse(challenge.expires);
+      // Measured again at each step that waits on the node or the signer, so their time comes out of the budget.
+      const ledgersLeft = () => {
+        const left = expiresMs - Date.now();
+        return left > LEDGER_INTERVAL_MS ? Math.ceil(left / LEDGER_INTERVAL_MS) - (mode === "push" ? PUSH_MARGIN_LEDGERS : 0) : 0;
+      };
+      const tooLate = () => refuse("the challenge expires before the payment could be validated");
+      if (!(ledgersLeft() >= 1)) throw tooLate();
 
       const node = new Client(rpcUrl ?? PUBLIC_RPC_URLS[ledger]);
       try {
@@ -104,10 +109,12 @@ export const charge = (parameters: ChargeParameters) => {
         if (rpcUrl !== undefined) {
           const info = await node.request("server_info");
           const id = isRecord(info) && isRecord(info.info) ? info.info.network_id : undefined;
-          if (typeof id === "number" && id !== NETWORK_PRESETS[`xrpl:${ledger}`].networkId) throw refuse(`the node at rpcUrl is on network ${id}, not ${ledger}`);
+          if (!isNetworkId(id, ledger)) throw refuse(`the node at rpcUrl is on network ${String(id ?? "unknown")}, not ${ledger}`);
         }
         const current = await node.request("ledger_current");
         if (!isRecord(current) || typeof current.ledger_current_index !== "number") throw new Error("the node reported no current ledger index");
+        const budget = ledgersLeft();
+        if (!(budget >= 1)) throw tooLate();
         const tx: TxJson = {
           TransactionType: "Payment",
           Account: wallet.address,
@@ -116,7 +123,7 @@ export const charge = (parameters: ChargeParameters) => {
           // The binding that ties this payment to this challenge alone (draft section 9.4).
           InvoiceID: details.invoiceId?.toUpperCase() ?? invoiceIdFor(challenge.id),
           // Not past `expires`: an intercepted blob must not outlive the challenge.
-          LastLedgerSequence: current.ledger_current_index + Math.min(LEDGERS_AHEAD, ledgersLeft),
+          LastLedgerSequence: current.ledger_current_index + Math.min(LEDGERS_AHEAD, budget),
           ...(details.destinationTag === undefined ? {} : { DestinationTag: details.destinationTag }),
           ...(details.sourceTag === undefined ? {} : { SourceTag: details.sourceTag }),
           ...(details.memos?.length
@@ -137,6 +144,8 @@ export const charge = (parameters: ChargeParameters) => {
         if (mode === "pull") {
           return Credential.serialize({ challenge, payload: { type: "transaction", blob: tx_blob }, source: didFor(ledger, wallet.address) });
         }
+        // The signer may have taken the margin: a payment then validated too late to present is money for nothing.
+        if (!(ledgersLeft() >= 1)) throw tooLate();
         const sent = await submitAndWait(node, tx_blob);
         if (sent.transaction_result !== "tesSUCCESS") throw new Error(`the payment ${hash} failed on the ledger: ${sent.transaction_result}`);
         return Credential.serialize({ challenge, payload: { type: "hash", hash }, source: didFor(ledger, wallet.address) });

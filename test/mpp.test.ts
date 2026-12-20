@@ -6,7 +6,7 @@ import { Challenge, Credential, Receipt } from "mppx";
 import { Fetch } from "mppx/client";
 import { Mppx, Store } from "mppx/server";
 import { autofill, createRpcClient } from "xrp-dev/client";
-import { decode, encode } from "xrp-dev/codec";
+import { decode, encode, hashTransaction } from "xrp-dev/codec";
 import { charge as clientCharge, type ChargeParameters as ClientParameters } from "xrp-dev/mpp/client";
 import { charge as serverCharge, didFor, invoiceIdFor, type ChargeParameters as ServerParameters } from "xrp-dev/mpp/server";
 import { entropyToSeed, Wallet } from "xrp-dev/wallet";
@@ -112,14 +112,15 @@ const hashCredential = async (shop: Shop, ledger: FakeLedger, payment: (challeng
 };
 
 /** A challenge from `shop`, answered with a Payment the test shapes, signed by `signer`. */
-const answer = async (shop: Shop, http: string, shape: (tx: Record<string, unknown>, challenge: Challenge.Challenge) => void, signer = payer) => {
+const answer = async (shop: Shop, http: string, shape: (tx: Record<string, unknown>, challenge: Challenge.Challenge) => void, signer = payer, filled: (tx: Record<string, unknown>) => Record<string, unknown> = (tx) => tx) => {
   const challenge = Challenge.fromResponse(await shop(new Request(URL_)));
   const tx: Record<string, unknown> = { TransactionType: "Payment", Account: signer.address, Destination: recipient, Amount: "1000000", InvoiceID: invoiceIdFor(challenge.id) };
   shape(tx, challenge);
-  const { tx_blob } = signer.sign(await autofill(createRpcClient({ url: http }), tx));
+  const { tx_blob } = signer.sign(filled(await autofill(createRpcClient({ url: http }), tx)));
   return Credential.serialize({ challenge, payload: { type: "transaction", blob: tx_blob }, source: didFor("testnet", payer.address) });
 };
 
+const keep = () => {};
 const paidWith = (shop: Shop, credential: string) => shop(new Request(URL_, { headers: { Authorization: credential } }));
 
 describe("this server, draft-xrpl-charge-00 section 9", () => {
@@ -134,7 +135,6 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     expect(ledger.state.get(recipient)!.balance).toBe(51n * XRP);
   });
 
-  const keep = () => {};
   it.each([
     ["an amount below the challenge's", "[AMOUNT_MISMATCH]", (tx: Record<string, unknown>) => (tx.Amount = "999999"), payer],
     ["another destination", "[RECIPIENT_MISMATCH]", (tx: Record<string, unknown>) => (tx.Destination = stranger.address), payer],
@@ -277,7 +277,76 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
   });
 });
 
+describe("this server, against failures around settlement", () => {
+  it("refuses to settle through a node on another network than its own, before anything is claimed or sent", async () => {
+    const { ledger, http } = node();
+    const { shop } = ourShop(http, { network: "mainnet" });
+    const credential = await answer(shop, http, keep);
+    expect((await paidWith(shop, credential)).status).toBe(500);
+    expect(ledger.submitted).toHaveLength(0);
+    ledger.load.networkId = 0;
+    expect((await paidWith(shop, credential)).status).toBe(200);
+  });
+
+  it("frees the challenge when the store fails on the transaction's claim, so the credential can be sent again", async () => {
+    const { ledger, http } = node();
+    const memory = Store.memory();
+    let down = true;
+    const store: Store.AtomicStore = {
+      ...memory,
+      update: (key, change) => {
+        if (down && key.includes(":tx:")) {
+          down = false;
+          return Promise.reject(new Error("store unavailable"));
+        }
+        return memory.update(key, change);
+      },
+    };
+    const { shop } = ourShop(http, { store });
+    const credential = await answer(shop, http, keep);
+    expect((await paidWith(shop, credential)).status).toBe(500);
+    expect((await paidWith(shop, credential)).status).toBe(200);
+    expect(ledger.submitted).toHaveLength(1);
+  });
+
+  it("refuses a blob without LastLedgerSequence before it is submitted", async () => {
+    const { ledger, http } = node();
+    const { shop } = ourShop(http);
+    const res = await paidWith(shop, await answer(shop, http, keep, payer, ({ LastLedgerSequence: _, ...tx }) => tx));
+    expect((await problem(res)).detail).toContain("[LAST_LEDGER_REQUIRED]");
+    expect(ledger.submitted).toHaveLength(0);
+  });
+
+  it("refuses a hash for a challenge whose expires is beyond maxChallengeLifetime", async () => {
+    const { ledger, http } = node();
+    const { shop } = ourShop(http, {}, "1000000", new Date(Date.now() + 600_000).toISOString());
+    const res = await paidWith(shop, await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 })));
+    expect((await problem(res)).detail).toContain("[CHALLENGE_TOO_LONG]");
+  });
+
+  it("settles a submitted blob whose wait ran out when the same credential comes again, and only once", async () => {
+    const { ledger, http } = node();
+    const { shop } = ourShop(http, { pollTimeout: 30 });
+    const credential = await answer(shop, http, keep);
+    const blob = (Credential.deserialize(credential).payload as { blob: string }).blob;
+    ledger.unseen.set(hashTransaction(blob), 1_000);
+    expect((await problem(await paidWith(shop, credential))).detail).toContain("[SUBMISSION_FAILED]");
+    ledger.unseen.clear();
+    expect((await paidWith(shop, credential)).status).toBe(200);
+    expect((await paidWith(shop, credential)).status).toBe(402);
+    expect(ledger.submitted).toHaveLength(1);
+    expect(ledger.state.get(recipient)!.balance).toBe(51n * XRP);
+  });
+});
+
 describe("this client", () => {
+  it("refuses a testnet challenge through a node that does not say which network it is on", async () => {
+    const { ledger, http } = node();
+    ledger.load.networkId = undefined;
+    await expect(ourBuyer(ourShop(http).shop, { rpcUrl: http })(URL_)).rejects.toThrow("[CHALLENGE_REJECTED]");
+    expect(ledger.submitted).toHaveLength(0);
+  });
+
   it.each([
     ["a challenge for another network than the pinned one", { network: "mainnet" as const }, {}],
     ["an amount above maxAmount", {}, { maxAmount: "999999" }],

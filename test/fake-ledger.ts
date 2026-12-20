@@ -30,7 +30,7 @@ export const createLedger = (accounts: Record<string, Partial<Account> & { balan
   const unseen = new Map<string, number>();
   /** The next this many `tx` lookups answer `tooBusy`; `provisional` replaces the next `submit`'s answer (still applied);
    * `apiVersion` is what a request without `api_version` gets. */
-  const load: { busy: number; provisional?: string; apiVersion: 1 | 2 } = { busy: 0, apiVersion: 1 };
+  const load: { busy: number; provisional?: string; apiVersion: 1 | 2; networkId?: number } = { busy: 0, apiVersion: 1, networkId: 1 };
 
   const error = (error: string, error_message: string) => ({ error, error_message });
 
@@ -73,7 +73,7 @@ export const createLedger = (accounts: Record<string, Partial<Account> & { balan
       case "ping":
         return {};
       case "server_info":
-        return { info: { build_version: "2.4.0", network_id: 1, load_factor: 1, validated_ledger: { seq: validated, base_fee_xrp: 0.00001, reserve_base_xrp: 1, reserve_inc_xrp: 0.2 } } };
+        return { info: { build_version: "2.4.0", ...(load.networkId === undefined ? {} : { network_id: load.networkId }), load_factor: 1, validated_ledger: { seq: validated, base_fee_xrp: 0.00001, reserve_base_xrp: 1, reserve_inc_xrp: 0.2 } } };
       case "server_state":
         return { state: { load_base: 256, load_factor: 256, validated_ledger: { seq: validated, base_fee: 10, reserve_base: 1_000_000, reserve_inc: 200_000 } } };
       case "fee":
