@@ -41,7 +41,7 @@ const node = (answers: Record<string, Answer>) => {
   const asked: { method: string; params: object | undefined }[] = [];
   const counts: Record<string, number> = {};
   const client: RpcClient = {
-    request: (async (method: string, params?: object) => {
+    request: async (method: string, params?: object) => {
       calls.push(method);
       asked.push({ method, params });
       counts[method] = (counts[method] ?? 0) + 1;
@@ -49,11 +49,17 @@ const node = (answers: Record<string, Answer>) => {
       const v = typeof a === "function" ? (a as (n: number) => unknown)(counts[method]!) : a;
       if (v instanceof Error) throw v;
       return v;
-    }) as RpcClient["request"],
+    },
   };
   return { client, calls, asked };
 };
 const notFound = new ClientError({ reason: "rippled_error", message: "tx: Transaction not found." });
+// What the account says about the Sequence 1 that `signedBlob` uses, and the account's history naming who used it.
+const ACCOUNT = publicKeyToAddress(publicKey);
+const sequenceUnused = { account_info: { account_data: { Account: ACCOUNT, Sequence: 1 } } };
+const sequenceUsed = { account_info: { account_data: { Account: ACCOUNT, Sequence: 2 } } };
+const usedBy = (hash: string, field: Record<string, number> = { Sequence: 1 }) => ({ account_tx: { transactions: [{ validated: true, tx: { Account: ACCOUNT, ...field, hash } }] } });
+const OTHER_HASH = "AB".repeat(32);
 const reasonOf = async (p: Promise<unknown>) => ((await p.then(() => undefined, (e: unknown) => e)) as ClientError).reason;
 const fast = { intervalMs: 5 };
 // Runs `start` on fake timers and returns what it rejected with once `ms` of clock have passed; fails if it is still pending then.
@@ -107,10 +113,19 @@ describe("submitAndWait", () => {
     expect((await submitAndWait(client, signedBlob(), fast)).transaction_result).toBe("tecUNFUNDED_PAYMENT");
   });
 
-  it.each(["temBAD_FEE", "tefMAX_LEDGER", "telINSUF_FEE_P"])("%s is rejected at once, without polling: the node refuses it for good", async (code) => {
-    const { client, calls } = node({ submit: { engine_result: code, engine_result_message: "no" } });
+  it("temBAD_FEE is rejected at once, without polling: a malformed transaction never applies", async () => {
+    const { client, calls } = node({ submit: { engine_result: "temBAD_FEE", engine_result_message: "no" } });
     expect(await reasonOf(submitAndWait(client, signedBlob(), fast))).toBe("rejected");
     expect(calls).toEqual(["submit"]);
+  });
+
+  it.each(["telINSUF_FEE_P", "tefMAX_LEDGER"])("%s is provisional: a transaction the node keeps and applies later resolves", async (code) => {
+    const { client } = node({
+      submit: { engine_result: code, engine_result_message: "not now" },
+      ledger: { ledger_index: 60 },
+      tx: (n: number) => (n < 2 ? notFound : { validated: true, meta: { TransactionResult: "tesSUCCESS" } }),
+    });
+    expect(await submitAndWait(client, signedBlob(), fast)).toMatchObject({ engine_result: code, transaction_result: "tesSUCCESS" });
   });
 
   it("a queued transaction (terQUEUED) is waited for like any other", async () => {
@@ -122,9 +137,23 @@ describe("submitAndWait", () => {
     expect((await submitAndWait(client, signedBlob(), fast)).engine_result).toBe("terQUEUED");
   });
 
-  it("expires when the validated ledger passes LastLedgerSequence without the transaction", async () => {
-    const { client } = node({ submit: { engine_result: "tesSUCCESS", engine_result_message: "ok" }, ledger: (n: number) => ({ ledger_index: 98 + n }), tx: notFound });
+  it("expires when the validated ledger passes LastLedgerSequence with the Sequence unused, as that very ledger says", async () => {
+    const { client, asked } = node({ submit: { engine_result: "tesSUCCESS", engine_result_message: "ok" }, ledger: (n: number) => ({ ledger_index: 98 + n }), tx: notFound, ...sequenceUnused });
     expect(await reasonOf(submitAndWait(client, signedBlob(), fast))).toBe("expired");
+    expect(asked).toContainEqual({ method: "account_info", params: { account: ACCOUNT, ledger_index: 101 } });
+  });
+
+  it("a validated transaction the lookup cannot find (a node without that ledger's history) is not reported as expired", async () => {
+    const blob = signedBlob();
+    const { client } = node({ submit: { engine_result: "tesSUCCESS", engine_result_message: "ok" }, ledger: { ledger_index: 101 }, tx: notFound, ...sequenceUsed, ...usedBy(hashTransaction(blob)) });
+    expect(await reasonOf(submitAndWait(client, blob, { intervalMs: 5, timeoutMs: 60 }))).toBe("timeout");
+  });
+
+  it("without LastLedgerSequence, a Sequence another transaction used is rejected, whatever the node first answered", async () => {
+    const { client } = node({ submit: { engine_result: "terQUEUED", engine_result_message: "queued" }, ledger: { ledger_index: 60 }, tx: notFound, ...sequenceUsed, ...usedBy(OTHER_HASH) });
+    const e = (await submitAndWait(client, signedBlob({ LastLedgerSequence: undefined }), { intervalMs: 5, timeoutMs: 2_000 }).then(() => undefined, (x: unknown) => x)) as ClientError;
+    expect(e.reason).toBe("rejected");
+    expect(e.message).toContain(OTHER_HASH);
   });
 
   it("a transaction validated between the two reads is not reported as expired", async () => {
@@ -191,7 +220,7 @@ describe("submitAndWait", () => {
 
     it("cuts off a poll that never answers, even when the client ignores its signal", async () => {
       const client: RpcClient = {
-        request: ((method: string) => (method === "submit" ? Promise.resolve(sub) : new Promise(() => {}))) as RpcClient["request"],
+        request: (method: string) => (method === "submit" ? Promise.resolve(sub) : new Promise(() => {})),
       };
       expect(reason(await within(30, () => submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 30 })))).toBe("timeout");
     });
@@ -205,11 +234,11 @@ describe("submitAndWait", () => {
     it("hands each poll an abort signal that fires at the deadline", async () => {
       let fired = false;
       const client: RpcClient = {
-        request: ((method: string, _p?: object, o?: { signal?: AbortSignal }) => {
+        request: (method: string, _p?: object, o?: { signal?: AbortSignal }) => {
           if (method === "submit") return Promise.resolve(sub);
           o?.signal?.addEventListener("abort", () => (fired = true));
           return new Promise(() => {});
-        }) as RpcClient["request"],
+        },
       };
       expect(await reasonOf(submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 40 }))).toBe("timeout");
       expect(fired).toBe(true);
@@ -245,41 +274,90 @@ describe("submitAndWait", () => {
       expect((await submitAndWait(client, signedBlob(), fast)).transaction_result).toBe("tesSUCCESS");
     });
 
-    it("tefPAST_SEQ that the lookup misses at first (another node, or one still writing the ledger) resolves once it is found", async () => {
+    it("tefPAST_SEQ spent by this very transaction, which the lookup misses at first (another node, one still writing the ledger), resolves once it is found", async () => {
+      const blob = signedBlob();
       const { client } = node({
         submit: { engine_result: "tefPAST_SEQ", engine_result_message: "past" },
         ledger: (n: number) => ({ ledger_index: 60 + n }),
         tx: (n: number) => (n < 3 ? notFound : validated("tesSUCCESS")),
+        ...sequenceUsed,
+        ...usedBy(hashTransaction(blob)),
       });
-      expect((await submitAndWait(client, signedBlob(), fast)).transaction_result).toBe("tesSUCCESS");
+      expect((await submitAndWait(client, blob, fast)).transaction_result).toBe("tesSUCCESS");
     });
 
     it.each([
-      ["tefPAST_SEQ", 10_000],
-      ["tefNO_TICKET", undefined],
-    ])("%s still not validated 5 ledgers later is rejected, whatever LastLedgerSequence (%s) says: another one used it", async (code, lastLedger) => {
+      ["tefPAST_SEQ", {}, { ...sequenceUsed, ...usedBy(OTHER_HASH) }],
+      ["tefNO_TICKET", { Sequence: 0, TicketSequence: 5 }, { ledger_entry: new ClientError({ reason: "rippled_error", message: "ledger_entry: Entry not found." }), ...usedBy(OTHER_HASH, { Sequence: 0, TicketSequence: 5 }) }],
+    ])("%s used by another transaction in a validated ledger is rejected, long before LastLedgerSequence", async (code, fields, account) => {
       // The node that refused the blob keeps it and answers it as not validated.
-      const { client, calls } = node({ submit: { engine_result: code, engine_result_message: "spent" }, ledger: (n: number) => ({ ledger_index: 60 + n }), tx: { validated: false } });
-      const e = (await submitAndWait(client, signedBlob({ LastLedgerSequence: lastLedger }), fast).then(() => undefined, (x: unknown) => x)) as ClientError;
+      const { client, calls } = node({ submit: { engine_result: code, engine_result_message: "spent" }, ledger: { ledger_index: 60 }, tx: { validated: false }, ...account });
+      const e = (await submitAndWait(client, signedBlob({ LastLedgerSequence: 10_000, ...fields }), { intervalMs: 5, timeoutMs: 2_000 }).then(() => undefined, (x: unknown) => x)) as ClientError;
       expect(e.reason).toBe("rejected");
-      expect(e.message.startsWith(`${code}: `)).toBe(true);
+      expect(e.message).toContain(OTHER_HASH);
       expect(calls.filter((c) => c === "submit")).toHaveLength(1);
     });
 
-    it("tefPAST_SEQ past LastLedgerSequence without the transaction is rejected, not expired", async () => {
-      const { client } = node({ submit: { engine_result: "tefPAST_SEQ", engine_result_message: "past" }, ledger: (n: number) => ({ ledger_index: 98 + n }), tx: notFound });
-      expect(await reasonOf(submitAndWait(client, signedBlob(), fast))).toBe("rejected");
+    it("finds the transaction that used the Sequence on a later page of the account's history, in API version 2's shape", async () => {
+      const older = { validated: true, hash: "CD".repeat(32), tx_json: { Account: ACCOUNT, Sequence: 3 } };
+      const user = { validated: true, hash: OTHER_HASH, tx_json: { Account: ACCOUNT, Sequence: 1 } };
+      const { client } = node({
+        submit: { engine_result: "tefPAST_SEQ", engine_result_message: "spent" },
+        ledger: { ledger_index: 60 },
+        tx: notFound,
+        ...sequenceUsed,
+        account_tx: (n: number) => (n === 1 ? { transactions: [older], marker: { ledger: 50, seq: 1 } } : { transactions: [user] }),
+      });
+      const e = (await submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 2_000 }).then(() => undefined, (x: unknown) => x)) as ClientError;
+      expect(e.reason).toBe("rejected");
+      expect(e.message).toContain(OTHER_HASH);
+    });
+
+    it.each([
+      ["its own Sequence", { Sequence: 1 }],
+      ["a Ticket", { Sequence: 0, TicketSequence: 9 }],
+    ])("a Sequence that a TicketCreate paid with %s set aside for a Ticket is rejected, naming the TicketCreate", async (_, funding) => {
+      // The TicketCreate took Sequences 2 to 4 for Tickets; the blob's Sequence 3 can never apply.
+      const tickets = [2, 3, 4].map((t) => ({ CreatedNode: { LedgerEntryType: "Ticket", NewFields: { Account: ACCOUNT, TicketSequence: t } } }));
+      const ticketCreate = { validated: true, tx: { Account: ACCOUNT, TransactionType: "TicketCreate", TicketCount: 3, hash: OTHER_HASH, ...funding }, meta: { TransactionResult: "tesSUCCESS", AffectedNodes: tickets } };
+      const { client } = node({
+        submit: { engine_result: "tefPAST_SEQ", engine_result_message: "spent" },
+        ledger: { ledger_index: 60 },
+        tx: notFound,
+        account_info: { account_data: { Account: ACCOUNT, Sequence: 5 } },
+        account_tx: { transactions: [ticketCreate] },
+      });
+      const e = (await submitAndWait(client, signedBlob({ Sequence: 3, LastLedgerSequence: 10_000 }), { intervalMs: 5, timeoutMs: 2_000 }).then(() => undefined, (x: unknown) => x)) as ClientError;
+      expect(e.reason).toBe("rejected");
+      expect(e.message).toContain(OTHER_HASH);
+    });
+
+    it("a Ticket still in the ledger past LastLedgerSequence expires", async () => {
+      const { client } = node({
+        submit: { engine_result: "tesSUCCESS", engine_result_message: "ok" },
+        ledger: { ledger_index: 101 },
+        tx: notFound,
+        ledger_entry: { node: { LedgerEntryType: "Ticket", Account: ACCOUNT, TicketSequence: 5 } },
+      });
+      expect(await reasonOf(submitAndWait(client, signedBlob({ Sequence: 0, TicketSequence: 5 }), fast))).toBe("expired");
+    });
+
+    it("an account gone from the ledger (an AccountDelete that applied) is not expired while its history names this transaction", async () => {
+      const blob = signedBlob();
+      const { client } = node({
+        submit: { engine_result: "tesSUCCESS", engine_result_message: "ok" },
+        ledger: { ledger_index: 101 },
+        tx: notFound,
+        account_info: new ClientError({ reason: "rippled_error", message: "account_info: Account not found." }),
+        ...usedBy(hashTransaction(blob)),
+      });
+      expect(await reasonOf(submitAndWait(client, blob, { intervalMs: 5, timeoutMs: 60 }))).toBe("timeout");
     });
 
     it("tefALREADY that the lookup cannot find yet expires like any other wait", async () => {
-      const { client } = node({ submit: { engine_result: "tefALREADY", engine_result_message: "known" }, ledger: (n: number) => ({ ledger_index: 98 + n }), tx: notFound });
+      const { client } = node({ submit: { engine_result: "tefALREADY", engine_result_message: "known" }, ledger: (n: number) => ({ ledger_index: 98 + n }), tx: notFound, ...sequenceUnused });
       expect(await reasonOf(submitAndWait(client, signedBlob(), fast))).toBe("expired");
     });
-  });
-
-  it("times out without a LastLedgerSequence", async () => {
-    const never = node({ submit: { engine_result: "tesSUCCESS", engine_result_message: "ok" }, ledger: { ledger_index: 1 }, tx: notFound });
-    expect(await reasonOf(submitAndWait(never.client, signedBlob({ LastLedgerSequence: undefined }), { intervalMs: 5, timeoutMs: 40 }))).toBe("timeout");
   });
 
   it("a blob that does not decode throws CodecError before anything is sent", async () => {

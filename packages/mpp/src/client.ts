@@ -4,7 +4,7 @@ import { Credential, Method, z } from "mppx";
 import { autofill, Client, NETWORKS, PUBLIC_RPC_URLS, submitAndWait, type Network } from "xrp-dev/client";
 import type { TxJson } from "xrp-dev/codec";
 import { bytesToHex } from "xrp-dev/crypto";
-import { charge as method, compareDecimal, didFor, invoiceIdFor, isNetworkId, parseCurrency, type Currency } from "./method.js";
+import { charge as method, compareDecimal, didFor, invoiceIdFor, isNetworkId, isRecord, LEDGER_INTERVAL_MS, parseCurrency, type Currency } from "./method.js";
 
 export { didFor, invoiceIdFor, type Currency, type IssuedCurrency, type MptCurrency } from "./method.js";
 
@@ -33,19 +33,19 @@ export interface ChargeParameters {
   allowedCurrencies?: readonly string[];
 }
 
-const LEDGER_INTERVAL_MS = 4_000;
-// What `autofill` of `xrp-dev/client` would give LastLedgerSequence, before the cap from the challenge's `expires`.
+// What `autofill` of `xrp-dev/client` gives LastLedgerSequence (`LAST_LEDGER_OFFSET` in its effect/client.ts), before the cap
+// from the challenge's `expires`.
 const LEDGERS_AHEAD = 20;
 // Push pays before it presents: the payment must be validated this many ledgers before `expires`, so the credential still
 // arrives in time.
 const PUSH_MARGIN_LEDGERS = 2;
 const TRANSFER_RATE_PARITY = 1_000_000_000n;
+// An MPT's TransferFee is in tenths of a basis point: 100,000 is 100 %.
+const MPT_FEE_UNIT = 100_000n;
 // An issued-currency amount holds at most 16 significant digits.
 const IOU_DIGITS = 16;
 
 const refuse = (detail: string) => new Error(`[CHALLENGE_REJECTED] ${detail}`);
-
-const isRecord = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 
 const hexUtf8 = (s: string) => bytesToHex(new TextEncoder().encode(s));
 
@@ -68,11 +68,11 @@ const withTransferRate = (value: string, rate: bigint): string => {
 /**
  * The `xrpl` method's `charge` for `Mppx.create({ methods: [...] })` of `mppx/client`. Before it signs it refuses (throws
  * `[CHALLENGE_REJECTED] ...`) a challenge outside the bounds set here, for another network than the pinned one, or
- * expiring before a ledger can close. An issued currency whose issuer charges a transfer fee gets a SendMax covering it;
- * a payment through another issuer's token (path finding) is not built.
+ * expiring before a ledger can close. An issued currency or MPT whose issuer charges a transfer fee gets a SendMax
+ * covering it; a payment through another issuer's token (path finding) is not built.
  */
 export const charge = (parameters: ChargeParameters) => {
-  const { wallet, network: pinned, rpcUrl, mode: defaultMode = "pull", expectedRecipient, maxAmount, allowedCurrencies } = parameters;
+  const { wallet, network: pinnedNetwork, rpcUrl, mode: defaultMode = "pull", expectedRecipient, maxAmount, allowedCurrencies } = parameters;
   return Method.toClient(method, {
     context: z.object({ mode: z.optional(z.enum(["push", "pull"])) }),
     async createCredential({ challenge, context }) {
@@ -83,9 +83,9 @@ export const charge = (parameters: ChargeParameters) => {
       if (allowedCurrencies !== undefined && !allowedCurrencies.includes(request.currency)) throw refuse(`currency ${request.currency} is not an allowed one`);
       if (maxAmount !== undefined && (compareDecimal(amount, maxAmount) ?? 1) > 0) throw refuse(`amount ${amount} is above maxAmount ${maxAmount}`);
       const named = details.network;
-      if (pinned !== undefined && named !== undefined && named !== pinned) throw refuse(`the challenge is for ${named}, and this client is pinned to ${pinned}`);
-      const ledger = pinned ?? NETWORKS.find((n) => n === named);
-      if (ledger === undefined) throw refuse(`the challenge names no known network (${named ?? "none"}); pass network`);
+      if (pinnedNetwork !== undefined && named !== undefined && named !== pinnedNetwork) throw refuse(`the challenge is for ${named}, and this client is pinned to ${pinnedNetwork}`);
+      const network = pinnedNetwork ?? NETWORKS.find((n) => n === named);
+      if (network === undefined) throw refuse(`the challenge names no known network (${named ?? "none"}); pass network`);
       let asset: Currency;
       try {
         asset = parseCurrency(request.currency);
@@ -93,6 +93,7 @@ export const charge = (parameters: ChargeParameters) => {
         throw refuse(e instanceof Error ? e.message : String(e));
       }
       if (asset === "XRP" && !/^\d+$/.test(amount)) throw refuse(`an XRP amount is whole drops, not ${amount}`);
+      if (asset !== "XRP" && "mpt_issuance_id" in asset && !/^\d+$/.test(amount)) throw refuse(`an MPT amount is whole units, not ${amount}`);
       const mode = context?.mode ?? defaultMode;
       const expiresMs = challenge.expires === undefined ? Number.NaN : Date.parse(challenge.expires);
       // Measured again at each step that waits on the node or the signer, so their time comes out of the budget.
@@ -103,13 +104,13 @@ export const charge = (parameters: ChargeParameters) => {
       const tooLate = () => refuse("the challenge expires before the payment could be validated");
       if (!(ledgersLeft() >= 1)) throw tooLate();
 
-      const node = new Client(rpcUrl ?? PUBLIC_RPC_URLS[ledger]);
+      const node = new Client(rpcUrl ?? PUBLIC_RPC_URLS[network]);
       try {
         // A node of the caller's choosing may sit on another ledger than the challenge's; the payment would land there.
         if (rpcUrl !== undefined) {
           const info = await node.request("server_info");
           const id = isRecord(info) && isRecord(info.info) ? info.info.network_id : undefined;
-          if (!isNetworkId(id, ledger)) throw refuse(`the node at rpcUrl is on network ${String(id ?? "unknown")}, not ${ledger}`);
+          if (!isNetworkId(id, network)) throw refuse(`the node at rpcUrl is on network ${String(id ?? "unknown")}, not ${network}`);
         }
         const current = await node.request("ledger_current");
         if (!isRecord(current) || typeof current.ledger_current_index !== "number") throw new Error("the node reported no current ledger index");
@@ -136,19 +137,29 @@ export const charge = (parameters: ChargeParameters) => {
         };
         // The issuer takes its transfer fee from what the sender sends, so without SendMax the payment delivers nothing.
         if (asset !== "XRP" && "issuer" in asset && wallet.address !== asset.issuer && recipient !== asset.issuer) {
-          const issuer = await node.request("account_info", { account: asset.issuer, ledger_index: "validated" });
-          const rate = isRecord(issuer) && isRecord(issuer.account_data) ? issuer.account_data.TransferRate : undefined;
+          const issuerInfo = await node.request("account_info", { account: asset.issuer, ledger_index: "validated" });
+          const rate = isRecord(issuerInfo) && isRecord(issuerInfo.account_data) ? issuerInfo.account_data.TransferRate : undefined;
           if (typeof rate === "number" && BigInt(rate) > TRANSFER_RATE_PARITY) tx.SendMax = { ...asset, value: withTransferRate(amount, BigInt(rate)) };
+        }
+        // The same for an MPT between two holders: without SendMax it fails with tecPATH_PARTIAL (XLS-33). The sender's cost
+        // is rounded up (fixCleanup3_5_0), so is this.
+        if (asset !== "XRP" && "mpt_issuance_id" in asset) {
+          const entry = await node.request("ledger_entry", { mpt_issuance: asset.mpt_issuance_id, ledger_index: "validated" });
+          const issuance = isRecord(entry) && isRecord(entry.node) ? entry.node : undefined;
+          const fee = issuance?.TransferFee;
+          if (typeof fee === "number" && fee > 0 && wallet.address !== issuance?.Issuer && recipient !== issuance?.Issuer) {
+            tx.SendMax = { ...asset, value: String((BigInt(amount) * (MPT_FEE_UNIT + BigInt(fee)) + MPT_FEE_UNIT - 1n) / MPT_FEE_UNIT) };
+          }
         }
         const { tx_blob, hash } = await wallet.sign(await autofill(node, tx));
         if (mode === "pull") {
-          return Credential.serialize({ challenge, payload: { type: "transaction", blob: tx_blob }, source: didFor(ledger, wallet.address) });
+          return Credential.serialize({ challenge, payload: { type: "transaction", blob: tx_blob }, source: didFor(network, wallet.address) });
         }
         // The signer may have taken the margin: a payment then validated too late to present is money for nothing.
         if (!(ledgersLeft() >= 1)) throw tooLate();
         const sent = await submitAndWait(node, tx_blob);
         if (sent.transaction_result !== "tesSUCCESS") throw new Error(`the payment ${hash} failed on the ledger: ${sent.transaction_result}`);
-        return Credential.serialize({ challenge, payload: { type: "hash", hash }, source: didFor(ledger, wallet.address) });
+        return Credential.serialize({ challenge, payload: { type: "hash", hash }, source: didFor(network, wallet.address) });
       } finally {
         await node.disconnect();
       }

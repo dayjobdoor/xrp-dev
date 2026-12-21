@@ -3,7 +3,7 @@
  *
  * Wire-compatible with x402-xrpl 0.3.3 (headers, invoice match, facilitator /verify and /settle).
  * `fetch` is always called as a free function: workerd rejects a method extracted from globalThis.
- * The `upto` scheme is refused at construction; it needs to patch the response after the handler, which this gate does not do.
+ * The `upto` scheme is refused at construction: x402 `exact` settles before the handler, and `upto` settles an amount the handler decides.
  */
 import type { Context, MiddlewareHandler } from "hono";
 
@@ -36,7 +36,8 @@ export type InvoiceStore = {
   /**
    * Optional, atomic: take the invoice for one request. Returns `true` for the first caller and `false`
    * for every other caller until `release`, `consume` or the TTL. A store shared by several processes
-   * MUST implement it (Redis: `SET key 1 NX EX ttl`), or two processes can both deliver one payment.
+   * MUST implement it (Redis: `SET claim:<invoiceId> 1 NX EX <ttlSeconds>`, a key apart from the invoice's own), or two
+   * processes can both deliver one payment.
    */
   claim?(invoiceId: string, params: { ttlSeconds: number }): Promise<boolean> | boolean;
   /**
@@ -115,8 +116,9 @@ export type RequirePaymentOptions = {
   /**
    * An MPP route made by mppx, such as `mppx.charge({ amount: "1", currency: "usd", decimals: 2 })` with `stripe.spt(...)`
    * for cards. The middleware then also offers MPP (`WWW-Authenticate: Payment`, or mppx's payment page to a browser) in
-   * its 402, and pays an `Authorization: Payment` credential through it. `chargeOnDelivery` offers x402 alone: an MPP
-   * charge settles at once, before anything is produced.
+   * its 402, and pays an `Authorization: Payment` credential through it; a route with `settle: "after-handler"` settles
+   * once the handler answered below 400, and a failed settlement answers mppx's 402 in place of the handler's body.
+   * `chargeOnDelivery` offers x402 alone: an MPP charge settles at once, before anything is produced.
    */
   mpp?: (request: Request) => Promise<unknown>;
 };
@@ -159,8 +161,14 @@ const FACILITATOR_TIMEOUT_MS = 30_000;
 
 const MPP_CREDENTIAL = /^Payment\s/i;
 
-/** What an mppx route answers; `rejection` (an identity refusal) is ignored, the x402 offer stands. */
-type MppResult = { status: 402; challenge: Response } | { status: 200; withReceipt(response: Response): Response };
+/**
+ * What an mppx route answers; `rejection` (an identity refusal) is ignored, the x402 offer stands. A route with
+ * `settle: "after-handler"` settles in `withReceipt`, which then returns a Promise: of the receipted response, or of
+ * mppx's 402 when that settlement fails.
+ */
+type MppResult =
+  | { status: 402; challenge: Response }
+  | { status: 200; withReceipt(response: Response): Promise<Response>; management(): Promise<Response | undefined> };
 
 function mppResultOf(value: unknown): MppResult {
   if (isRecord(value) && value.status === 402 && value.challenge instanceof Response) return { status: 402, challenge: value.challenge };
@@ -168,10 +176,20 @@ function mppResultOf(value: unknown): MppResult {
     const withReceipt = value.withReceipt;
     return {
       status: 200,
-      withReceipt(response) {
-        const stamped: unknown = withReceipt.call(value, response);
+      async withReceipt(response) {
+        const stamped: unknown = await withReceipt.call(value, response);
         if (!(stamped instanceof Response)) throw new Error("invalid_mpp_receipt_response");
         return stamped;
+      },
+      // A method's management action (a session's channel open, a voucher) is answered by `withReceipt()` without a
+      // response, and the paid handler must not run; any other route refuses the call, as mppx's own middleware expects.
+      async management() {
+        try {
+          const answer: unknown = await withReceipt.call(value);
+          return answer instanceof Response ? answer : undefined;
+        } catch {
+          return undefined;
+        }
       },
     };
   }
@@ -217,19 +235,25 @@ function markUncacheable(c: Pick<Context, "header">): void {
   c.header("Vary", HEADER_PAYMENT_SIGNATURE, { append: true });
 }
 
-/** Stamp the response the handler produced: a `Response` returned by the handler does not carry `c.header` values. */
-function stampPaid<E extends GateEnv>(c: Context<E>, paymentResponse: string): void {
+/**
+ * Stamp the final response: a `Response` returned by the handler does not carry `c.header` values, and assigning a new
+ * `c.res` brings the previous response's headers back over it.
+ */
+function finalizeHeaders<E extends GateEnv>(c: Context<E>, vary: readonly string[], paymentResponse?: string): void {
   const apply = (headers: Headers) => {
     headers.set("Cache-Control", "no-store");
-    headers.set(HEADER_PAYMENT_RESPONSE, paymentResponse);
-    if (!/(^|,)\s*(payment-signature|\*)\s*(,|$)/i.test(headers.get("Vary") ?? "")) headers.append("Vary", HEADER_PAYMENT_SIGNATURE);
+    if (paymentResponse !== undefined) headers.set(HEADER_PAYMENT_RESPONSE, paymentResponse);
+    for (const name of vary) {
+      if (!headers.get("Vary")?.split(",").some((v) => [name.toLowerCase(), "*"].includes(v.trim().toLowerCase()))) headers.append("Vary", name);
+    }
   };
   try {
     apply(c.res.headers);
   } catch {
-    const res = new Response(c.res.body, c.res);
-    apply(res.headers);
-    c.res = res;
+    // Immutable headers (a fetched Response). Hono's setter copies the old headers over the new response, so the new
+    // one is stamped after it is set; the setter's copy is mutable.
+    c.res = new Response(c.res.body, c.res);
+    apply(c.res.headers);
   }
 }
 
@@ -252,6 +276,7 @@ class MemoryInvoices implements InvoiceStore {
       // A claim kept after an unknown settlement is never released, so expired ones go here too.
       for (const [id, until] of this.claims) if (until <= now) this.claims.delete(id);
       // Still full: drop the oldest (Map keeps insertion order) so unauthenticated 402s cannot grow memory without bound.
+      // The cast: the map holds at least MAX_MEMORY_INVOICES keys here, so the first key exists.
       while (this.map.size >= MAX_MEMORY_INVOICES) this.map.delete(this.map.keys().next().value as string);
     }
     this.map.set(invoiceId, { expiresAtMs: now + params.ttlSeconds * 1000, rows: reqs });
@@ -324,13 +349,13 @@ export function createFacilitator(baseUrl: string, headers: Record<string, strin
       const json = await requestJson("/verify", {
         method: "POST",
         headers: { "content-type": "application/json", ...headers },
-        body: canonical(paymentVerifyBody(params.paymentHeader, params.paymentRequirements)),
+        body: canonical(facilitatorBody(params.paymentHeader, params.paymentRequirements)),
       });
       return verifyFromWire(json);
     },
     async settle(params) {
       const body = {
-        ...paymentVerifyBody(params.paymentHeader, params.paymentRequirements),
+        ...facilitatorBody(params.paymentHeader, params.paymentRequirements),
         ...(params.extensions ? { extensions: params.extensions } : {}),
       };
       const json = await requestJson("/settle", {
@@ -385,7 +410,7 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
   if ("settle" in params) throw new Error("the `settle` option was removed: the gate always settles; use chargeOnDelivery to settle after producing");
   // The type allows only "exact"; untyped callers still pass "upto", which deserves the specific reason.
   const scheme: string | undefined = params.scheme;
-  if (scheme === "upto") throw new Error("the `upto` scheme is not supported: it settles after the handler, which this gate does not do");
+  if (scheme === "upto") throw new Error("the `upto` scheme is not supported: this gate settles x402 payments before the handler, and `upto` settles an amount the handler decides");
   if (scheme != null && scheme !== X402_PROTOCOL.scheme) throw new Error(`unsupported scheme ${JSON.stringify(scheme)}: only "exact" is supported`);
   if (!params.network) throw new Error('network is required, e.g. "xrpl:0" (mainnet) or "xrpl:1" (testnet)');
   if (!/^xrpl:\d+$/.test(params.network)) throw new Error(`network must be a CAIP-2 XRPL id of the form "xrpl:<number>", e.g. "xrpl:0" (mainnet) or "xrpl:1" (testnet); got ${JSON.stringify(params.network)}`);
@@ -404,7 +429,7 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
     settled: new WeakSet<object>(),
   };
   const { facilitator, invoices } = cfg;
-  const cache = new WeakMap<object, Verified>();
+  const verifiedByRequest = new WeakMap<object, Verified>();
 
   const handle =
     (settle: boolean): MiddlewareHandler<E> =>
@@ -422,7 +447,7 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
         return challenge(c, cfg, { mpp });
       }
 
-      const cached = cache.get(c);
+      const cached = verifiedByRequest.get(c);
       if (cached && settle) return finishSettle(c, next, cfg, cached);
 
       let decoded: ReturnType<typeof decodeSignature>;
@@ -465,14 +490,14 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
           return challenge(c, cfg, { existing: rows, error: "x402_secure_decision_token_missing" });
         }
         const verified = { invoiceId, selected, verify, paymentSignature: signature };
-        cache.set(c, verified);
+        verifiedByRequest.set(c, verified);
         if (!settle) return next();
         return finishSettle(c, next, cfg, verified);
       });
     };
 
   const gate = handle(true);
-  gateInternals.set(gate, { invoices, invoiceTtlSeconds: cfg.invoiceTtlSeconds, verifyOnly: handle(false), verified: (c) => cache.has(c), settled: (c) => cfg.settled.has(c) } satisfies GateInternals<E>);
+  gateInternals.set(gate, { invoices, invoiceTtlSeconds: cfg.invoiceTtlSeconds, verifyOnly: handle(false), verified: (c) => verifiedByRequest.has(c), settled: (c) => cfg.settled.has(c) } satisfies GateInternals<E>);
   return gate;
 }
 
@@ -511,10 +536,10 @@ export async function chargeOnDelivery<E extends GateEnv>(
     const delivered = await produce();
     if (delivered instanceof Response) return delivered;
     let settled = false;
-    const after = await gate(c, async () => {
+    const refusal = await gate(c, async () => {
       settled = true;
     });
-    return settled ? c.json(delivered) : (after ?? c.json({}, 402));
+    return settled ? c.json(delivered) : (refusal ?? c.json({}, 402));
   });
 }
 
@@ -575,16 +600,31 @@ async function finishSettle<E extends GateEnv>(c: Context<E>, next: () => Promis
   });
   cfg.settled.add(c);
   await next();
-  if (c.finalized) stampPaid(c, header);
+  if (c.finalized) finalizeHeaders(c, [HEADER_PAYMENT_SIGNATURE], header);
 }
 
-/** mppx verifies and charges in one call, so the handler runs only after the money moved, like the x402 middleware. */
+/**
+ * mppx verifies and charges in one call, so the handler runs only after the money moved, like the x402 middleware; a
+ * route with `settle: "after-handler"` charges in `withReceipt`, once the handler answered.
+ */
 async function payWithMpp<E extends GateEnv>(c: Context<E>, next: () => Promise<void>, cfg: GateConfig, mpp: NonNullable<RequirePaymentOptions["mpp"]>): Promise<Response | void> {
   const result = mppResultOf(await mpp(c.req.raw.clone()));
   if (result.status === 402) return result.challenge;
+  const management = await result.management();
+  if (management) {
+    c.res = management;
+    finalizeHeaders(c, [HEADER_PAYMENT_SIGNATURE, "Authorization"]);
+    return c.res;
+  }
   cfg.settled.add(c);
   await next();
-  if (c.finalized) c.res = result.withReceipt(c.res);
+  if (!c.finalized) return;
+  const receipted = await result.withReceipt(c.res);
+  // Hono's setter copies the old response's headers onto the new one: an unpaid handler's Set-Cookie would ride on
+  // mppx's 402, and its WWW-Authenticate would replace the challenge.
+  if (receipted.status === 402) c.res = undefined;
+  c.res = receipted;
+  finalizeHeaders(c, [HEADER_PAYMENT_SIGNATURE, "Authorization"]);
 }
 
 function resourceOf(c: Context, params: RequirePaymentOptions): string {
@@ -699,7 +739,7 @@ async function challenge<E extends GateEnv>(
   return c.json(body, 402);
 }
 
-function paymentVerifyBody(paymentHeader: string, paymentRequirements: PaymentRequirements) {
+function facilitatorBody(paymentHeader: string, paymentRequirements: PaymentRequirements) {
   return { paymentPayload: decodeSignature(paymentHeader).wire, paymentRequirements };
 }
 
@@ -714,7 +754,7 @@ function decodeSignature(base64: string): {
   if (asInt(data.x402Version) !== 2) throw new Error("invalid_x402_version");
   const accepted = requirementsFromWire(data.accepted);
   if (!isRecord(data.payload)) throw new Error("invalid_payload");
-  const extensions = data.extensions == null ? undefined : isRecord(data.extensions) ? data.extensions : undefined;
+  const extensions = isRecord(data.extensions) ? data.extensions : undefined;
   return { accepted, payload: data.payload, ...(extensions ? { extensions } : {}), wire: data };
 }
 
@@ -852,12 +892,8 @@ function asString(value: unknown): string | undefined {
 }
 
 function asInt(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value);
-  if (typeof value === "string" && value.trim()) {
-    const n = Number(value.trim());
-    return Number.isFinite(n) ? Math.trunc(n) : undefined;
-  }
-  return undefined;
+  const n = typeof value === "string" && value.trim() ? Number(value.trim()) : value;
+  return typeof n === "number" && Number.isInteger(n) ? n : undefined;
 }
 
 function canonical(value: unknown): string {

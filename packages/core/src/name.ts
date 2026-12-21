@@ -107,7 +107,7 @@ export const nameErrorFrom = (error: unknown): NameError | undefined => {
   if (error instanceof NameError) return error;
   const { code, reason, message } = asRecord(error);
   const known = isNameReason(reason) ? reason : undefined;
-  const mapped = code === "name_required" ? "required" : code === "name_taken" ? "taken" : code === "name_invalid" ? (known ?? "bad_charset") : undefined;
+  const mapped = code === "name_required" ? "required" : code === "name_taken" ? "taken" : code === "name_invalid" ? (known ?? "check_failed") : undefined;
   return mapped ? nameError(mapped, typeof message === "string" ? message : undefined) : undefined;
 };
 

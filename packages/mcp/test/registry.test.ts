@@ -14,9 +14,9 @@ const fake = (answers: Record<string, unknown> = {}) => {
   const calls: { method: string; params: object | undefined; network: Network | undefined }[] = [];
   const deps: Deps = {
     client: (network): RpcClient => ({
-      request: <T>(method: string, params?: object) => {
+      request: (method: string, params?: object) => {
         calls.push({ method, params, network });
-        return method in answers ? Effect.succeed(answers[method] as T) : Effect.fail(new ClientError({ reason: "rippled_error", message: `${method}: no answer` }));
+        return method in answers ? Effect.succeed(answers[method]) : Effect.fail(new ClientError({ reason: "rippled_error", message: `${method}: no answer` }));
       },
     }),
   };
@@ -116,12 +116,12 @@ describe("registry", () => {
     let open = 0;
     const deps: Deps = {
       client: (): RpcClient => ({
-        request: <T>() =>
+        request: () =>
           Effect.promise(
             () =>
-              new Promise<T>((resolve) => {
+              new Promise<unknown>((resolve) => {
                 open++;
-                answer.push(() => (open--, resolve(NETWORK.account_info as T)));
+                answer.push(() => (open--, resolve(NETWORK.account_info)));
                 waiting.get(answer.length)?.();
               }),
           ),
@@ -240,7 +240,7 @@ describe("tools", () => {
 
 describe("a client that returns Promises (xrp-dev/client)", () => {
   const promiseDeps = (answers: Record<string, unknown>): Deps => ({
-    client: () => ({ request: async (method: string) => (method in answers ? answers[method] : Promise.reject(new Error(`${method}: no answer`))) }) as never,
+    client: () => ({ request: async (method: string) => (method in answers ? answers[method] : Promise.reject(new Error(`${method}: no answer`))) }),
   });
 
   it("serves a read tool and a prepare tool, the same as the Effect client", async () => {

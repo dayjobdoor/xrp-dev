@@ -44,6 +44,14 @@ describe("challenge", () => {
     expect(await isFreshChallenge(SECRET, c, { ...opts, now: now - 1 })).toBe(false);
   });
 
+  it("a challenge that expires while its MAC is checked is not fresh", async () => {
+    const c = await createChallenge(SECRET, opts);
+    const issuedAt = Number(c.split(".")[0]);
+    const now = vi.spyOn(Date, "now").mockReturnValueOnce(issuedAt + CHALLENGE_TTL_MS).mockReturnValue(issuedAt + CHALLENGE_TTL_MS + 1);
+    onTestFinished(() => now.mockRestore());
+    expect(await isFreshChallenge(SECRET, c, { app: opts.app, origin: opts.origin })).toBe(false);
+  });
+
   it("two challenges issued in the same millisecond differ, and carry a 128-bit nonce", async () => {
     const [a, b] = [await createChallenge(SECRET, opts), await createChallenge(SECRET, opts)];
     expect(a).not.toBe(b);
@@ -211,6 +219,16 @@ describe("verifyLogin", () => {
       expect(expiresAt).toBeGreaterThan(Date.now());
       expect(expiresAt).toBeLessThanOrEqual(Date.now() + CHALLENGE_TTL_MS);
       expect(await verifyLogin(SECRET, { ...(await signed()), consumeChallenge: () => false })).toEqual({ code: "challenge_used" });
+    });
+
+    it("a challenge that expires while the hook runs answers challenge_invalid, so a hook that drops expired nonces cannot accept it again", async () => {
+      const good = await signed();
+      const consumeChallenge = (_nonce: string, expiresAtMs: number) => {
+        const now = vi.spyOn(Date, "now").mockReturnValue(expiresAtMs + 1);
+        onTestFinished(() => now.mockRestore());
+        return true;
+      };
+      expect(await verifyLogin(SECRET, { ...good, consumeChallenge })).toEqual({ code: "challenge_invalid" });
     });
 
     it("is not asked about a bad challenge or a bad signature, so unsigned requests cannot spend a challenge", async () => {

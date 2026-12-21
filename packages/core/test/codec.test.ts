@@ -588,6 +588,16 @@ describe("W-K13 every serialized field type", () => {
         expect(await run(decode(blob)), name).toEqual(oracle.decode(blob));
       }
   });
+
+  it("every field the oracle lacks decodes back to its sample", async () => {
+    const lacking = fields.filter(([name]) => !oracleFields.has(name));
+    expect(lacking.map(([name]) => name)).toContain("XChainBridge");
+    for (const [name, f] of lacking)
+      for (const value of samples[f.type]!) {
+        const json = { [name]: value };
+        expect(await run(decode(await run(encode(json)))), name).toEqual(json);
+      }
+  });
 });
 
 describe("W-K14 Number", () => {

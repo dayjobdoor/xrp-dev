@@ -2,7 +2,11 @@
 // schema is field for field the one xrpl-mpp-sdk sends and accepts, so either side can talk to the other implementation.
 import { Method, z } from "mppx";
 import { isValidClassicAddress } from "xrp-dev/address";
+import { NETWORK_PRESETS } from "xrp-dev/client";
 import { bytesToHex, sha512Half } from "xrp-dev/crypto";
+
+/** About how long a ledger takes to close, to turn a deadline in time into one in ledgers. */
+export const LEDGER_INTERVAL_MS = 4_000;
 
 const CLASSIC_ADDRESS = /^r[1-9A-HJ-NP-Za-km-z]{24,34}$/;
 const HEX64 = /^[0-9A-Fa-f]{64}$/;
@@ -45,7 +49,7 @@ export type IssuedCurrency = { currency: string; issuer: string };
 export type MptCurrency = { mpt_issuance_id: string };
 export type Currency = "XRP" | IssuedCurrency | MptCurrency;
 
-const isRecord = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
+export const isRecord = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 const CURRENCY_CODE = /^(?:[A-Za-z0-9?!@#$%^&*<>(){}[\]|]{3}|[0-9A-Fa-f]{40})$/;
 
 /** The asset a challenge names. Throws on anything else, including `XRP` as an issued currency's code. */
@@ -79,10 +83,9 @@ export const serializeCurrency = (currency: Currency): string => {
 /** The `InvoiceID` that binds a Payment to one challenge: SHA-512Half of the challenge id's UTF-8, upper-case hex. */
 export const invoiceIdFor = (challengeId: string): string => bytesToHex(sha512Half(new TextEncoder().encode(challengeId)));
 
-const NETWORK_IDS: Record<string, number> = { mainnet: 0, testnet: 1, devnet: 2 };
-
 /** A node's `server_info.network_id` names `network`. Mainnet nodes may leave it out (0); any other network must say it. */
-export const isNetworkId = (id: unknown, network: string): boolean => id === NETWORK_IDS[network] || (id === undefined && network === "mainnet");
+export const isNetworkId = (id: unknown, network: string): boolean =>
+  Object.values(NETWORK_PRESETS).some((preset) => preset.key === `xrpl:${network}` && preset.networkId === id) || (id === undefined && network === "mainnet");
 
 /** The credential's `source`, which names the paying account. */
 export const didFor = (network: string, address: string): string => `did:pkh:xrpl:${network}:${address}`;

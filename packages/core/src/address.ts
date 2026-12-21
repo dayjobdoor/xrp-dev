@@ -3,7 +3,7 @@ import { base58CheckDecode, base58CheckEncode } from "./crypto/base58.js";
 import { isValidPublicKey as isValidEd25519Key } from "./crypto/ed25519.js";
 import { sha256 } from "./crypto/hash.js";
 import { concatBytes, equalBytes, hexToBytes } from "./crypto/hex.js";
-import { isValidPublicKey } from "./crypto/secp256k1.js";
+import { isValidPublicKey as isValidSecp256k1Key } from "./crypto/secp256k1.js";
 import { AddressError, CryptoError } from "./errors.js";
 
 export { AddressError };
@@ -49,7 +49,7 @@ export const publicKeyToAddress = (publicKey: string | Uint8Array): ClassicAddre
     }
   } else bytes = publicKey;
   if (bytes.length !== 33) throw new AddressError({ reason: "bad_length", message: "public key must be 33 bytes" });
-  if (!(bytes[0] === ED25519_PREFIX ? isValidEd25519Key(bytes.subarray(1)) : (bytes[0] === 2 || bytes[0] === 3) && isValidPublicKey(bytes)))
+  if (!(bytes[0] === ED25519_PREFIX ? isValidEd25519Key(bytes.subarray(1)) : (bytes[0] === 2 || bytes[0] === 3) && isValidSecp256k1Key(bytes)))
     throw new AddressError({ reason: "bad_key", message: "not an ed25519 (ED…) or valid compressed secp256k1 public key" });
   return encodeAccountId(deriveAccountId(bytes));
 };

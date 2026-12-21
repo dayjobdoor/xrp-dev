@@ -2,7 +2,7 @@
 // then a throwaway project that installs the tarball, imports every subpath, signs and verifies a
 // transaction and answers an MCP request from Node and Bun, and type-checks the entry points under
 // node16 and bundler resolution. Run after `bun run build`.
-// With PACK_DIR set the tarballs it checked stay there, so a release publishes those exact files
+// With PACK_DIR set the tarball it checked stays there, so a release publishes that exact file
 // instead of packing the tree a second time.
 import { $ } from "bun";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
@@ -11,13 +11,15 @@ import { basename, join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
 // The five sources ship as one version: the bin inlines mcp's, wallet depends on core's, and `publish.yml` reads core's alone.
+// The casts here and in `locked`: these are the repo's own manifests and bun.lock's installs, which have a string `version`.
 const versions = await Promise.all(["core", "wallet", "mcp", "x402", "mpp"].map(async (dir) => [dir, (await Bun.file(join(ROOT, "packages", dir, "package.json")).json()).version as string] as const));
 if (new Set(versions.map(([, v]) => v)).size !== 1) throw new Error(`packages/*/package.json versions differ: ${versions.map(([d, v]) => `${d} ${v}`).join(", ")}`);
 // Peers the consumer must provide (optional ones included, so every entry point resolves its types), at the
 // versions this repo tests with. Why not a range: it would re-resolve on every run, so a new upstream release
 // could break, or compromise, a publish. node_modules is what bun.lock pins.
 const locked = async (name: string) => (await Bun.file(join(ROOT, "node_modules", name, "package.json")).json()).version as string;
-const PEERS = await Promise.all(["xrpl", "xrpl-connect", "hono", "mppx"].map(async (name) => `${name}@${await locked(name)}`));
+const corePeers = Object.keys((await Bun.file(join(ROOT, "packages", "core", "package.json")).json()).peerDependencies ?? {});
+const PEERS = await Promise.all(corePeers.map(async (name) => `${name}@${await locked(name)}`));
 // `effect` is a dependency of xrp-dev, so it must arrive with the tarball and is not added by hand; the override only
 // pins it to the locked version, for the same reason as the peers.
 const EFFECT = await locked("effect");

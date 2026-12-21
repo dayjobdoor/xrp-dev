@@ -19,6 +19,6 @@ const files = names.split("\n").filter(Boolean);
 const source = files.filter((f) => /^packages\/[^/]+\/src\/|^packages\/mcp\/bin\//.test(f));
 
 if (source.length > 0 && !files.includes("CHANGELOG.md")) {
-  console.error(`CHANGELOG.md is not part of this change, but ${source.length} file(s) under packages/*/src are:\n- ${source.slice(0, 8).join("\n- ")}${source.length > 8 ? "\n- ..." : ""}\nAdd an entry under the next version heading, or set SKIP_CHANGELOG=1 if no user could notice the change.`);
+  console.error(`CHANGELOG.md is not part of this change, but ${source.length} file(s) under packages/*/src or packages/mcp/bin are:\n- ${source.slice(0, 8).join("\n- ")}${source.length > 8 ? "\n- ..." : ""}\nAdd an entry under the next version heading, or set SKIP_CHANGELOG=1 if no user could notice the change.`);
   process.exit(1);
 }

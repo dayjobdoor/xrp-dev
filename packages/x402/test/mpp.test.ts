@@ -32,6 +32,8 @@ function setup(html = false) {
   app.use("/r", gate);
   app.get("/r", (c) => (handled++, c.json({ data: "paid" })));
   app.get("/report", (c) => chargeOnDelivery(c, gate, async () => (handled++, { report: "r" })));
+  app.use("/raw", gate);
+  app.get("/raw", () => (handled++, new Response("paid", { headers: { "Cache-Control": "public, max-age=600" } })));
   const counts = () => ({ handled, intents: intents.length, ...x402 });
   return { app, intents, counts };
 }
@@ -63,6 +65,76 @@ describe("MPP beside x402", () => {
     expect(res.headers.get("Payment-Receipt")).toBeTruthy();
     expect(intents).toMatchObject([{ amount: 100, currency: "usd", shared_payment_granted_token: "spt_test" }]);
     expect(counts()).toEqual({ handled: 1, intents: 1, verify: 0, settle: 0 });
+  });
+
+  it("a handler's own Response asking for public caching still comes out no-store, varying on both payment headers", async () => {
+    const { app, counts } = setup();
+    const res = await cardBuyer(app)("http://shop.test/raw");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Payment-Receipt")).toBeTruthy();
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(res.headers.get("Vary")).toMatch(/Authorization/i);
+    expect(res.headers.get("Vary")).toMatch(/PAYMENT-SIGNATURE/i);
+    expect(counts()).toMatchObject({ handled: 1, intents: 1 });
+  });
+
+  it.each([
+    ["the receipted body when it settles", new Response("receipted", { headers: { "Payment-Receipt": "r" } }), 200, "receipted"],
+    ["mppx's 402 when that settlement fails", new Response("pay again", { status: 402 }), 402, "pay again"],
+  ])("a route that settles after the handler (withReceipt returns a Promise) answers %s", async (_, settled, status, body) => {
+    const facilitator: Facilitator = { verify: async () => ({ isValid: true }), settle: async () => ({ success: true, transaction: "TX" }) };
+    // mppx's contract for `settle: "after-handler"`, which its stripe method does not offer.
+    const mpp = async () => ({
+      status: 200,
+      withReceipt: (handled?: Response) => {
+        if (!handled) throw new Error("withReceipt() requires a response argument");
+        return Promise.resolve(settled);
+      },
+    });
+    const app = new Hono<Env>();
+    app.use("/r", requirePayment({ price: "1", payToAddress: "rPay", network: "xrpl:1", facilitator, mpp }));
+    app.get("/r", (c) => c.text("handled"));
+    const res = await app.request("http://shop.test/r", { headers: { Authorization: "Payment credential" } });
+    expect(res.status).toBe(status);
+    expect(await res.text()).toBe(body);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+  });
+
+  it("a failed after-handler settlement answers mppx's 402 without the unpaid handler's headers", async () => {
+    const facilitator: Facilitator = { verify: async () => ({ isValid: true }), settle: async () => ({ success: true, transaction: "TX" }) };
+    const challenge = new Response("pay again", { status: 402, headers: { "WWW-Authenticate": 'Payment id="c"' } });
+    const mpp = async () => ({
+      status: 200,
+      withReceipt: (handled?: Response) => {
+        if (!handled) throw new Error("withReceipt() requires a response argument");
+        return Promise.resolve(challenge);
+      },
+    });
+    const app = new Hono<Env>();
+    app.use("/r", requirePayment({ price: "1", payToAddress: "rPay", network: "xrpl:1", facilitator, mpp }));
+    app.get("/r", (c) => {
+      c.header("Set-Cookie", "session=granted");
+      c.header("WWW-Authenticate", "Basic");
+      return c.text("handled");
+    });
+    const res = await app.request("http://shop.test/r", { headers: { Authorization: "Payment credential" } });
+    expect(res.status).toBe(402);
+    expect(res.headers.get("Set-Cookie")).toBeNull();
+    expect(res.headers.get("WWW-Authenticate")).toBe('Payment id="c"');
+  });
+
+  it("a method's management action (withReceipt without a response answers) is returned without running the paid handler", async () => {
+    const facilitator: Facilitator = { verify: async () => ({ isValid: true }), settle: async () => ({ success: true, transaction: "TX" }) };
+    const mpp = async () => ({ status: 200, withReceipt: (handled?: Response) => (handled ? handled : new Response("channel opened", { status: 200 })) });
+    let handled = 0;
+    const app = new Hono<Env>();
+    app.use("/r", requirePayment({ price: "1", payToAddress: "rPay", network: "xrpl:1", facilitator, mpp }));
+    app.get("/r", (c) => (handled++, c.text("paid content")));
+    const res = await app.request("http://shop.test/r", { headers: { Authorization: "Payment credential" } });
+    expect(await res.text()).toBe("channel opened");
+    expect(handled).toBe(0);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(res.headers.get("Vary")).toMatch(/Authorization/i);
   });
 
   it("refuses a forged MPP credential without running the handler or charging", async () => {

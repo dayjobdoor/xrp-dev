@@ -24,8 +24,8 @@ const serverInfo = { name: "xrp-dev-mcp", version: pkg.version };
 const write = (reply: unknown) => process.stdout.write(`${JSON.stringify(reply)}\n`);
 const parseError = () => write({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
 
-// One line is buffered whole before it is parsed, so it needs a ceiling (rippled's own tx limit is 1 MiB).
-const MAX_LINE = 8 * 1024 * 1024;
+// One line is buffered whole before it is parsed, so it needs a ceiling, counted in UTF-16 units (rippled's own tx limit is 1 MiB).
+const MAX_LINE_CHARS = 8 * 1024 * 1024;
 
 const handle = async (raw: string) => {
   const line = raw.trim();
@@ -53,6 +53,7 @@ const start = (line: string) => {
 process.stdin.setEncoding("utf8");
 let buffer = "";
 let discarding = false; // inside an oversized line: skip up to its newline
+// The cast: with an encoding set, stdin yields strings, which its type cannot say.
 for await (const chunk of process.stdin as AsyncIterable<string>) {
   const scanned = buffer.length; // the old tail held no newline
   buffer += chunk;
@@ -60,10 +61,10 @@ for await (const chunk of process.stdin as AsyncIterable<string>) {
     const line = buffer.slice(0, end);
     buffer = buffer.slice(end + 1);
     if (discarding) discarding = false;
-    else if (line.length > MAX_LINE) parseError();
+    else if (line.length > MAX_LINE_CHARS) parseError();
     else start(line);
   }
-  if (buffer.length > MAX_LINE) {
+  if (buffer.length > MAX_LINE_CHARS) {
     buffer = "";
     if (!discarding) parseError();
     discarding = true;

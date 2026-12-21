@@ -1,4 +1,5 @@
 {
   "extends": "../test/tsconfig.json",
-  "include": ["."]
+  "compilerOptions": { "module": "esnext" },
+  "include": [".", "../packages/core/scripts"]
 }

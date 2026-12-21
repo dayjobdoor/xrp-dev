@@ -18,7 +18,7 @@ Requires Node >= 20.19 or Bun.
 
 With Bun: `"command": "bunx", "args": ["--bun", "--package", "xrp-dev", "xrp-dev-mcp", "--network", "mainnet"]`.
 
-`--network <mainnet|testnet|devnet>` (or `--network=<name>`) picks the network tools use when a call names none; default `testnet`. An unknown flag or value prints a usage line and exits 2. Requests are answered as they finish, so a slow ledger call does not hold up `ping` or `tools/list`; one input line is capped at 8 MiB.
+`--network <mainnet|testnet|devnet>` (or `--network=<name>`) picks the network tools use when a call names none; default `testnet`. An unknown flag or value prints a usage line and exits 2. Requests are answered as they finish, so a slow ledger call does not hold up `ping` or `tools/list`; one input line is capped at 8 Mi characters (UTF-16 units).
 
 ## Tools
 

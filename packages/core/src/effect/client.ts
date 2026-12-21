@@ -261,11 +261,16 @@ export const createWsClient = (opts: {
     }
   };
 
-  const failAll = (reason: ClientError["reason"], message: string) => {
-    const ws = current;
+  // The next request opens a new socket.
+  const forget = () => {
     socket = undefined;
     current = undefined;
     silentTimeouts = 0;
+  };
+
+  const failAll = (reason: ClientError["reason"], message: string) => {
+    const ws = current;
+    forget();
     failOn(ws, reason, message, true);
   };
 
@@ -349,11 +354,7 @@ export const createWsClient = (opts: {
                   // A send that throws sent nothing, so one retry on a new socket cannot broadcast twice. On workerd a socket
                   // opened while serving one request throws here in every later one (a Client kept in module scope), and
                   // cannot be closed from it either: leave it to the requests it carries and open one for this request.
-                  if (current === ws) {
-                    socket = undefined;
-                    current = undefined;
-                    silentTimeouts = 0;
-                  }
+                  if (current === ws) forget();
                   return connect().then(send);
                 }
               })
@@ -391,7 +392,7 @@ export const autofill = (
 ): Effect.Effect<TxJson, ClientError> =>
   Effect.gen(function* () {
     const rpc = toEffectClient(client);
-    const maxFee = opts.maxFeeDrops ?? DEFAULT_MAX_FEE_DROPS;
+    const maxFeeDrops = opts.maxFeeDrops ?? DEFAULT_MAX_FEE_DROPS;
     const out: TxJson = { ...tx };
     if (opts.networkId !== undefined && opts.networkId > NETWORK_ID_REQUIRED_ABOVE && out.NetworkID === undefined) out.NetworkID = opts.networkId;
     const needFee = out.Fee === undefined;
@@ -413,8 +414,8 @@ export const autofill = (
       ledgerIndex = fee.ledger_current_index;
     }
     const finalFee = String(out.Fee);
-    if (/^\d+$/.test(finalFee) && BigInt(finalFee) > maxFee)
-      return yield* Effect.fail(err("fee_too_high", `fee: ${finalFee} drops exceeds the ${maxFee} drop cap`));
+    if (/^\d+$/.test(finalFee) && BigInt(finalFee) > maxFeeDrops)
+      return yield* Effect.fail(err("fee_too_high", `fee: ${finalFee} drops exceeds the ${maxFeeDrops} drop cap`));
     if (needLastLedger) {
       if (!isLedgerIndex(ledgerIndex)) {
         const current = yield* rpc.request("ledger_current").pipe(Effect.flatMap(asObject("ledger_current")));

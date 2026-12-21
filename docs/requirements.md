@@ -25,7 +25,7 @@ The MCP tools are `encode`, `decode`, `hash_transaction`, `derive_address`, `cla
 
 ## Runtimes
 
-The same code runs on Cloudflare Workers (workerd, without `nodejs_compat`), Bun, browsers and Node. `engines.node` is `>=20.19` in core, wallet and mcp.
+The same code runs on Cloudflare Workers (workerd, without `nodejs_compat`), Bun, browsers and Node. `engines.node` is `>=20.19` in core, wallet, mcp and mpp.
 
 Core uses only Web Standard APIs: ES2022, `Uint8Array` / `DataView`, `TextEncoder` / `TextDecoder`, `fetch`, `WebSocket`, `crypto.subtle` / `crypto.getRandomValues`, `AbortSignal`, `BigInt`. It does not use `node:*`, `Buffer`, `process`, `require`, `ws` or conditional exports. The bin of `xrp-dev-mcp` starts with `#!/usr/bin/env node` and runs under Node and Bun.
 

@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { Effect, Fiber } from "effect";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { ClientError } from "../src/errors.js";
-import { autofill, createRpcClient, createWsClient, submit, type RpcClient } from "../src/effect/client.js";
+import { autofill, createRpcClient, createWsClient, submit, type PromiseRpcClient, type RpcClient } from "../src/effect/client.js";
 import { Client, createWsClient as createWsPromiseClient } from "../src/client.js";
 
 const run = <A, E>(e: Effect.Effect<A, E>) => Effect.runPromise(Effect.flip(e));
@@ -449,10 +449,10 @@ describe("ws client", () => {
 const stub = (handlers: Record<string, unknown>) => {
   const calls: { method: string; params: unknown }[] = [];
   const client: RpcClient = {
-    request: ((method: string, params?: object) => {
+    request: (method: string, params?: object) => {
       calls.push({ method, params });
       return Effect.succeed(handlers[method]);
-    }) as RpcClient["request"],
+    },
   };
   return { client, calls };
 };
@@ -563,8 +563,8 @@ describe("websocket client, Promise API", () => {
 });
 
 describe("a Promise client where an Effect client is expected", () => {
-  const promiseClient = (handlers: Record<string, unknown>): { request: <T>(m: string) => Promise<T> } => ({
-    request: (async (method: string) => (method in handlers ? handlers[method] : Promise.reject(new Error(`${method}: no answer`)))) as never,
+  const promiseClient = (handlers: Record<string, unknown>): { request: (m: string) => Promise<unknown> } => ({
+    request: async (method: string) => (method in handlers ? handlers[method] : Promise.reject(new Error(`${method}: no answer`))),
   });
 
   it("autofill and submit accept it", async () => {
@@ -578,7 +578,7 @@ describe("a Promise client where an Effect client is expected", () => {
   });
 
   it("a rejection that is not a ClientError, a synchronous throw, and a ClientError", async () => {
-    const reasonOf = async (c: { request: (...a: never[]) => unknown }) => (await run(submit(c as never, "1200"))).reason;
+    const reasonOf = async (c: PromiseRpcClient) => (await run(submit(c, "1200"))).reason;
     expect(await reasonOf(promiseClient({}))).toBe("http");
     expect(await reasonOf({ request: () => { throw new Error("sync"); } })).toBe("http");
     const timeout = new ClientError({ reason: "timeout", message: "slow" });
@@ -586,7 +586,7 @@ describe("a Promise client where an Effect client is expected", () => {
   });
 
   it("an Effect client still runs as it is", async () => {
-    const c: RpcClient = { request: (() => Effect.succeed({ engine_result: "tesSUCCESS", engine_result_message: "ok" })) as RpcClient["request"] };
+    const c: RpcClient = { request: () => Effect.succeed({ engine_result: "tesSUCCESS", engine_result_message: "ok" }) };
     expect((await Effect.runPromise(submit(c, "1200"))).engine_result).toBe("tesSUCCESS");
   });
 });

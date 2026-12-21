@@ -103,7 +103,7 @@ describe("client API: abort and timeout", () => {
 
   it("a custom client is handed the signal, and it fires on abort and on timeout", async () => {
     const seen: AbortSignal[] = [];
-    const slow: RpcClient = { request: ((_m: string, _p?: object, o?: { signal?: AbortSignal }) => (o?.signal && seen.push(o.signal), new Promise(() => {}))) as RpcClient["request"] };
+    const slow: RpcClient = { request: (_m: string, _p?: object, o?: { signal?: AbortSignal }) => (o?.signal && seen.push(o.signal), new Promise(() => {})) };
     const ac = new AbortController();
     const pending = submit(slow, "AB", { signal: ac.signal });
     ac.abort();
@@ -121,7 +121,7 @@ describe("client API: abort and timeout", () => {
     let asked = () => {};
     const nextRequest = () => new Promise<void>((r) => (asked = r));
     const each40ms: RpcClient = {
-      request: ((method: string) => (calls.push(method), asked(), new Promise((r) => setTimeout(() => r(answer), 40)))) as RpcClient["request"],
+      request: (method: string) => (calls.push(method), asked(), new Promise((r) => setTimeout(() => r(answer), 40))),
     };
     const first = nextRequest();
     const pending = reasonOf(autofill(each40ms, { Account: "rA", TransactionType: "Payment" }, { timeoutMs: 60 }));

@@ -45,9 +45,9 @@ describe("Xahau definitions", () => {
 const node = (drops: Record<string, string>) => {
   const asked: { method: string; params?: object }[] = [];
   const client: RpcClient = {
-    request: <T>(method: string, params?: object) => {
+    request: (method: string, params?: object) => {
       asked.push({ method, ...(params && { params }) });
-      return Effect.succeed({ drops, ledger_current_index: 100, account_data: { Sequence: 5 } } as T);
+      return Effect.succeed({ drops, ledger_current_index: 100, account_data: { Sequence: 5 } });
     },
   };
   return { client, asked };

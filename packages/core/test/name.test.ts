@@ -288,6 +288,7 @@ describe("client", () => {
     expect(nameErrorFrom(new LoginError("x", 409, "name_taken"))?.reason).toBe("taken");
     expect(nameErrorFrom(new LoginError("x", 428, "name_required"))?.reason).toBe("required");
     expect(nameErrorFrom(new LoginError("x", 400, "name_invalid", "too_long"))?.reason).toBe("too_long");
+    expect(nameErrorFrom(new LoginError("x", 400, "name_invalid", "a_new_rule"))?.reason).toBe("check_failed");
     expect(nameErrorFrom(new LoginError("x", 401, "signature_invalid"))).toBeUndefined();
     expect(nameErrorFrom(new Error("plain"))).toBeUndefined();
   });

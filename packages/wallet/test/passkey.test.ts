@@ -40,9 +40,9 @@ const fakes = (prf: Uint8Array | undefined | ((call: number) => Uint8Array | und
     create: async () => credentialFor(typeof prf === "function" ? prf(0) : prf) as unknown as Credential,
   };
   const client: RpcClient = {
-    request: <T>(method: string, params?: object) => {
+    request: (method: string, params?: object) => {
       seen.submit.push({ method, params });
-      return Effect.succeed({ engine_result: "tesSUCCESS", engine_result_message: "ok" } as T);
+      return Effect.succeed({ engine_result: "tesSUCCESS", engine_result_message: "ok" });
     },
   };
   return { seen, adapter: new PasskeyAdapter({ network, client, credentials, ...extra }), credentials };
@@ -149,10 +149,10 @@ describe("refusals and autofill", () => {
   it("autofills a missing Fee, Sequence and LastLedgerSequence from the client before signing", async () => {
     const methods: string[] = [];
     const client: RpcClient = {
-      request: <T>(method: string) => {
+      request: (method: string) => {
         methods.push(method);
         const result = { fee: { open_ledger_fee: "10" }, drops: { open_ledger_fee: "10", base_fee: "10" }, ledger_current_index: 50, account_data: { Sequence: 7 } };
-        return Effect.succeed(result as T);
+        return Effect.succeed(result);
       },
     };
     const adapter = new PasskeyAdapter({ network, client, credentials: fakes(PRF).credentials });
@@ -193,6 +193,13 @@ describe("K05 driven by the real xrpl-connect WalletManager", () => {
     ["XRPL networkId with Xahau's tables", { networkId: 1, definitions: XAHAU_DEFINITIONS }],
   ])("refuses at construction: %s", (_, extra) => {
     expect(() => fakes(PRF, extra)).toThrow(PasskeyError);
+  });
+
+  it("a custom XRPL network (networkId above 1024, not Xahau's) signs with the XRPL's tables and carries its NetworkID", async () => {
+    const { adapter } = fakes(PRF, { networkId: 65535, definitions: XRPL_DEFINITIONS });
+    const { address } = await adapter.connect();
+    const signed = await adapter.sign({ TransactionType: "AccountSet", Account: address, Fee: "12", Sequence: 1, LastLedgerSequence: 100 } as unknown as SubmittableTransaction);
+    expect(await Effect.runPromise(decode(signed.tx_blob!, XRPL_DEFINITIONS))).toMatchObject({ TransactionType: "AccountSet", NetworkID: 65535 });
   });
 
   it("refuses another network before prompting the passkey; accepts a matching NetworkInfo", async () => {
@@ -251,6 +258,13 @@ describe("page-load reconnect through the real WalletManager", () => {
     expect(same.seen.get).toHaveLength(0);
   });
 
+  it("keeps the options it was created with when the caller reuses the object", async () => {
+    const opts: PasskeyAdapterOptions = { network: { ...network }, client: { request: () => Effect.die(new Error("no request is expected")) } };
+    const adapter = new PasskeyAdapter(opts);
+    opts.network = { id: "mainnet", name: "Mainnet", wss: "wss://xrplcluster.com" };
+    expect((await adapter.getNetwork()).id).toBe("testnet");
+  });
+
   it("a stored account without a derivation fingerprint (an older session) still restores", async () => {
     const { adapter } = fakes(PRF);
     const wallet = await Effect.runPromise(Wallet.fromPrf(PRF));
@@ -302,7 +316,7 @@ describe("page-load reconnect through the real WalletManager", () => {
   });
 });
 
-describe("registerPasskey leaves no orphan passkey", () => {
+describe("registerPasskey", () => {
   /** Installs a PublicKeyCredential and returns the list of credentials it is told to drop. */
   const browser = (capabilities?: Record<string, boolean>) => {
     const signalled: unknown[] = [];
@@ -474,7 +488,7 @@ describe("account binding", () => {
 
 describe("signAndSubmit failures keep the hash", () => {
   const failing = (fail: (method: string) => Effect.Effect<unknown, ClientError>) => {
-    const client: RpcClient = { request: <T>(method: string) => fail(method) as Effect.Effect<T, ClientError> };
+    const client: RpcClient = { request: (method: string) => fail(method) };
     return new PasskeyAdapter({ network, client, credentials: fakes(PRF).credentials });
   };
 
@@ -490,13 +504,18 @@ describe("signAndSubmit failures keep the hash", () => {
     expect(message).toMatch(/before signing again/);
   });
 
-  it.each(["temBAD_FEE", "tefPAST_SEQ", "telINSUF_FEE_P"])("a %s rejection throws and carries the hash too", async (engineResult) => {
+  it.each([
+    ["temBAD_FEE", false],
+    ["tefPAST_SEQ", true],
+    ["telINSUF_FEE_P", true],
+  ])("a %s answer throws and carries the hash; not final, it tells the caller to look the hash up first (%s)", async (engineResult, notFinal) => {
     const adapter = failing(() => Effect.succeed({ engine_result: engineResult, engine_result_message: "rejected" }));
     const { address } = await adapter.connect();
     const error = (await adapter.signAndSubmit(payment(address)).catch((e: unknown) => e)) as PasskeyError;
     expect(error).toBeInstanceOf(PasskeyError);
     expect(error.message).toContain(engineResult);
     expect(error.hash).toBe(await Effect.runPromise(hashTransaction(error.tx_blob!)));
+    expect(/before signing again/.test(error.message)).toBe(notFinal);
   });
 });
 

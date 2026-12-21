@@ -92,6 +92,10 @@ const transactionResult = (tx: Record<string, unknown>): string => {
 // rippled answers `txnNotFound` ("Transaction not found.") until the transaction is in a ledger; `ClientError` keeps the text.
 const notFoundYet = (e: unknown) => e instanceof ClientError && e.reason === "rippled_error" && /txnNotFound|not found/i.test(e.message);
 
+// rippled's answers when the account or the Ticket is not in the ledger asked about.
+const accountMissing = (e: unknown) => e instanceof ClientError && e.reason === "rippled_error" && /actNotFound|Account not found/i.test(e.message);
+const entryMissing = (e: unknown) => e instanceof ClientError && e.reason === "rippled_error" && /entryNotFound|Entry not found/i.test(e.message);
+
 // A node that was busy, a connection that dropped, an answer cut short: asking again may work. A caller's abort and a request
 // that is wrong in itself will not get better. Anything that is not a ClientError is a bug in a custom client and surfaces.
 const retryable = (e: unknown): e is ClientError =>
@@ -99,38 +103,42 @@ const retryable = (e: unknown): e is ClientError =>
 
 // The Sequence or Ticket is spent in the node's open ledger, by this very transaction or by another one.
 const spent = (engineResult: string) => engineResult === "tefPAST_SEQ" || engineResult === "tefNO_TICKET";
-// The node already has this very transaction, or what it would use is spent: whether that is ours is for the ledger to say.
-const resubmitted = (engineResult: string) => engineResult === "tefALREADY" || spent(engineResult);
 
-// A lookup can miss a transaction that is in a validated ledger (a node writes the ledger to its database in the background,
-// and a public URL spreads requests over several nodes), and the node that refused it keeps the blob and answers it as not
-// validated. A spent Sequence or Ticket is never usable again, so the ledger only has to catch up; LastLedgerSequence is no
-// bound here: a cosigned or offline transaction may carry a far one, or none.
-const SPENT_GRACE_LEDGERS = 5;
+// A TicketCreate sets Sequences aside for its Tickets, and no transaction can use those any more.
+const createdTicket = (meta: unknown, sequence: number): boolean =>
+  isRecord(meta) &&
+  Array.isArray(meta.AffectedNodes) &&
+  meta.AffectedNodes.some((n) => isRecord(n) && isRecord(n.CreatedNode) && n.CreatedNode.LedgerEntryType === "Ticket" && isRecord(n.CreatedNode.NewFields) && n.CreatedNode.NewFields.TicketSequence === sequence);
+
+const noAnswer = (method: string) => new ClientError({ reason: "no_result", message: `${method}: the answer is not what rippled sends` });
 
 /**
  * Submits a signed blob and waits until it is in a validated ledger, like xrpl.js' `submitAndWait`. Rejects with
- * `ClientError`: `rejected` when the node refuses it for good (`tem`, `tef`, `tel`), `expired` when the validated ledger
- * passes its `LastLedgerSequence` without it, `timeout` or `aborted`. A blob that does not decode rejects with `CodecError`,
- * before anything is sent. A `tec` code is a validated outcome, so it resolves:
- * check `transaction_result`.
+ * `ClientError`: `rejected` when the node answers `tem` (malformed, final) or the validated ledger shows that another
+ * transaction used its Sequence or Ticket, `expired` when the validated ledger passes its `LastLedgerSequence` with the
+ * Sequence or Ticket still unused, `timeout` or `aborted`. A blob that does not decode rejects with `CodecError`, before
+ * anything is sent. A `tec` code is a validated outcome, so it resolves: check `transaction_result`.
+ *
+ * Any other first answer is provisional (the XRPL's "finality of results"): a node may keep a `tel` or `tef` transaction
+ * and apply it later, so it is waited for like `tesSUCCESS`, and an outcome is only ever read from a validated ledger.
+ * A lookup that misses the transaction proves nothing (the node may lack that ledger's history, or a public URL may send
+ * the lookup to another node), so the end of the wait is read from the account instead: its Sequence (or the Ticket) in a
+ * validated ledger past `LastLedgerSequence` still unused means the transaction can never apply; used, the account's
+ * history names the transaction that used it (or the TicketCreate that set it aside for a Ticket), and only another one
+ * is `rejected`. A transaction without `LastLedgerSequence` that nothing else spent is waited for until `timeoutMs`.
  *
  * `timeoutMs` is one deadline for the whole call: submit, every look at the ledger and every sleep between them. After the
  * submit, an error from the node while looking (a dropped connection, a busy node) is retried until that deadline, so a
- * hiccup does not make the caller resubmit; the `timeout` then carries the last error as its `cause`.
- * A blob that was already submitted (the node answers `tefALREADY`, `tefPAST_SEQ` or, with a Ticket, `tefNO_TICKET`) is
- * not refused out of hand: the transaction is looked up by hash. In a validated ledger it resolves with the ledger's result
- * (`engine_result` stays the node's `tef` answer). `tefPAST_SEQ` or `tefNO_TICKET` with the transaction still not validated
- * 5 validated ledgers later, or past its `LastLedgerSequence`, means another one used the Sequence or Ticket: `rejected`.
- * A `timeoutMs` shorter than those ledgers (about 20 s) ends in `timeout` instead.
+ * hiccup does not make the caller resubmit; the `timeout` then carries the last error as its `cause`. A blob that was
+ * already submitted (`tefALREADY`, `tefPAST_SEQ`, `tefNO_TICKET`) is looked up the same way and resolves with the
+ * ledger's result (`engine_result` stays the node's `tef` answer).
  */
 export const submitAndWait = async (client: RpcClient, txBlob: string, options: SubmitAndWaitOptions = {}): Promise<SubmitAndWaitResult> => {
   const { timeoutMs = 90_000, intervalMs = 1_000, signal, definitions } = options;
-  const lastLedger = decode(txBlob, definitions).LastLedgerSequence;
+  const { LastLedgerSequence: lastLedger, Account: account, Sequence: sequence, TicketSequence: ticket } = decode(txBlob, definitions);
   const hash = hashTransaction(txBlob);
   const deadline = Date.now() + timeoutMs;
   let lastError: unknown;
-  let firstIndex: number | undefined;
   const timeoutErrors = new WeakSet<object>();
   const timedOut = () => {
     const e = new ClientError({
@@ -162,8 +170,75 @@ export const submitAndWait = async (client: RpcClient, txBlob: string, options: 
       .finally(() => (clearTimeout(timer), signal?.removeEventListener("abort", onAbort)));
   };
 
+  const slotKind = typeof ticket === "number" ? "Ticket" : "Sequence";
+  /**
+   * Whether ledger `index` has used this transaction's Sequence or Ticket, by this transaction or another one; `undefined`
+   * when the account is not in that ledger (never funded, or deleted, perhaps by this very `AccountDelete`).
+   */
+  const usedAt = async (index: number): Promise<boolean | undefined> => {
+    if (typeof ticket === "number") {
+      const entry = await ask("ledger_entry", { ticket: { account, ticket_seq: ticket }, ledger_index: index }).catch((e: unknown) => {
+        if (entryMissing(e)) return null;
+        throw e;
+      });
+      if (entry === null) return true;
+      if (!isRecord(entry)) throw noAnswer("ledger_entry");
+      return false;
+    }
+    const info = await ask("account_info", { account, ledger_index: index }).catch((e: unknown) => {
+      if (accountMissing(e)) return null;
+      throw e;
+    });
+    if (info === null) return undefined;
+    const next = isRecord(info) && isRecord(info.account_data) ? info.account_data.Sequence : undefined;
+    if (typeof next !== "number" || typeof sequence !== "number") throw noAnswer("account_info");
+    return next > sequence;
+  };
+  /** The hash of the validated transaction that used the Sequence or Ticket, from the account's history up to `index`. */
+  // ponytail: a Ticket has no order to stop at, so its search reads the account's history back to its start (bounded by timeoutMs).
+  const usedBy = async (index: number): Promise<string | undefined> => {
+    let marker: unknown;
+    do {
+      const page = await ask("account_tx", { account, ledger_index_min: -1, ledger_index_max: index, forward: false, limit: 200, ...(marker === undefined ? {} : { marker }) });
+      if (!isRecord(page) || !Array.isArray(page.transactions)) throw noAnswer("account_tx");
+      for (const entry of page.transactions) {
+        // API version 2 puts the transaction in `tx_json` and its hash beside it; version 1 puts both in `tx`.
+        const tx = isRecord(entry) ? (isRecord(entry.tx_json) ? entry.tx_json : entry.tx) : undefined;
+        if (!isRecord(entry) || !isRecord(tx) || entry.validated !== true || tx.Account !== account) continue;
+        const txHash = typeof entry.hash === "string" ? entry.hash : typeof tx.hash === "string" ? tx.hash : undefined;
+        if (typeof ticket === "number") {
+          if (tx.TicketSequence === ticket) return txHash;
+        } else if (typeof sequence === "number") {
+          if (tx.TicketSequence === undefined && tx.Sequence === sequence) return txHash;
+          if (tx.TransactionType === "TicketCreate" && createdTicket(entry.meta, sequence)) return txHash;
+          // Newest first, so the Sequences only go down from here.
+          if (tx.TicketSequence === undefined && typeof tx.Sequence === "number" && tx.Sequence < sequence) return undefined;
+        }
+      }
+      marker = page.marker;
+    } while (marker !== undefined);
+    return undefined;
+  };
+  /** Throws when ledger `index` ends the wait: past LastLedgerSequence with the slot unused, or the slot used by another transaction. */
+  const endOfWait = async (index: number, past: boolean): Promise<void> => {
+    const used = await usedAt(index);
+    const by = used === false ? undefined : await usedBy(index);
+    if (by === undefined && used !== true) {
+      if (past)
+        throw new ClientError({
+          reason: "expired",
+          message: `ledger ${index} is past LastLedgerSequence ${lastLedger} and the ${slotKind} is unused, so the transaction can never apply (the node first answered ${sent.engine_result}: ${sent.engine_result_message})`,
+        });
+      return;
+    }
+    if (by !== undefined && by.toUpperCase() !== hash.toUpperCase())
+      throw new ClientError({ reason: "rejected", message: `${sent.engine_result}: ${sent.engine_result_message}; transaction ${by} in a validated ledger used the ${slotKind}` });
+  };
+
   const sent = await submit(client, txBlob, { ...withSignal(signal), timeoutMs });
-  if (/^te[mfl]/.test(sent.engine_result) && !resubmitted(sent.engine_result)) throw new ClientError({ reason: "rejected", message: `${sent.engine_result}: ${sent.engine_result_message}` });
+  if (sent.engine_result.startsWith("tem")) throw new ClientError({ reason: "rejected", message: `${sent.engine_result}: ${sent.engine_result_message}` });
+  const trackable = typeof account === "string" && (typeof ticket === "number" || typeof sequence === "number");
+  let checkedAt: number | undefined;
   for (;;) {
     try {
       // The validated ledger index is read before the lookup, so a transaction validated in between is not reported as expired.
@@ -176,15 +251,14 @@ export const submitAndWait = async (client: RpcClient, txBlob: string, options: 
         return { hash, engine_result: sent.engine_result, transaction_result: transactionResult(found), tx: found };
       }
       const index = isRecord(ledger) ? ledger.ledger_index : undefined;
-      if (typeof index === "number") {
-        firstIndex ??= index;
-        const past = typeof lastLedger === "number" && index > lastLedger;
-        if (spent(sent.engine_result) && (past || index >= firstIndex + SPENT_GRACE_LEDGERS))
-          throw new ClientError({
-            reason: "rejected",
-            message: `${sent.engine_result}: ${sent.engine_result_message}; the transaction is not in a validated ledger, so another one used the ${sent.engine_result === "tefNO_TICKET" ? "Ticket" : "Sequence"}`,
-          });
-        if (past) throw new ClientError({ reason: "expired", message: `ledger ${index} is past LastLedgerSequence ${lastLedger} and the transaction is not in it` });
+      const past = typeof index === "number" && typeof lastLedger === "number" && index > lastLedger;
+      // Asked once per validated ledger, and only when it can end the wait: past LastLedgerSequence, with the Sequence or
+      // Ticket already spent when the node first answered, or without LastLedgerSequence, which only another transaction
+      // using the slot ends. Ledger `index` itself is asked, so a node that is behind the one that answered `ledger` cannot
+      // report an older state.
+      if (trackable && typeof index === "number" && index !== checkedAt && (past || spent(sent.engine_result) || lastLedger === undefined)) {
+        await endOfWait(index, past);
+        checkedAt = index;
       }
       lastError = undefined;
     } catch (e) {

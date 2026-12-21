@@ -4,7 +4,7 @@ import { Errors, Method, Receipt, type Store } from "mppx";
 import { isValidClassicAddress } from "xrp-dev/address";
 import { Client, ClientError, PUBLIC_RPC_URLS, submit, type Network } from "xrp-dev/client";
 import { decode, hashTransaction, verifyTransaction } from "xrp-dev/codec";
-import { addressFromDid, charge as method, compareDecimal, invoiceIdFor, isNetworkId, parseCurrency, serializeCurrency, type Currency } from "./method.js";
+import { addressFromDid, charge as method, compareDecimal, invoiceIdFor, isNetworkId, isRecord, LEDGER_INTERVAL_MS, parseCurrency, serializeCurrency, type Currency } from "./method.js";
 
 export { didFor, invoiceIdFor, type Currency, type IssuedCurrency, type MptCurrency } from "./method.js";
 
@@ -28,7 +28,10 @@ export interface ChargeParameters {
   allowUnboundPushMode?: boolean;
   /** Validated ledgers the payment's ledger must be buried under, its own included. Default 1. */
   minLedgerConfirmations?: number;
-  /** Longest `expires` window this server issues, in ms; bounds how old a hash credential's payment may be. Default 300000. */
+  /**
+   * Longest `expires` window of the routes' challenges, in ms (mppx sets `expires`, 5 minutes by default); bounds how old a
+   * hash credential's payment may be, and a hash for a longer window is refused (`CHALLENGE_TOO_LONG`). Default 300000.
+   */
   maxChallengeLifetime?: number;
   /** How long one verification waits for the ledger, in ms. Default 60000. */
   pollTimeout?: number;
@@ -42,7 +45,6 @@ export interface XrplReceiptFields {
   ledgerIndex: number;
 }
 
-const LEDGER_INTERVAL_MS = 4_000;
 // Ledgers of slack for clock drift and close-time jitter when a deadline in time becomes one in ledgers.
 const SLACK_LEDGERS = 4;
 const RETENTION_SKEW_MS = 60_000;
@@ -53,8 +55,9 @@ const PUSH_NOT_FOUND_RETRIES = 2;
 // `ClientError` keeps rippled's message ("Transaction not found."), not its error code.
 const NOT_FOUND = /txnNotFound|not found/i;
 
-// A busy node, a dropped connection or a cut answer says nothing about the payment: asking again may work.
-const transient = (e: unknown): e is ClientError => e instanceof ClientError && e.reason !== "aborted" && e.reason !== "bad_input";
+// A busy node, a dropped connection or a cut answer says nothing about the payment: asking again may work. Shorter than
+// `submitAndWait`'s list: `rejected` and `expired` come only from it, and this server never calls it.
+const retryable = (e: unknown): e is ClientError => e instanceof ClientError && e.reason !== "aborted" && e.reason !== "bad_input";
 
 // Ledger results in the vocabulary of the draft's Failure Handling: an error never carries the raw result.
 const RESULTS: Record<string, [code: string, detail: string]> = {
@@ -81,8 +84,6 @@ const RESULTS: Record<string, [code: string, detail: string]> = {
 
 const fail = (code: string, detail: string) => new Errors.VerificationFailedError({ reason: `[${code}] ${detail}` });
 
-const isRecord = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
-
 /** The Payment fields verification compares, read from a decoded blob or a node's answer. */
 interface Payment {
   TransactionType: unknown;
@@ -95,6 +96,8 @@ interface Payment {
   DestinationTag: unknown;
   SourceTag: unknown;
   LastLedgerSequence: unknown;
+  Sequence: unknown;
+  TicketSequence: unknown;
 }
 
 const readPayment = (tx: Record<string, unknown>): Payment => ({
@@ -107,6 +110,8 @@ const readPayment = (tx: Record<string, unknown>): Payment => ({
   DestinationTag: tx.DestinationTag,
   SourceTag: tx.SourceTag,
   LastLedgerSequence: tx.LastLedgerSequence,
+  Sequence: tx.Sequence,
+  TicketSequence: tx.TicketSequence,
 });
 
 /** What the challenge says the Payment must be. */
@@ -240,6 +245,28 @@ export const charge = (parameters: ChargeParameters) => {
     if (txLedger < earliest) throw fail("PAYMENT_TOO_OLD", "the payment was validated before this challenge was issued");
   };
 
+  /**
+   * Whether validated ledger `index` has used the blob's Sequence or Ticket. A `tx` lookup that misses proves nothing (the
+   * node may lack that ledger's history, or a public URL may send the lookup to another node); the account does.
+   */
+  const spentAt = async (node: Client, pull: Payment, index: number): Promise<boolean> => {
+    const missing = (e: unknown, what: RegExp) => e instanceof ClientError && e.reason === "rippled_error" && what.test(e.message);
+    if (typeof pull.TicketSequence === "number") {
+      const entry = await node.request("ledger_entry", { ticket: { account: pull.Account, ticket_seq: pull.TicketSequence }, ledger_index: index }).catch((e: unknown) => {
+        if (missing(e, /entryNotFound|Entry not found/i)) return null;
+        throw e;
+      });
+      return entry === null;
+    }
+    const info = await node.request("account_info", { account: pull.Account, ledger_index: index }).catch((e: unknown) => {
+      if (missing(e, /actNotFound|Account not found/i)) return null;
+      throw e;
+    });
+    const next = isRecord(info) && isRecord(info.account_data) ? info.account_data.Sequence : undefined;
+    if (info !== null && typeof next !== "number") throw fail("SUBMISSION_FAILED", "the node reported no Sequence for the payer");
+    return typeof next === "number" && typeof pull.Sequence === "number" && next > pull.Sequence;
+  };
+
   /** Waits until the transaction is in a validated ledger, buried deep enough, and succeeded there. */
   const awaitValidated = async (node: Client, hash: string, pull: Payment | undefined) => {
     const deadline = Date.now() + pollTimeout;
@@ -263,10 +290,11 @@ export const charge = (parameters: ChargeParameters) => {
             return { tx: readPayment(tx), delivered: meta.delivered_amount, ledgerIndex: found.ledger_index };
           }
         } else if (pull && validated !== undefined && typeof pull.LastLedgerSequence === "number" && validated > pull.LastLedgerSequence) {
-          throw fail("SUBMISSION_FAILED", "the validated ledger passed the transaction's LastLedgerSequence without it");
+          // Spent: by this payment, which a later lookup finds, or by another one, which the timeout then reports.
+          if (!(await spentAt(node, pull, validated))) throw fail("SUBMISSION_FAILED", "the validated ledger passed the transaction's LastLedgerSequence without it");
         }
       } catch (e) {
-        if (!transient(e)) throw e;
+        if (!retryable(e)) throw e;
       }
       if (Date.now() + pollInterval > deadline) throw fail("SUBMISSION_FAILED", `transaction ${hash} was not validated within ${pollTimeout} ms; it may still settle`);
       await sleep(pollInterval);
@@ -275,13 +303,21 @@ export const charge = (parameters: ChargeParameters) => {
 
   type Context = Method.VerifyContext<typeof method>;
 
-  /** Section 9 up to the first request to the node. Changes nothing, so it is all of `validate`. */
-  const check = ({ credential, request: route }: Context) => {
+  /** Section 9 for the route and the clock, which the credential does not fix, so it runs on every call. */
+  const checkContext = ({ credential, request: route }: Context): number => {
     const { challenge, payload } = credential;
-    const terms = challenge.request;
-    matchRoute(terms, route);
+    matchRoute(challenge.request, route);
     const expiresMs = challenge.expires === undefined ? Number.NaN : Date.parse(challenge.expires);
     if (!(expiresMs > Date.now())) throw new Errors.InvalidChallengeError({ id: challenge.id, reason: "the challenge has no expires or has expired" });
+    // How old a hash may be is measured from `expires - maxChallengeLifetime`, which says nothing for a longer window.
+    if (payload.type === "hash" && expiresMs - Date.now() > maxChallengeLifetime) throw fail("CHALLENGE_TOO_LONG", "the challenge's expires is beyond maxChallengeLifetime, so a hash cannot be dated against it");
+    return expiresMs;
+  };
+
+  /** Section 9 for the credential itself, up to the first request to the node. */
+  const checkCredential = (credential: Context["credential"], expiresMs: number) => {
+    const { challenge, payload } = credential;
+    const terms = challenge.request;
     const sender = addressFromDid(credential.source);
     if (sender === undefined) throw new Errors.MalformedCredentialError({ reason: "the credential's source must be did:pkh:xrpl:{network}:{address}" });
     let asset: Currency;
@@ -302,11 +338,7 @@ export const charge = (parameters: ChargeParameters) => {
       destinationTag: terms.methodDetails?.destinationTag,
       sourceTag: terms.methodDetails?.sourceTag,
     };
-    if (payload.type === "hash") {
-      // How old a hash may be is measured from `expires - maxChallengeLifetime`, which says nothing for a longer window.
-      if (expiresMs - Date.now() > maxChallengeLifetime) throw fail("CHALLENGE_TOO_LONG", "the challenge's expires is beyond maxChallengeLifetime, so a hash cannot be dated against it");
-      return { checks, expiresMs, hash: payload.hash.toUpperCase(), pull: undefined };
-    }
+    if (payload.type === "hash") return { checks, expiresMs, hash: payload.hash.toUpperCase(), pull: undefined };
     // A blob is checked before anything is claimed or sent, so a wrong one costs the payer nothing.
     let decoded: Record<string, unknown>;
     try {
@@ -321,6 +353,17 @@ export const charge = (parameters: ChargeParameters) => {
     if (pull.tx.LastLedgerSequence === undefined) throw fail("LAST_LEDGER_REQUIRED", "the blob has no LastLedgerSequence");
     checkPayment(pull.tx, checks);
     return { checks, expiresMs, hash: hashTransaction(payload.blob), pull };
+  };
+  // mppx calls `validate` and then `broadcast` with the same credential: decoding and verifying the blob once is enough.
+  const checkedCredentials = new WeakMap<object, ReturnType<typeof checkCredential>>();
+  /** Section 9 up to the first request to the node. Changes nothing, so it is all of `validate`. */
+  const checked = (context: Context): ReturnType<typeof checkCredential> => {
+    const expiresMs = checkContext(context);
+    const known = checkedCredentials.get(context.credential);
+    if (known) return known;
+    const result = checkCredential(context.credential, expiresMs);
+    checkedCredentials.set(context.credential, result);
+    return result;
   };
 
   // Once a node has said it is on `network`, it is not asked again; a failed answer is asked again next time.
@@ -343,7 +386,7 @@ export const charge = (parameters: ChargeParameters) => {
       return { op: "set", value: { ...(isRecord(current) ? current : {}), status: "confirmed", usedAt: new Date().toISOString(), expiresAt: Date.now() + retentionMs }, result: true };
     });
 
-  /** Records that this verification's blob reached the node, so the same credential may later ask the ledger about it. */
+  /** Records that this verification's blob may reach the node, so the same credential may later ask the ledger about it. */
   const markSubmitted = (challengeKey: string, owner: string) =>
     store.update(challengeKey, (current): Store.Change<unknown, undefined> =>
       isRecord(current) && current.owner === owner ? { op: "set", value: { ...current, submitted: true }, result: undefined } : { op: "noop", result: undefined },
@@ -356,7 +399,7 @@ export const charge = (parameters: ChargeParameters) => {
   };
 
   /** Claims the challenge and the transaction, submits a blob, waits for the ledger and checks what it recorded. */
-  const settle = async (challenge: Context["credential"]["challenge"], { checks, expiresMs, hash, pull }: ReturnType<typeof check>) => {
+  const settle = async (challenge: Context["credential"]["challenge"], { checks, expiresMs, hash, pull }: ReturnType<typeof checkCredential>) => {
     // As long as this challenge can be presented, and as long as a later challenge could still take the same hash
     // (`maxChallengeLifetime` bounds how old a hash may be).
     const retentionMs = Math.max(expiresMs - Date.now(), maxChallengeLifetime) + pollTimeout + RETENTION_SKEW_MS;
@@ -375,6 +418,9 @@ export const charge = (parameters: ChargeParameters) => {
         held.push(txKey);
         if (pull) {
           await checkLastLedger(node, pull.tx.LastLedgerSequence, expiresMs);
+          // Before the broadcast: once the blob may be in the node, this credential must be able to reach the ledger again
+          // even if the store fails later. A refusal below releases the record with the claims.
+          await markSubmitted(challengeKey, owner);
           let sent;
           try {
             sent = await submit(node, pull.blob);
@@ -383,15 +429,13 @@ export const charge = (parameters: ChargeParameters) => {
             if (e instanceof ClientError && e.reason === "rippled_error") throw fail("SUBMISSION_FAILED", "the node refused the blob");
             // A lost answer says nothing: the blob may be in the node, so from here on the ledger decides.
             submitted = true;
-            await markSubmitted(challengeKey, owner);
             throw e;
           }
-          // A `tem`, `tef` or `tel` answer is final and nothing was applied; `tefPAST_SEQ` among them is how the ledger
-          // itself stops a replayed blob, even when the store has lost its record. Any other answer (`tes`, `tec`, `ter`)
-          // is provisional, so the validated ledger decides.
-          if (/^te[mfl]/.test(sent.engine_result)) throw ledgerFailure(sent.engine_result, pull.tx);
+          // Only `tem` is final. Any other answer is provisional, the validated ledger decides: a node may keep a `tel` or
+          // `tef` blob and apply it later, and `tefALREADY`, `tefPAST_SEQ` or `tefNO_TICKET` may be this very blob, already
+          // applied (one the payer also sent, or a store that lost its record): a 402 would have the payer pay twice.
+          if (sent.engine_result.startsWith("tem")) throw ledgerFailure(sent.engine_result, pull.tx);
           submitted = true;
-          await markSubmitted(challengeKey, owner);
         }
       } else if (pull && (await submittedEarlier(challengeKey, txKey, hash))) {
         // The same credential again, after a wait that ended before the ledger did: the ledger answers it, not a resubmit.
@@ -434,7 +478,7 @@ export const charge = (parameters: ChargeParameters) => {
     }),
     async validate(context) {
       const { credential } = context;
-      check(context);
+      checked(context);
       // No `payer`: whether the key may sign for the account is the ledger's to say, which `validate` does not ask.
       return {
         challenge: credential.challenge,
@@ -446,6 +490,6 @@ export const charge = (parameters: ChargeParameters) => {
         ...(credential.source === undefined ? {} : { source: credential.source }),
       };
     },
-    broadcast: async (context) => settle(context.credential.challenge, check(context)),
+    broadcast: async (context) => settle(context.credential.challenge, checked(context)),
   });
 };

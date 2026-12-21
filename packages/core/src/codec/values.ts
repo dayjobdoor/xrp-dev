@@ -208,7 +208,7 @@ export const amountToJson = (bytes: Uint8Array, field: string): AmountJson => {
     const drops = v & ~POSITIVE;
     const negative = !(v & POSITIVE);
     if ((negative && (!SIGNED_DROPS.has(field) || drops === 0n)) || drops > MAX_DROPS)
-      return throwCodec("out_of_range", "XRP amount must be 0..10^17 drops", field);
+      return throwCodec("out_of_range", `XRP amount must be ${SIGNED_DROPS.has(field) ? "-10^17" : "0"}..10^17 drops`, field);
     return negative ? `-${drops}` : drops.toString();
   }
   const mantissa = v & MANTISSA_MASK;

@@ -3,7 +3,7 @@ import { bytesToHex, hexToBytes, sha512Half } from "xrp-dev/crypto";
 import { entropyFromPrf, signingRefusal, toSecretNumbers, Wallet, type Algorithm } from "./effect.js";
 import { focused } from "./focus.js";
 import { derivationLabel, type PrfDerivation } from "./prf.js";
-import { autofill, NETWORK_ID_REQUIRED_ABOVE, submit, type PromiseRpcClient, type RpcClient } from "xrp-dev/effect/client";
+import { autofill, NETWORK_PRESETS, submit, type PromiseRpcClient, type RpcClient } from "xrp-dev/effect/client";
 import { decode, type Definitions, type TxJson } from "xrp-dev/effect/codec";
 import { Effect } from "effect";
 import type { SubmittableTransaction } from "xrpl";
@@ -52,9 +52,9 @@ export interface PasskeyAdapterOptions {
   algorithm?: Algorithm;
   /** Derivation inputs; the default is this package's v1 scheme. Set it to open an account another app derived. An account restored after a reload must have been connected with the same inputs. */
   derivation?: PrfDerivation;
-  /** Codec tables of the ledger: the XRPL's when omitted. With a Xahau `networkId` (above 1024) pass `XAHAU_DEFINITIONS`; a missing or mismatched pair is refused at construction. */
+  /** Codec tables of the ledger: the XRPL's when omitted. With Xahau's `networkId` (21337, 21338) pass `XAHAU_DEFINITIONS`; a pair that contradicts a known network is refused at construction. */
   definitions?: Definitions;
-  /** The ledger's NetworkID (`NetworkPreset.networkId`). Above 1024 (Xahau) it is added to every transaction. */
+  /** The ledger's NetworkID (`NetworkPreset.networkId`). Above 1024 (Xahau, or a custom network) it is added to every transaction. */
   networkId?: number;
 }
 
@@ -92,18 +92,21 @@ const signedResult = (signed: TxJson) => {
 };
 
 /**
- * Xahau's NetworkIDs are above 1024, the same rule `autofill` uses to add NetworkID; its codec tables are the ones that know
- * `Hooks`. A mismatch is refused rather than filled in: importing `XAHAU_DEFINITIONS` here would add its 33 KB to every
- * XRPL app's passkey bundle.
+ * Xahau's codec tables are the ones that know `Hooks`. The ledger family is known only for the networks of
+ * `NETWORK_PRESETS`: an id above 1024 also names a custom XRPL network (it then needs NetworkID, nothing more), so an
+ * unknown id takes the tables it is given. A mismatch is refused rather than filled in: importing `XAHAU_DEFINITIONS` here
+ * would add its 33 KB to every XRPL app's passkey bundle.
  */
-const checkDefinitions = ({ networkId, definitions }: PasskeyAdapterOptions): Definitions | undefined => {
+const checkDefinitions = ({ networkId, definitions }: PasskeyAdapterOptions): void => {
   const xahauTables = definitions?.fieldByName.has("Hooks") ?? false;
   if (networkId === undefined) {
     // Without a networkId `autofill` adds no NetworkID, and Xahau refuses a transaction without one.
     if (xahauTables) throw new PasskeyError("`definitions` are Xahau's but no `networkId` is set; pass Xahau's networkId (`NetworkPreset.networkId`)");
-    return definitions;
+    return;
   }
-  const xahauNetwork = networkId > NETWORK_ID_REQUIRED_ABOVE;
+  const known = Object.values(NETWORK_PRESETS).find((preset) => preset.networkId === networkId);
+  if (known === undefined) return;
+  const xahauNetwork = known.protocol === "xahau";
   if (xahauNetwork !== xahauTables) {
     throw new PasskeyError(
       xahauNetwork
@@ -111,7 +114,6 @@ const checkDefinitions = ({ networkId, definitions }: PasskeyAdapterOptions): De
         : `networkId ${networkId} is the XRPL's but \`definitions\` are Xahau's; pass matching ones or omit \`definitions\``,
     );
   }
-  return definitions;
 };
 
 const credentialsOf = (opts: { credentials?: Credentials }) =>
@@ -166,7 +168,7 @@ const addressMatchesKey = (address: string, publicKey: string): boolean =>
 
 /**
  * Why the browser's own reason is appended: `NotAllowedError` covers a dismissed prompt, a timeout and a browser that
- * refused the call (no focus, no active tab). Naming only the first hid the others from the user and from bug reports.
+ * refused the call (no focus, no active tab).
  */
 const dismissed = (cause: unknown) => {
   const reason = isRecord(cause) ? cause.message : undefined;
@@ -280,13 +282,14 @@ export class PasskeyAdapter implements WalletAdapter {
   #credentialId: Uint8Array | undefined;
   readonly #opts: PasskeyAdapterOptions;
   readonly #algorithm: Algorithm;
-  readonly #derivation: string;
+  readonly #derivationFingerprint: string;
 
   constructor(opts: PasskeyAdapterOptions) {
-    const definitions = checkDefinitions(opts);
-    this.#opts = definitions ? { ...opts, definitions } : opts;
+    checkDefinitions(opts);
+    // A copy: a caller reusing the object for another adapter must not change this one's account or network.
+    this.#opts = { ...opts };
     this.#algorithm = opts.algorithm ?? "secp256k1";
-    this.#derivation = derivationFingerprint(opts.derivation);
+    this.#derivationFingerprint = derivationFingerprint(opts.derivation);
   }
 
   async isAvailable(): Promise<boolean> {
@@ -318,7 +321,7 @@ export class PasskeyAdapter implements WalletAdapter {
   serializeReconnectOptions(): ReconnectOptions | undefined {
     const publicKey = this.#account?.publicKey;
     if (!this.#account || !publicKey || !this.#credentialId) return undefined;
-    return { reconnect: true, address: this.#account.address, publicKey, credentialId: toBase64url(this.#credentialId), algorithm: this.#algorithm, derivation: this.#derivation };
+    return { reconnect: true, address: this.#account.address, publicKey, credentialId: toBase64url(this.#credentialId), algorithm: this.#algorithm, derivation: this.#derivationFingerprint };
   }
 
   #restore(stored: StoredAccount): AccountInfo {
@@ -327,8 +330,8 @@ export class PasskeyAdapter implements WalletAdapter {
       throw new PasskeyError("nothing to restore: no stored passkey account");
     }
     if (algorithm !== this.#algorithm) throw new PasskeyError(`the stored account uses ${String(algorithm)} but this adapter derives ${this.#algorithm}; create it with the same algorithm`);
-    // A session stored before the fingerprint existed has none; its next signature still refuses a different address.
-    if (derivation !== undefined && derivation !== this.#derivation) throw new PasskeyError("the stored account was derived with other `derivation` inputs than this adapter's; create it with the same derivation");
+    // A stored session without a fingerprint is accepted; its next signature still refuses a different address.
+    if (derivation !== undefined && derivation !== this.#derivationFingerprint) throw new PasskeyError("the stored account was derived with other `derivation` inputs than this adapter's; create it with the same derivation");
     if (this.#opts.credentialId && toBase64url(this.#opts.credentialId) !== credentialId) throw new PasskeyError("the stored account belongs to another passkey than this adapter's credentialId");
     if (!addressMatchesKey(address, publicKey)) throw new PasskeyError("the stored address is not the address of the stored public key");
     let id: Uint8Array;
@@ -388,7 +391,10 @@ export class PasskeyAdapter implements WalletAdapter {
       const why = cause instanceof Error ? cause.message : String(cause);
       throw new PasskeyError(`submit failed after signing (${why}); the transaction may still be applied: look up ${sent.hash} with the tx method before signing again`, { ...sent, cause });
     });
-    if (/^te[mfl]/.test(result.engine_result)) throw new PasskeyError(`${result.engine_result}: ${result.engine_result_message} (transaction ${sent.hash})`, sent);
+    if (result.engine_result.startsWith("tem")) throw new PasskeyError(`${result.engine_result}: ${result.engine_result_message} (transaction ${sent.hash})`, sent);
+    // Not final: a node may keep a `tef` or `tel` transaction and apply it later, so signing again could pay twice.
+    if (/^te[fl]/.test(result.engine_result))
+      throw new PasskeyError(`${result.engine_result}: ${result.engine_result_message}; the transaction may still be applied: look up ${sent.hash} with the tx method before signing again`, sent);
     return { ...signed, engine_result: result.engine_result, engine_result_message: result.engine_result_message };
   }
 

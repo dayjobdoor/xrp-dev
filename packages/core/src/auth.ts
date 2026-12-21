@@ -49,19 +49,23 @@ const openChallenge = async (
   secret: string,
   challenge: string,
   opts: { app: string; origin: string; now?: number },
-): Promise<{ nonce: string; expiresAt: number } | undefined> => {
+): Promise<{ nonce: string; expiresAtMs: number } | undefined> => {
   requireOrigin(opts.origin);
   if (typeof challenge !== "string" || challenge.length > MAX_CHALLENGE) return undefined;
   const parts = challenge.split(".");
   if (parts.length !== 3) return undefined;
-  const [issuedAt, nonce, mac] = parts as [string, string, string];
+  const [issuedAt = "", nonce = "", mac = ""] = parts;
   if (!/^\d{1,16}$/.test(issuedAt) || !/^[0-9A-F]{32}$/.test(nonce)) return undefined;
-  const age = (opts.now ?? Date.now()) - Number(issuedAt);
-  if (age < 0 || age > CHALLENGE_TTL_MS) return undefined;
+  const fresh = () => {
+    const age = (opts.now ?? Date.now()) - Number(issuedAt);
+    return age >= 0 && age <= CHALLENGE_TTL_MS;
+  };
+  if (!fresh()) return undefined;
   // `verify` compares in constant time, so a forged MAC learns nothing from how long the check takes.
   if (!/^[0-9A-F]{64}$/.test(mac) || !(await crypto.subtle.verify("HMAC", await challengeKey(secret), hexToBytes(mac), challengeInput(opts.app, opts.origin, issuedAt, nonce))))
     return undefined;
-  return { nonce, expiresAt: Number(issuedAt) + CHALLENGE_TTL_MS };
+  // Again after the await: a challenge that expired during it is not this server's to accept.
+  return fresh() ? { nonce, expiresAtMs: Number(issuedAt) + CHALLENGE_TTL_MS } : undefined;
 };
 
 export const isFreshChallenge = async (secret: string, challenge: string, opts: { app: string; origin: string; now?: number }): Promise<boolean> =>
@@ -200,7 +204,10 @@ export const verifyLogin = async (secret: string, p: VerifyLoginParams): Promise
       : verifyMessage({ message: loginMessage(scope), signature: p.signature, publicKey: p.publicKey });
   if (!address) return { code: "signature_invalid" };
   // Only after the signature: an unsigned request must not be able to spend someone else's challenge.
-  if (p.consumeChallenge && !(await p.consumeChallenge(opened.nonce, opened.expiresAt))) return { code: "challenge_used" };
+  if (p.consumeChallenge && !(await p.consumeChallenge(opened.nonce, opened.expiresAtMs))) return { code: "challenge_used" };
+  // A hook may drop a nonce once its challenge expired (the example above does): one that expired while the hook ran
+  // could then be accepted again, so it is refused here.
+  if (Date.now() > opened.expiresAtMs) return { code: "challenge_invalid" };
   return { address };
 };
 

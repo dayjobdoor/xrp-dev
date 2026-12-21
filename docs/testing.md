@@ -20,19 +20,21 @@ For workerd (P04), the test bundles a runner Worker with `bun build` and runs it
 
 DevDependencies only; none is a runtime dependency (P02 fails on one in a bundle).
 
-| Oracle | Version range | Used for |
-| --- | --- | --- |
-| `ripple-binary-codec` | `^2.11.1` | codec encode / decode, signing blobs, definitions |
-| `ripple-keypairs` | `^3.1.0` | seeds, keys, signatures |
-| `ripple-address-codec` | `^5.0.1` | addresses and X-addresses |
-| `@xrplf/secret-numbers` | `^3.0.0` | Secret Numbers |
-| `xrpl` | `^5.4.0` | multi-signing (W-W04), transaction hashes (W-K11), wallets in the auth, name and verify tests |
-| `xrpl-connect` | `1.1.0` | the real `WalletManager` around the passkey adapter (K05) |
-| `mppx` | `0.23.5` | the real MPP server and client beside the x402 gate and around `xrp-dev/mpp`; only the Stripe API is a stub |
-| `xrpl-mpp-sdk` | `0.1.0-beta.4` | the reference implementation of the MPP `xrpl` charge, with the mppx (0.9) and xrpl.js (4) it installs under itself: pays `xrp-dev/mpp/server` and is paid by `xrp-dev/mpp/client` |
-| `fast-check` | `^4.11.0` | property tests |
-| Wycheproof `ecdsa_secp256k1_sha256`, `ed25519` | vendored | W-E02 |
-| RFC 8032 section 7.1 | vendored | W-E01 |
+Versions are in the `devDependencies` of the package manifests (`xrpl-mpp-sdk` in the root one).
+
+| Oracle | Used for |
+| --- | --- |
+| `ripple-binary-codec` | codec encode / decode, signing blobs, definitions; it has no XChainBridge fields, so tests comparing with it skip those (W-K09, W-K11, W-K13) |
+| `ripple-keypairs` | seeds, keys, signatures |
+| `ripple-address-codec` | addresses and X-addresses |
+| `@xrplf/secret-numbers` | Secret Numbers |
+| `xrpl` | multi-signing (W-W04), transaction hashes (W-K11), wallets in the auth, name and verify tests |
+| `xrpl-connect` | the real `WalletManager` around the passkey adapter (K05) |
+| `mppx` | the real MPP server and client beside the x402 gate and around `xrp-dev/mpp`; only the Stripe API is a stub |
+| `xrpl-mpp-sdk` | the reference implementation of the MPP `xrpl` charge, with the mppx and xrpl.js it installs under itself: pays `xrp-dev/mpp/server` and is paid by `xrp-dev/mpp/client` |
+| `fast-check` | property tests |
+| Wycheproof `ecdsa_secp256k1_sha256`, `ed25519` (vendored) | W-E02 |
+| RFC 8032 section 7.1 (vendored) | W-E01 |
 
 Vendored vectors are in `packages/core/test/vectors/`; its `README.md` records the source commit and license of each file.
 
@@ -91,8 +93,8 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | W-K09 | serialization for signing | starts with `53545800`, no `TxnSignature`, matches the oracle |
 | W-K10 | serialization for multi-signing | starts with `534D5400`, ends with the signer's AccountID, matches the oracle |
 | W-K11 | transaction hash | matches xrpl.js's `hashes.hashSignedTx` on the fixtures |
-| W-K12 | the definitions snapshot is the pinned one | SHA-256 of `definitions.json`; every field, enum value and result code of the pinned ripple-binary-codec is in it, except the four fields the snapshot's node does not have (`notLiveOnOurNode` in the test) |
-| W-K13 | every serialized field type | a sample of each type per field in `definitions.json`, matching the oracle; fails when a type has no sample |
+| W-K12 | the definitions snapshot is the pinned one | SHA-256 of `definitions.json`; every field, enum value and result code of the pinned ripple-binary-codec is in it |
+| W-K13 | every serialized field type | a sample of each type per field in `definitions.json`, matching the oracle; fails when a type has no sample; fields the oracle lacks (XChainBridge) decode back to their samples |
 | W-K14 | Number | matches the oracle in encode and decode; rounding near 2^63, 10^18; invalid strings and short data are errors |
 | W-K15 | Int32 | matches the oracle including both ends; out of range, decimals, strings are errors |
 | W-K16 | MPT amounts and Issue | 0 to 2^63−1 matches the oracle; negatives, decimals, 2^63, extra keys, wrong-length IDs are errors; decode rejects a negative sign, extra flags, out-of-range values |
@@ -158,6 +160,6 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | `packages/core/test/auth.test.ts`, `name.test.ts` | sign-in challenge and login verification; name rules and server helpers |
 | `packages/core/test/xahau.test.ts` | Xahau definitions and `autofill` with them; encoding is checked by round trip only, with no blob from xahaud as a fixed vector |
 | `packages/x402/test/gate.test.ts` | the x402 gate: payment requirement, invoice binding, settlement |
-| `packages/x402/test/mpp.test.ts` | MPP beside x402: one 402 with both offers, a card paid through mppx, a forged credential refused, the card page for a browser, `chargeOnDelivery` offering x402 alone |
+| `packages/x402/test/mpp.test.ts` | MPP beside x402: one 402 with both offers, a card paid through mppx, a forged credential refused, the card page for a browser, `chargeOnDelivery` offering x402 alone, `no-store` and `Vary` on a handler's own `Response`, a receipt settled after the handler (or its 402, without the unpaid handler's headers), a method's management action answered without running the handler, with `no-store` and `Vary` |
 | `test/readme.test.ts` | each README example fenced `ts run` type-checks and runs with `test/snippet.ts` against `test/fake-rippled.ts` |
-| `test/mpp.test.ts` | the `xrpl` charge: pays and is paid by xrpl-mpp-sdk (pull and push); the server pays once for a credential sent twice, refuses a blob that does not match its challenge or whose signature does not verify before submitting it, takes a hash only for the payer's own payment bound to the challenge, in the exact currency code and validated after the challenge was issued, refuses a transaction already used for another challenge, refuses a hash the node does not know and takes it once the node does, keeps asking a busy node, refuses a `delivered_amount` below the challenge or another MPT issuance, takes a hash validated after an older challenge was issued, waits for the validated result after a provisional answer, reads API version 2 answers, reports a ledger failure without its raw result; the client refuses challenges outside its bounds, a node on another network and, in push mode, a challenge expiring within two ledgers, before signing, pays an MPT challenge and covers an issuer's transfer fee. `packages/mpp/test/method.test.ts`: exact decimal comparison, exponent notation included. The ledger is `test/fake-ledger.ts` behind a real HTTP and WebSocket port (Bun only) |
+| `test/mpp.test.ts` | the `xrpl` charge: pays and is paid by xrpl-mpp-sdk (pull and push); the server pays once for a credential sent twice, refuses a blob that does not match its challenge or whose signature does not verify before submitting it, takes a hash only for the payer's own payment bound to the challenge, in the exact currency code and validated after the challenge was issued, refuses a transaction already used for another challenge, refuses a hash the node does not know and takes it once the node does, keeps asking a busy node, refuses a `delivered_amount` below the challenge or another MPT issuance, takes a hash validated after an older challenge was issued, waits for the validated result after a provisional answer (`ter`, and `tel`, which a node may still apply), takes a `tem` answer as final with nothing applied, settles a blob the payer had already submitted itself (`tefALREADY`) or answered `tefPAST_SEQ`, checks the route and the expiry again at broadcast for a credential already validated, fails a blob past its `LastLedgerSequence` once the payer's Sequence is still unused and keeps waiting while it is spent, reads API version 2 answers, reports a ledger failure without its raw result, refuses a node on another network before anything is claimed or sent, refuses a blob without `LastLedgerSequence` before submitting it and a hash for a challenge whose `expires` is beyond `maxChallengeLifetime`, frees the challenge when the store fails on the transaction's claim, records the submission before the broadcast (a store failing there sends nothing), and settles a submitted blob whose wait ran out, once, when the same credential comes again; the client refuses challenges outside its bounds, a node on another network or, for testnet, one that does not name its network and, in push mode, a challenge expiring within two ledgers, before signing, pays an MPT challenge and covers an issuer's transfer fee (issued currency, and MPT between two holders, rounded up). `packages/mpp/test/method.test.ts`: exact decimal comparison, exponent notation included. The ledger is `test/fake-ledger.ts` behind a real HTTP and WebSocket port (Bun only) |

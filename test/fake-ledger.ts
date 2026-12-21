@@ -23,14 +23,17 @@ const RESERVE = 1_000_000n;
 export const createLedger = (accounts: Record<string, Partial<Account> & { balance: bigint }>) => {
   const state = new Map<string, Account>(Object.entries(accounts).map(([address, a]) => [address, { sequence: 1, ...a }]));
   const txs = new Map<string, Record_>();
+  /** MPT issuances by id, as `ledger_entry` answers them. */
+  const issuances = new Map<string, { Issuer: string; TransferFee?: number }>();
   /** Every blob `submit` received, in order, applied or not. */
   const submitted: Tx[] = [];
   let validated = 1000;
   /** When set, the next lookups of these hashes answer `txnNotFound` (a node that has not seen them yet). */
   const unseen = new Map<string, number>();
   /** The next this many `tx` lookups answer `tooBusy`; `provisional` replaces the next `submit`'s answer (still applied);
-   * `apiVersion` is what a request without `api_version` gets. */
-  const load: { busy: number; provisional?: string; apiVersion: 1 | 2; networkId?: number } = { busy: 0, apiVersion: 1, networkId: 1 };
+   * `rejected` is the next `submit`'s answer, with nothing applied (a `tem`); `apiVersion` is what a request without
+   * `api_version` gets; `autoClose` closes a ledger on every `ledger` request. */
+  const load: { busy: number; provisional?: string; rejected?: string; apiVersion: 1 | 2; networkId?: number; autoClose?: boolean } = { busy: 0, apiVersion: 1, networkId: 1 };
 
   const error = (error: string, error_message: string) => ({ error, error_message });
 
@@ -81,12 +84,17 @@ export const createLedger = (accounts: Record<string, Partial<Account> & { balan
       case "ledger_current":
         return { ledger_current_index: validated + 1 };
       case "ledger":
+        if (load.autoClose) validated += 1;
         return { ledger_index: validated, validated: true, ledger: { ledger_index: String(validated), close_time: 800_000_000 } };
       case "account_info": {
         const a = state.get(String(p.account));
         if (!a) return error("actNotFound", "Account not found.");
         const data = { Account: p.account, Balance: String(a.balance), Sequence: a.sequence, Flags: a.flags ?? 0, OwnerCount: 0, ...(a.transferRate ? { TransferRate: a.transferRate } : {}) };
         return { account_data: data, ledger_current_index: validated + 1, validated: false };
+      }
+      case "ledger_entry": {
+        const issuance = typeof p.mpt_issuance === "string" ? issuances.get(p.mpt_issuance) : undefined;
+        return issuance ? { node: { LedgerEntryType: "MPTokenIssuance", ...issuance }, validated: true } : error("entryNotFound", "Entry not found.");
       }
       case "account_lines":
         return state.has(String(p.account)) ? { account: p.account, lines: [] } : error("actNotFound", "Account not found.");
@@ -100,6 +108,11 @@ export const createLedger = (accounts: Record<string, Partial<Account> & { balan
         submitted.push(tx);
         if (!verifyTransaction(String(p.tx_blob))) return error("invalidTransaction", "fails local checks: Invalid signature.");
         const hash = hashTransaction(String(p.tx_blob));
+        if (load.rejected !== undefined) {
+          const engine_result = load.rejected;
+          load.rejected = undefined;
+          return { engine_result, engine_result_message: engine_result, tx_blob: p.tx_blob, tx_json: { ...tx, hash }, accepted: false, applied: false };
+        }
         const applied = apply(tx, hash);
         const engine_result = load.provisional ?? applied;
         load.provisional = undefined;
@@ -140,7 +153,7 @@ export const createLedger = (accounts: Record<string, Partial<Account> & { balan
   /** A transaction validated `age` ledgers ago, as if paid outside this test's flow. */
   const record = (tx: Tx, hash: string, age = 0, delivered = tx.Amount) => txs.set(hash.toUpperCase(), { tx, ledger: validated - age, result: "tesSUCCESS", delivered });
 
-  return { handle, jsonRpc, answer, record, state, submitted, txs, unseen, load };
+  return { handle, jsonRpc, answer, record, state, submitted, txs, unseen, load, issuances };
 };
 
 export type FakeLedger = ReturnType<typeof createLedger>;

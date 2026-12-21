@@ -250,6 +250,18 @@ describe("invoice binding", () => {
     expect(calls.verify).toBe(0);
   });
 
+  it("refuses a fractional x402Version or maxTimeoutSeconds instead of truncating it", async () => {
+    const { facilitator, calls } = stub();
+    const app = new Hono<Env>();
+    app.use("/r", gateFor(facilitator));
+    app.get("/r", (c) => c.text("ok"));
+    const version = JSON.parse(atob(await pay(app, "/r")));
+    const timeout = JSON.parse(atob(await pay(app, "/r")));
+    const sent = [b64({ ...version, x402Version: 2.9 }), b64({ ...timeout, accepted: { ...timeout.accepted, maxTimeoutSeconds: timeout.accepted.maxTimeoutSeconds + 0.5 } })];
+    for (const header of sent) expect((await app.request("/r", { headers: { [SIG]: header } })).status).toBe(400);
+    expect(calls.verify).toBe(0);
+  });
+
   it("an invoice id in the payload does not open another invoice's requirements", async () => {
     const { facilitator, calls } = stub();
     const app = new Hono<Env>();

@@ -10,8 +10,9 @@ for (const name of ["wallet", "mcp", "x402", "mpp"]) {
     console.log(`assemble: ${name} is not built, skipped (bun run build at the repo root builds all five)`);
     continue;
   }
-  await rm(new URL(`${name}/`, new URL("../dist/", import.meta.url)), { recursive: true, force: true });
-  await cp(new URL(`../../${name}/dist/`, import.meta.url), new URL(`../dist/${name}/`, import.meta.url), { recursive: true });
+  const target = new URL(`../dist/${name}/`, import.meta.url);
+  await rm(target, { recursive: true, force: true });
+  await cp(new URL(`../../${name}/dist/`, import.meta.url), target, { recursive: true });
 }
 // The one changelog lives at the repo root; the tarball carries a copy (gitignored, regenerated on every build).
 await copyFile(new URL("../../../CHANGELOG.md", import.meta.url), new URL("../CHANGELOG.md", import.meta.url));
