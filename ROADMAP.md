@@ -13,7 +13,7 @@ Gaps found by reading one consuming app against `0.1.0-alpha.7`. The app works a
 | 10 | No Ripple-epoch helpers | none | Own `rippleTime` (~20 call sites) | `toRippleTime`/`fromRippleTime` | ~15 lines |
 | 11 | PRF evaluation is internal, and Secret Numbers parsing is reachable only through `Wallet.fromSecretNumbers` | `prfExtension` and `PasskeyAdapter` in `packages/wallet/src/passkey.ts`; `fromSecretNumbers` in `packages/wallet/src/secretNumbers.ts` (only `toSecretNumbers` and `Wallet.fromSecretNumbers` are public) | Repeating the WebAuthn PRF call and the Secret Numbers parsing | Export `evaluatePrf(credentialId, derivation)` and `fromSecretNumbers(input)` | ~10 lines each |
 
-In `0.1.0-beta.6`: #1 (`ClientError.code`, rippled's `error` or a `tem` `engine_result`) and #4 (`submitAndWait` waits on a `tel` or `tef` answer and rejects at once only on `tem`; `PasskeyAdapter.signAndSubmit` still throws on them, saying to look the hash up before signing again).
+In `0.1.0-beta.6`: #10's drops helpers (`xrpToDrops`, `dropsToXrp` in `xrp-dev/codec`), #1 (`ClientError.code`, rippled's `error` or a `tem` `engine_result`) and #4 (`submitAndWait` waits on a `tel` or `tef` answer and rejects at once only on `tem`; `PasskeyAdapter.signAndSubmit` still throws on them, saying to look the hash up before signing again).
 
 In `0.1.0-beta.2`: #2, `createRpcClient` sends `redirect: "manual"` instead of `"error"`, and a WebSocket client kept in module scope on Workers opens a socket per request instead of failing.
 
