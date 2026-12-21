@@ -100,6 +100,7 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | W-K16 | MPT amounts and Issue | 0 to 2^63−1 matches the oracle; negatives, decimals, 2^63, extra keys, wrong-length IDs are errors; decode rejects a negative sign, extra flags, out-of-range values |
 | W-K17 | hand-built transactions of the newer types | VaultCreate, VaultDeposit, LoanSet, MPTokenIssuanceCreate, MPT Payment, OfferCreate, Loan and Vault entries match the oracle |
 | W-K18 | `FeeAmountDelta` is a signed XRP delta | matches the oracle's `SignedAmount` |
+| W-K19 | `xrpToDrops` and `dropsToXrp` are exact | fixed values (past 2^53 drops); xrpl.js' `xrpToDrops` on random decimals, and `dropsToXrp` undoes it; an exponent or a part of a drop is an error, never rounded |
 | W-R01 | shape of the RPC request | a fake `fetch` receives a POST of `{ method, params: [params] }` |
 | W-R02 | errors inside a 200 response | `result.status = "error"` is `rippled_error` with rippled's `error` as `code`; a missing result is `no_result` |
 | W-R03 | deadline and body size | no response errors at `timeoutMs`; a body over the cap errors before it is read in full |

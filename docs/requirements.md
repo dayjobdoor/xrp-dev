@@ -8,7 +8,7 @@ One npm package, `xrp-dev`, built from five source packages: `packages/core` (pu
 
 | Import | Ships |
 | --- | --- |
-| `xrp-dev`, `/crypto`, `/address`, `/codec`, `/client` | hashing, secp256k1 / ed25519, classic and X-addresses, seed codecs, the binary codec, a JSON-RPC / WebSocket client. No key storage |
+| `xrp-dev`, `/crypto`, `/address`, `/codec`, `/client` | hashing, secp256k1 / ed25519, classic and X-addresses, seed codecs, the binary codec, exact XRP/drops conversion, a JSON-RPC / WebSocket client. No key storage |
 | `xrp-dev/effect`, `/effect/crypto`, `/effect/address`, `/effect/codec`, `/effect/client`, `/effect/wallet` | the same functions as Effects that fail with the same error classes |
 | `xrp-dev/xahau` | codec tables for Xahau and types for its transactions |
 | `xrp-dev/auth` | wallet sign-in with a server-issued challenge that the wallet signs |

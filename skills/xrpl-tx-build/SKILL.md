@@ -11,7 +11,7 @@ Flow: **build JSON → autofill → sign (user's side) → submit → confirm va
 
 - Never ask for, accept, or paste a seed, secret numbers or private key in the AI chat. Sign in the user's wallet, or in code the user runs locally. The agent only ever sees public data and signed blobs.
 - A submit step (your own submit endpoint or code) takes a **signed `tx_blob` only**. `xrp-dev/mcp` has no `submit`; its `prepare_*` tools return an unsigned `tx_json`. Nothing here signs or takes keys.
-- Amounts: XRP is a string of drops (`"1000000"` = 1 XRP). Issued currency is `{ currency, issuer, value }` with `value` a decimal string.
+- Amounts: XRP is a string of drops (`"1000000"` = 1 XRP); convert with `xrpToDrops("12.5")` and `dropsToXrp(drops)` from `xrp-dev/codec`, never with floats. Issued currency is `{ currency, issuer, value }` with `value` a decimal string.
 - `submit` returning `tesSUCCESS` only means "applied to the open ledger". It is final only after `tx` reports `validated: true`.
 
 Snippets below create the client with one line, `const client = createRpcClient({ url: ... })`. Keep that line as written (testnet URL); the test suite runs each snippet with `fetch` answered by an offline rippled (`test/fake-rippled.ts`), so a snippet must reach the node through `createRpcClient`, not a WebSocket.

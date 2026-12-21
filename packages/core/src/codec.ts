@@ -37,6 +37,27 @@ export const encodeForMultisigning = (json: TxJson, signerAccount: string, defs:
   return concatBytes(MULTISIGN, body, accountBytes(signerAccount, "signerAccount"));
 };
 
+const DROPS_PER_XRP = 1_000_000n;
+
+/** `"12.5"` → `"12500000"`, exactly. Throws `CodecError`: `bad_type` for anything but a plain decimal string (no exponent), `out_of_range` for a part of a drop (more than 6 decimals that are not 0). */
+export const xrpToDrops = (xrp: string): string => {
+  const [, sign, whole, decimals = ""] = /^(-?)(\d+)(?:\.(\d+))?$/.exec(xrp) ?? [];
+  if (whole === undefined) throw new CodecError({ reason: "bad_type", message: `XRP amount must be a decimal string, not ${JSON.stringify(xrp)}` });
+  const fraction = decimals.replace(/0+$/, "");
+  if (fraction.length > 6) throw new CodecError({ reason: "out_of_range", message: `XRP amount ${xrp} is not a whole number of drops (0.000001 XRP)` });
+  const drops = BigInt(whole) * DROPS_PER_XRP + BigInt(fraction.padEnd(6, "0"));
+  return `${sign && drops !== 0n ? "-" : ""}${drops}`;
+};
+
+/** `"12500000"` or `12500000n` → `"12.5"`, exactly. Throws `CodecError` (`bad_type`) for a string that is not an integer. */
+export const dropsToXrp = (drops: string | bigint): string => {
+  if (typeof drops !== "bigint" && !/^-?\d+$/.test(drops)) throw new CodecError({ reason: "bad_type", message: `drops must be an integer string, not ${JSON.stringify(drops)}` });
+  const n = BigInt(drops);
+  const abs = n < 0n ? -n : n;
+  const fraction = (abs % DROPS_PER_XRP).toString().padStart(6, "0").replace(/0+$/, "");
+  return `${n < 0n ? "-" : ""}${abs / DROPS_PER_XRP}${fraction && `.${fraction}`}`;
+};
+
 /** Transaction ID: sha512Half(`TXN\0` + signed blob). */
 export const hashTransaction = (blobHex: string): string => bytesToHex(sha512Half(concatBytes(TX_ID, hexBytes(blobHex, "blob"))));
 

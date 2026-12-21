@@ -6,8 +6,8 @@ import fc from "fast-check";
 import { decodeAccountID, encodeAccountID } from "ripple-address-codec";
 import * as oracle from "ripple-binary-codec";
 import { describe, expect, it } from "vite-plus/test";
-import { hashes } from "xrpl";
-import { decode, encode, encodeForMultisigning, encodeForSigning, hashTransaction, makeDefinitions, verifyTransaction, type TxJson } from "../src/effect/codec.js";
+import { hashes, xrpToDrops as oracleXrpToDrops } from "xrpl";
+import { decode, dropsToXrp, encode, encodeForMultisigning, encodeForSigning, hashTransaction, makeDefinitions, verifyTransaction, xrpToDrops, type TxJson } from "../src/effect/codec.js";
 import definitions from "../src/codec/definitions.json";
 import type { RawDefinitions } from "../src/codec/definitions.js";
 import { bytesToHex } from "../src/crypto/hex.js";
@@ -744,6 +744,49 @@ describe("W-K18 FeeAmountDelta is a signed XRP delta (oracle SignedAmount)", () 
     await fails(encode({ FeeAmountDelta: "-100000000000000001" }));
     const negativeZero = (await run(encode({ FeeAmountDelta: "0" }))).replace(/40(0{14})$/, "00$1");
     await fails(decode(negativeZero));
+  });
+});
+
+describe("W-K19 XRP and drops convert exactly", () => {
+  it.each([
+    ["12.5", "12500000"],
+    ["0.000001", "1"],
+    ["1.0000000", "1000000"],
+    ["100000000000", "100000000000000000"],
+    ["-1.5", "-1500000"],
+    ["-0", "0"],
+    ["0.1", "100000"],
+  ])("xrpToDrops(%s) is %s", async (xrp, drops) => {
+    expect(await run(xrpToDrops(xrp))).toBe(drops);
+  });
+
+  it.each<[string | bigint, string]>([
+    ["12500000", "12.5"],
+    [1n, "0.000001"],
+    ["1000000", "1"],
+    [-1500000n, "-1.5"],
+    ["0", "0"],
+    // Past 2^53 drops, where a number loses the last drop.
+    [9007199254740993n, "9007199254.740993"],
+  ])("dropsToXrp(%s) is %s", async (drops, xrp) => {
+    expect(await run(dropsToXrp(drops))).toBe(xrp);
+  });
+
+  it("matches xrpl.js' xrpToDrops, and dropsToXrp undoes it", async () => {
+    const decimal = fc.tuple(fc.bigInt({ min: 0n, max: 10n ** 11n }), fc.stringMatching(/^\d{0,6}$/)).map(([whole, frac]) => (frac === "" ? `${whole}` : `${whole}.${frac}`));
+    await fc.assert(
+      fc.asyncProperty(decimal, async (xrp) => {
+        const drops = await run(xrpToDrops(xrp));
+        expect(drops).toBe(oracleXrpToDrops(xrp));
+        expect(await run(xrpToDrops(await run(dropsToXrp(drops))))).toBe(drops);
+      }),
+    );
+  });
+
+  it("refuses what is not an exact decimal, rather than rounding", async () => {
+    expect((await fails(xrpToDrops("0.0000001"))).reason).toBe("out_of_range");
+    for (const bad of ["", "1e3", "1,5", " 1", "0x10", ".5", "NaN"]) expect((await fails(xrpToDrops(bad))).reason).toBe("bad_type");
+    for (const bad of ["1.5", "", "1e3", "-"]) expect((await fails(dropsToXrp(bad))).reason).toBe("bad_type");
   });
 });
 

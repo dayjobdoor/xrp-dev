@@ -14,6 +14,10 @@ export const decode = /* @__PURE__ */ fails(plain.decode);
 export const encodeForSigning = /* @__PURE__ */ fails(plain.encodeForSigning);
 /** `SMT\0` + signing fields with SigningPubKey emptied + the signer's AccountID. */
 export const encodeForMultisigning = /* @__PURE__ */ fails(plain.encodeForMultisigning);
+/** `"12.5"` → `"12500000"`, exactly; fails with `CodecError` for a non-decimal string or a part of a drop. */
+export const xrpToDrops = /* @__PURE__ */ fails(plain.xrpToDrops);
+/** `"12500000"` or `12500000n` → `"12.5"`, exactly; fails with `CodecError` for a string that is not an integer. */
+export const dropsToXrp = /* @__PURE__ */ fails(plain.dropsToXrp);
 /** Transaction ID: sha512Half(`TXN\0` + signed blob). */
 export const hashTransaction = /* @__PURE__ */ fails(plain.hashTransaction);
 /** True when the blob is signed the way rippled requires and every signature verifies; fails with `CodecError` if the blob does not decode. See `xrp-dev/codec`. */
