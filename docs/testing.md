@@ -158,7 +158,7 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | `packages/core/test/client-promise.test.ts`, `test/ws-client.test.ts` | the Promise client, `submitAndWait`, and the WebSocket client against a real socket (Bun only) |
 | `packages/core/test/verify.test.ts` | `verifyTransaction`, `signerMatchesAccount`, `publicKeyToAddress` |
 | `packages/core/test/auth.test.ts`, `name.test.ts` | sign-in challenge and login verification; name rules and server helpers |
-| `packages/core/test/xahau.test.ts` | Xahau definitions and `autofill` with them; encoding is checked by round trip only, with no blob from xahaud as a fixed vector |
+| `packages/core/test/xahau.test.ts` | Xahau definitions and `autofill` with them (refused without a network id, before any request); encoding is checked by round trip only, with no blob from xahaud as a fixed vector |
 | `packages/x402/test/gate.test.ts` | the x402 gate: payment requirement, invoice binding, settlement |
 | `packages/x402/test/mpp.test.ts` | MPP beside x402: one 402 with both offers, a card paid through mppx, a forged credential refused, the card page for a browser, `chargeOnDelivery` offering x402 alone, `no-store` and `Vary` on a handler's own `Response`, a receipt settled after the handler (or its 402, without the unpaid handler's headers), a method's management action answered without running the handler, with `no-store` and `Vary` |
 | `test/readme.test.ts` | each README example fenced `ts run` type-checks and runs with `test/snippet.ts` against `test/fake-rippled.ts` |

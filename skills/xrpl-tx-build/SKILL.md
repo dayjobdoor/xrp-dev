@@ -18,7 +18,7 @@ Snippets below create the client with one line, `const client = createRpcClient(
 
 ## 1. Build and autofill
 
-`autofill` fills only the missing `Fee`, `Sequence` and `LastLedgerSequence` (current ledger + 20).
+`autofill` fills only the missing `Fee`, `Sequence` and `LastLedgerSequence` (current ledger + 20). On Xahau pass `{ definitions: XAHAU_DEFINITIONS, networkId: NETWORK_PRESETS["xahau:mainnet"].networkId }` (`xahau:testnet` for the testnet): it adds `NetworkID`, which Xahau requires, and Xahau's tables without a `networkId` are refused with `bad_input`.
 
 ```ts
 import { autofill, createRpcClient } from "xrp-dev/client"

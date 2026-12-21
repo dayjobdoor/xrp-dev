@@ -384,6 +384,8 @@ const asObject = (method: string) => (v: unknown): Effect.Effect<Record<string, 
  * whether the caller or the node supplied it, so a hostile node can burn at most the cap.
  * With `definitions` (a ledger whose fee depends on the transaction, e.g. Xahau hooks) the fee is asked for this very
  * transaction (`fee` with `tx_blob`) and `base_fee` is used; `open_ledger_fee` only when the node omits it.
+ * Xahau's `definitions` without `networkId` (`NETWORK_PRESETS["xahau:mainnet"].networkId`) or a `NetworkID` on the
+ * transaction fail with `bad_input` before any request, since Xahau refuses a transaction without one.
  */
 export const autofill = (
   client: RpcClient | PromiseRpcClient,
@@ -394,6 +396,10 @@ export const autofill = (
     const rpc = toEffectClient(client);
     const maxFeeDrops = opts.maxFeeDrops ?? DEFAULT_MAX_FEE_DROPS;
     const out: TxJson = { ...tx };
+    // Not read from the node (`server_info`'s network_id): NetworkID is what stops a signature from being replayed on
+    // another network, so it comes from the caller, never from the node it is sent to.
+    if (opts.networkId === undefined && out.NetworkID === undefined && opts.definitions?.fieldByName.has("Hooks"))
+      return yield* Effect.fail(err("bad_input", "autofill: `definitions` are Xahau's but no `networkId` is set; pass the network's id (`NETWORK_PRESETS[key].networkId`)"));
     if (opts.networkId !== undefined && opts.networkId > NETWORK_ID_REQUIRED_ABOVE && out.NetworkID === undefined) out.NetworkID = opts.networkId;
     const needFee = out.Fee === undefined;
     const needLastLedger = out.LastLedgerSequence === undefined;

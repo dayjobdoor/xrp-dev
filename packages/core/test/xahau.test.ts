@@ -63,10 +63,19 @@ describe("autofill", () => {
     expect((await run(autofill(client, { ...payment, NetworkID: 7 }, { networkId: 21338 }))).NetworkID).toBe(7);
   });
 
+  it("refuses Xahau's tables without a network id before asking the node, since Xahau refuses a transaction without NetworkID", async () => {
+    const { client, asked } = node({ base_fee: "34" });
+    await expect(run(autofill(client, payment, { definitions: XAHAU_DEFINITIONS }))).rejects.toMatchObject({ _tag: "ClientError", reason: "bad_input" });
+    expect(asked).toEqual([]);
+    expect((await run(autofill(client, { ...payment, NetworkID: 21337 }, { definitions: XAHAU_DEFINITIONS }))).NetworkID).toBe(21337);
+    // A network whose id is at or below 1024 (a standalone node) says so with its id and carries no NetworkID.
+    expect((await run(autofill(client, payment, { definitions: XAHAU_DEFINITIONS, networkId: 0 }))).NetworkID).toBeUndefined();
+  });
+
   it("with definitions asks for the fee of this transaction and uses base_fee", async () => {
     const { client, asked } = node({ base_fee: "34", open_ledger_fee: "10" });
     const { Sequence: _omit, ...unsequenced } = payment;
-    const out = await run(autofill(client, unsequenced, { definitions: XAHAU_DEFINITIONS }));
+    const out = await run(autofill(client, unsequenced, { definitions: XAHAU_DEFINITIONS, networkId: NETWORK_PRESETS["xahau:testnet"].networkId }));
     expect(out.Fee).toBe("34");
     // xahaud rejects a probe without Sequence and Fee (invalidTransaction), so the blob must carry placeholders.
     const probe = await run(decode((asked[0]!.params as { tx_blob: string }).tx_blob, XAHAU_DEFINITIONS));

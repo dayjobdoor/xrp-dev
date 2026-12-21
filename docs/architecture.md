@@ -47,7 +47,7 @@ A package reaches another through its public name (`xrp-dev/*`), never through i
 - `packages/core/src/effect/client.ts` is the JSON-RPC and WebSocket client (timeouts, interruption, socket bookkeeping). `src/client.ts` wraps it with `Effect.runPromise` for the Promise API (`Client`, `{ signal, timeoutMs }`); `submitAndWait` exists only there, written as Promise code over the Promise `RpcClient` of `src/client.ts` (the Effect one in `effect/client.ts` has the same name).
 - `toEffectClient` turns a Promise client or an Effect client into the Effect one; `PasskeyAdapter`, `xrp-dev/mcp` and the Effect `autofill` / `submit` accept either.
 - `xrp-dev/passkey` and the MCP tools are written in Effect and use the `xrp-dev/effect/*` entries.
-- The client defaults to a 10 second deadline (`timeoutMs`) and a 5 MiB response cap (`maxBodyBytes`), and an error inside a 200 response becomes a typed `ClientError`. `autofill` fills only missing fields, sets LastLedgerSequence to the current ledger + 20, and fails when the fee exceeds `maxFeeDrops` (default 100000 drops). `submit` accepts only signed blobs.
+- The client defaults to a 10 second deadline (`timeoutMs`) and a 5 MiB response cap (`maxBodyBytes`), and an error inside a 200 response becomes a typed `ClientError`. `autofill` fills only missing fields, sets LastLedgerSequence to the current ledger + 20, and fails when the fee exceeds `maxFeeDrops` (default 100000 drops). It adds `NetworkID` from the caller's `networkId` above 1024, never from the node (NetworkID is the replay protection between networks), and fails with `bad_input` for Xahau's tables without one. `submit` accepts only signed blobs.
 
 ### Build and dist
 

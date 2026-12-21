@@ -47,6 +47,8 @@ export const createWsClient = (opts: Parameters<typeof fx.createWsClient>[0]): R
  * Fee above `maxFeeDrops` (default 100000 drops = 0.1 XRP) rejects with `ClientError` (`fee_too_high`) rather than clamps,
  * whether the caller or the node supplied it, so a hostile node can burn at most the cap. With `definitions` the fee is asked
  * for this very transaction (`fee` with `tx_blob`). It makes up to three requests; `timeoutMs` bounds all of them together.
+ * Xahau's `definitions` without `networkId` (`NETWORK_PRESETS["xahau:mainnet"].networkId`) or a `NetworkID` on the
+ * transaction reject with `bad_input` before any request, since Xahau refuses a transaction without one.
  */
 export const autofill = (client: RpcClient, tx: TxJson, opts: NonNullable<Parameters<typeof fx.autofill>[2]> & CallOptions = {}): Promise<TxJson> =>
   run(fx.autofill(client, tx, opts), opts);
