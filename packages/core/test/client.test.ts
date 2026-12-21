@@ -43,8 +43,9 @@ describe("rpc client", () => {
     expect(await reason(mk(() => json({})))).toBe("no_result");
     expect(await reason(mk(() => json({ result: "str" })))).toBe("no_result");
     expect(await reason(mk(() => json(null)))).toBe("no_result");
-    const e = await run(mk(() => json({ result: { status: "error", error: "e", error_message: "Account not found." } })).request("account_info"));
-    expect(e.message).toBe("account_info: Account not found.");
+    const e = await run(mk(() => json({ result: { status: "error", error: "actNotFound", error_message: "Account not found." } })).request("account_info"));
+    expect(e).toMatchObject({ reason: "rippled_error", code: "actNotFound", message: "account_info: Account not found." });
+    expect((await run(mk(() => json({}, { status: 503 })).request("m"))).code).toBeUndefined();
   });
 
   it("W-R03 times out via AbortSignal", async () => {
@@ -150,7 +151,7 @@ describe("ws client", () => {
     const p = run(c.request("a"));
     await tick();
     FakeWS.last.emit("message", { data: JSON.stringify({ id: FakeWS.last.sent[0].id, status: "error", error: "bad", error_message: "Bad." }) });
-    expect(await p).toMatchObject({ reason: "rippled_error", message: "a: Bad." });
+    expect(await p).toMatchObject({ reason: "rippled_error", code: "bad", message: "a: Bad." });
   });
 
   it("W-R04 close fails pending as closed", async () => {

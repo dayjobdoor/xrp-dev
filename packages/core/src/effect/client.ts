@@ -126,7 +126,7 @@ const unwrap = (method: string, result: unknown, outer?: Record<string, unknown>
 };
 
 const throwRippled = (method: string, r: Record<string, unknown>): never => {
-  throw err("rippled_error", `${method}: ${String(r.error_message ?? r.error)}`);
+  throw new ClientError({ reason: "rippled_error", message: `${method}: ${String(r.error_message ?? r.error)}`, ...(typeof r.error === "string" && { code: r.error }) });
 };
 
 const asClientError = (e: unknown, signal?: AbortSignal): ClientError =>

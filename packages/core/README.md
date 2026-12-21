@@ -66,7 +66,8 @@ try {
   const result = await client.submitAndWait(wallet.sign(filled).tx_blob);
   console.log(result.transaction_result); // "tesSUCCESS", or a "tec…" code: applied, but it failed
 } catch (e) {
-  if (e instanceof ClientError) console.error(e.reason); // "http", "timeout", "rippled_error", "rejected", "expired", "aborted", ...
+  // reason: "http", "timeout", "rippled_error", "rejected", "expired", "aborted", ...; code: rippled's own ("actNotFound", "temBAD_FEE"), when the node sent one
+  if (e instanceof ClientError) console.error(e.reason, e.code);
 }
 await client.disconnect();
 ```

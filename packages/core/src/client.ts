@@ -236,7 +236,7 @@ export const submitAndWait = async (client: RpcClient, txBlob: string, options: 
   };
 
   const sent = await submit(client, txBlob, { ...withSignal(signal), timeoutMs });
-  if (sent.engine_result.startsWith("tem")) throw new ClientError({ reason: "rejected", message: `${sent.engine_result}: ${sent.engine_result_message}` });
+  if (sent.engine_result.startsWith("tem")) throw new ClientError({ reason: "rejected", message: `${sent.engine_result}: ${sent.engine_result_message}`, code: sent.engine_result });
   const trackable = typeof account === "string" && (typeof ticket === "number" || typeof sequence === "number");
   let checkedAt: number | undefined;
   for (;;) {

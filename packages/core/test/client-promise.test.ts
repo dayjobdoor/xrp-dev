@@ -115,7 +115,7 @@ describe("submitAndWait", () => {
 
   it("temBAD_FEE is rejected at once, without polling: a malformed transaction never applies", async () => {
     const { client, calls } = node({ submit: { engine_result: "temBAD_FEE", engine_result_message: "no" } });
-    expect(await reasonOf(submitAndWait(client, signedBlob(), fast))).toBe("rejected");
+    expect(await submitAndWait(client, signedBlob(), fast).catch((e: unknown) => e)).toMatchObject({ reason: "rejected", code: "temBAD_FEE" });
     expect(calls).toEqual(["submit"]);
   });
 

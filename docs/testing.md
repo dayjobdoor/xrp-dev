@@ -101,7 +101,7 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | W-K17 | hand-built transactions of the newer types | VaultCreate, VaultDeposit, LoanSet, MPTokenIssuanceCreate, MPT Payment, OfferCreate, Loan and Vault entries match the oracle |
 | W-K18 | `FeeAmountDelta` is a signed XRP delta | matches the oracle's `SignedAmount` |
 | W-R01 | shape of the RPC request | a fake `fetch` receives a POST of `{ method, params: [params] }` |
-| W-R02 | errors inside a 200 response | `result.status = "error"` is `rippled_error`; a missing result is `no_result` |
+| W-R02 | errors inside a 200 response | `result.status = "error"` is `rippled_error` with rippled's `error` as `code`; a missing result is `no_result` |
 | W-R03 | deadline and body size | no response errors at `timeoutMs`; a body over the cap errors before it is read in full |
 | W-R04 | WebSocket request matching | out-of-order replies are matched by id; a disconnect errors every pending request |
 | W-R05 | `autofill` | with a fake client: Fee from the node, Sequence from `account_info`, LastLedgerSequence from the current ledger; fields already set are kept |

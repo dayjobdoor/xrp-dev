@@ -41,9 +41,12 @@ export class CodecError extends Error {
 export class ClientError extends Error {
   readonly _tag = "ClientError";
   readonly reason: ClientReason;
-  constructor(p: { reason: ClientReason; message: string; cause?: unknown }) {
+  /** The node's own code, for matching without its English text: rippled's `error` (`actNotFound`) for `rippled_error`, the `engine_result` (`temBAD_FEE`) for a `rejected` submit. */
+  readonly code?: string;
+  constructor(p: { reason: ClientReason; message: string; code?: string; cause?: unknown }) {
     super(p.message, p.cause === undefined ? undefined : { cause: p.cause });
     this.name = "ClientError";
     this.reason = p.reason;
+    if (p.code !== undefined) this.code = p.code;
   }
 }
