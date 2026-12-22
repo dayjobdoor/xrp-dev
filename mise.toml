@@ -1,6 +1,6 @@
 [tools]
 node = "lts"
-bun = "1.4"
+bun = "1.5"
 
 # Overrides a global `lockfile_platforms`, which would rewrite mise.lock down to the listed platforms on every install.
 [settings]

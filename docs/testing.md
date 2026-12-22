@@ -12,7 +12,7 @@ Which test proves which requirement, and the fixed vectors and oracles the tests
 | M | the MCP registry and stdio server | `packages/mcp/test/registry.test.ts`, `stdio.test.ts` | `vp test` |
 | S | the skills' frontmatter and code blocks | `test/skills.test.ts` | `bun test` |
 
-`bun run test` runs `vp test` in every package; `bun run test:bun` runs core, wallet and the root `test/` under Bun (Bun 1.4). Package tests import `vite-plus/test` so one file runs under both; the root `test/` files import `bun:test` and run under Bun only. Tests reach `xrp-dev/*` through `packages/core/dist`, built first by both scripts.
+`bun run test` runs `vp test` in every package; `bun run test:bun` runs core, wallet and the root `test/` under Bun (Bun 1.5). Package tests import `vite-plus/test` so one file runs under both; the root `test/` files import `bun:test` and run under Bun only. Tests reach `xrp-dev/*` through `packages/core/dist`, built first by both scripts.
 
 For workerd (P04), the test bundles a runner Worker with `bun build` and runs it with `workerd serve` (`packages/core/test/workerd.ts`, default compatibility flags), passing it the fixed vectors and expected values produced on the host from xrpl.js's libraries (and, for the wallet's PRF path, from Node's `hkdfSync`); it expects 0 failures. The Worker's outbound fetches go to a stand-in node in the same workerd, so the runner also checks that `createRpcClient` sends a request and does not follow a 3xx.
 
