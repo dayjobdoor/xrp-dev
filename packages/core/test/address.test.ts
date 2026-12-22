@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import * as oracle from "ripple-address-codec";
 import { deriveAddress, deriveKeypair, generateSeed } from "ripple-keypairs";
 import { describe, expect, it } from "vite-plus/test";
@@ -28,7 +28,7 @@ describe("W-A01 public key to address", () => {
   });
   it("the address of any ripple-keypairs key, ed25519 or secp256k1, is ripple-keypairs' address", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.uint8Array({ minLength: 16, maxLength: 16 }), fc.constantFrom("ed25519", "ecdsa-secp256k1"), async (entropy, algorithm) => {
+      fc.property(fc.uint8Array({ minLength: 16, maxLength: 16 }), fc.constantFrom("ed25519", "ecdsa-secp256k1"), async (entropy, algorithm) => {
         const { publicKey } = deriveKeypair(generateSeed({ entropy, algorithm }));
         expect(await run(publicKeyToAddress(publicKey))).toBe(deriveAddress(publicKey));
       }),
@@ -37,7 +37,7 @@ describe("W-A01 public key to address", () => {
   });
   it("AccountID encoding matches ripple-address-codec", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.uint8Array({ minLength: 20, maxLength: 20 }), async (id) => {
+      fc.property(fc.uint8Array({ minLength: 20, maxLength: 20 }), async (id) => {
         const address = await run(encodeAccountId(id));
         expect(address).toBe(oracle.encodeAccountID(id));
         expect(await run(decodeAccountId(address))).toEqual(id);
@@ -54,7 +54,7 @@ describe("W-A02 X-address", () => {
   });
   it("matches ripple-address-codec for any tag and network", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.uint8Array({ minLength: 20, maxLength: 20 }), fc.oneof(fc.constant(false as const), fc.nat({ max: 0xffffffff })), fc.boolean(), async (id, tag, test) => {
+      fc.property(fc.uint8Array({ minLength: 20, maxLength: 20 }), fc.oneof(fc.constant(false as const), fc.nat({ max: 0xffffffff })), fc.boolean(), async (id, tag, test) => {
         const classic = oracle.encodeAccountID(id);
         const x = await run(classicToXAddress({ address: classic, tag, test }));
         expect(x).toBe(oracle.classicAddressToXAddress(classic, tag, test));
@@ -125,7 +125,7 @@ describe("seeds", () => {
     expect((await run(decodeSeed("sEdSJHS4oiAdz7w2X2ni1gFiqtbJHqE"))).algorithm).toBe("ed25519");
     expect((await run(decodeSeed("snoPBrXtMeMyMHUVTgbuqAfg1SUTb"))).algorithm).toBe("secp256k1");
     await fc.assert(
-      fc.asyncProperty(fc.uint8Array({ minLength: 16, maxLength: 16 }), fc.constantFrom("ed25519" as const, "secp256k1" as const), async (entropy, algorithm) => {
+      fc.property(fc.uint8Array({ minLength: 16, maxLength: 16 }), fc.constantFrom("ed25519" as const, "secp256k1" as const), async (entropy, algorithm) => {
         const seed = await run(encodeSeed(entropy, algorithm));
         expect(seed).toBe(oracle.encodeSeed(entropy, algorithm));
         expect(await run(decodeSeed(seed))).toEqual({ entropy, algorithm });

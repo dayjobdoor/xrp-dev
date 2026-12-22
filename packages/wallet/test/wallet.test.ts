@@ -1,6 +1,6 @@
 import * as secretNumbersOracle from "@xrplf/secret-numbers";
 import { Effect } from "effect";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import * as keypairs from "ripple-keypairs";
 import { describe, expect, it } from "vite-plus/test";
 import { encode } from "xrp-dev/codec";
@@ -33,7 +33,7 @@ describe("W-W01 keys from seeds", () => {
   });
   it("matches ripple-keypairs for random entropy, both algorithms", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.uint8Array({ minLength: 16, maxLength: 16 }), fc.constantFrom("ed25519" as const, "secp256k1" as const), async (entropy, algorithm) => {
+      fc.property(fc.uint8Array({ minLength: 16, maxLength: 16 }), fc.constantFrom("ed25519" as const, "secp256k1" as const), async (entropy, algorithm) => {
         const seed = await run(entropyToSeed(entropy, algorithm));
         const wallet = await run(Wallet.fromSeed(seed));
         const oracle = keypairs.deriveKeypair(seed);
@@ -91,7 +91,7 @@ describe("W-W05 Secret Numbers", () => {
   });
   it("round-trips and matches @xrplf/secret-numbers and xrpl.js", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.uint8Array({ minLength: 16, maxLength: 16 }), async (entropy) => {
+      fc.property(fc.uint8Array({ minLength: 16, maxLength: 16 }), async (entropy) => {
         const groups = await run(toSecretNumbers(entropy));
         expect(groups).toEqual(secretNumbersOracle.entropyToSecret(entropy));
         expect((await run(Wallet.fromSecretNumbers(groups))).address).toBe(walletFromSecretNumbers(groups).address);

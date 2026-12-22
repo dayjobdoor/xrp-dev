@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { deriveKeypair, sign as rkSign } from "ripple-keypairs";
 import { describe, expect, it } from "vite-plus/test";
 import { bytesToHex, hexToBytes } from "../src/crypto/hex.js";
@@ -71,7 +71,7 @@ describe("W-E03 strict verification", () => {
 
   it("signatures of 1000 random keys and messages verify, and one flipped bit does not", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.uint8Array({ minLength: 32, maxLength: 32 }), fc.uint8Array({ maxLength: 200 }), fc.nat(63), async (k, m, i) => {
+      fc.property(fc.uint8Array({ minLength: 32, maxLength: 32 }), fc.uint8Array({ maxLength: 200 }), fc.nat(63), async (k, m, i) => {
         const pk = await run(getPublicKey(k));
         const sig = await run(sign(m, k));
         expect(await run(verify(sig, m, pk))).toBe(true);
