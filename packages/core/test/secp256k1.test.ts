@@ -1,6 +1,6 @@
 import { secp256k1 as noble } from "@noble/curves/secp256k1.js";
 import { Effect } from "effect";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { deriveKeypair, sign as rippleSign } from "ripple-keypairs";
 import { describe, expect, it } from "vite-plus/test";
 import { readFileSync } from "node:fs";
@@ -51,8 +51,8 @@ describe("addScalars", () => {
     expect(addScalars(to32(2n), to32(3n))).toEqual(to32(5n));
   });
 
-  it("is (a+b) mod n", () => {
-    fc.assert(
+  it("is (a+b) mod n", async () => {
+    await fc.assert(
       fc.property(priv, priv, (a, b) => {
         expect(big(addScalars(a, b))).toBe((big(a) + big(b)) % n);
       }),
@@ -121,7 +121,7 @@ describe("W-E03 rippled canonicality mutations", () => {
 describe("W-E04 determinism and low-S", { timeout: SLOW }, () => {
   it("same key and digest give the same low-S signature that verifies", async () => {
     await fc.assert(
-      fc.asyncProperty(priv, digest, async (k, d) => {
+      fc.property(priv, digest, async (k, d) => {
         const a = await run(sign(d, k));
         expect(await run(sign(d, k))).toEqual(a);
         expect(sOf(a) <= n / 2n).toBe(true);
@@ -133,7 +133,7 @@ describe("W-E04 determinism and low-S", { timeout: SLOW }, () => {
 
   it("a high-S variant of a valid signature verifies false", async () => {
     await fc.assert(
-      fc.asyncProperty(priv, digest, async (k, d) => {
+      fc.property(priv, digest, async (k, d) => {
         const pub = await run(getPublicKey(k));
         const sig = await run(sign(d, k));
         const high = withS(sig, n - sOf(sig));
@@ -235,7 +235,7 @@ describe("ripple-keypairs agreement", { timeout: SLOW }, () => {
 
   it("signatures equal ripple-keypairs sign over random messages", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.uint8Array({ maxLength: 200 }), async (msg) => {
+      fc.property(fc.uint8Array({ maxLength: 200 }), async (msg) => {
         const ours = bytesToHex(await run(sign(await run(sha512Half(msg)), k)));
         expect(ours).toBe(rippleSign(bytesToHex(msg), kp.privateKey));
       }),

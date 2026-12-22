@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
 import { base58CheckDecode, base58CheckEncode, base58Decode, base58Encode, bytesToHex, ripemd160, sha256, sha512, sha512Half } from "../src/effect/crypto.js";
 
@@ -34,7 +34,7 @@ describe("W-C02 RIPEMD-160", () => {
 describe("W-C03 base58", () => {
   it("round-trips and maps leading zero bytes to r", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.uint8Array({ maxLength: 64 }), async (b) => {
+      fc.property(fc.uint8Array({ maxLength: 64 }), async (b) => {
         const text = base58Encode(b);
         let zeros = 0;
         while (b[zeros] === 0) zeros++;

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { Effect } from "effect";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { decodeAccountID, encodeAccountID } from "ripple-address-codec";
 import * as oracle from "ripple-binary-codec";
 import { describe, expect, it } from "vite-plus/test";
@@ -197,7 +197,7 @@ const txs = fc.oneof(
 describe("W-K02 random transactions agree with ripple-binary-codec", () => {
   it("encode equals the oracle and decode equals the oracle's decode (3000 runs)", async () => {
     await fc.assert(
-      fc.asyncProperty(txs, async (generated) => {
+      fc.property(txs, async (generated) => {
         const json = JSON.parse(JSON.stringify(generated)) as TxJson; // fc.record makes null-prototype objects the oracle cannot stringify
         const mine = await run(encode(json));
         expect(mine).toBe(oracle.encode(json));
@@ -628,7 +628,7 @@ describe("W-K14 Number", () => {
   };
 
   it("any decimal string encodes like the oracle, and fails where the oracle throws (3000 runs)", async () => {
-    await fc.assert(fc.asyncProperty(wideNumber, matchesOracle), { numRuns: 3000 });
+    await fc.assert(fc.property(wideNumber, matchesOracle), { numRuns: 3000 });
   }, 120_000);
 
   it("canonical mantissas (|m| >= 10^17, or zero) decode like the oracle (3000 runs)", async () => {
@@ -639,7 +639,7 @@ describe("W-K14 Number", () => {
     );
     const exponents = fc.oneof(fc.integer({ min: -40, max: 20 }), fc.constantFrom(0, 32768, -32768));
     await fc.assert(
-      fc.asyncProperty(mantissas, exponents, async (mantissa, exponent) => {
+      fc.property(mantissas, exponents, async (mantissa, exponent) => {
         const blob = mantissa === 0n ? blobOf(0n, -(2 ** 31)) : blobOf(mantissa, exponent); // zero has one encoding
         expect(await run(decode(blob))).toEqual(oracle.decode(blob));
       }),
@@ -652,7 +652,7 @@ describe("W-K14 Number", () => {
     const mantissas = fc.oneof(fc.bigInt({ min: 10n ** 17n, max: 2n ** 63n - 1n }), fc.bigInt({ min: -(2n ** 63n) + 1n, max: -(10n ** 17n) }));
     const exponents = fc.oneof(fc.integer({ min: -40, max: 20 }), fc.integer({ min: -32768, max: 32768 }));
     await fc.assert(
-      fc.asyncProperty(mantissas, exponents, async (mantissa, exponent) => {
+      fc.property(mantissas, exponents, async (mantissa, exponent) => {
         const shown = (await run(decode(blobOf(mantissa, exponent)))).Number as string;
         expect(valueOf(shown)).toBe(valueOf(`${mantissa}e${exponent}`));
       }),
@@ -711,7 +711,7 @@ describe("W-K15 Int32", () => {
 
   it("encodes and decodes like the oracle (2000 runs)", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.oneof(int32, fc.constantFrom(-(2 ** 31), 2 ** 31 - 1, 0, -1, 1)), async (n) => {
+      fc.property(fc.oneof(int32, fc.constantFrom(-(2 ** 31), 2 ** 31 - 1, 0, -1, 1)), async (n) => {
         const mine = await run(encode(scale(n)));
         expect(mine).toBe(oracle.encode(scale(n)));
         expect(await run(decode(mine))).toEqual(scale(n));
@@ -775,7 +775,7 @@ describe("W-K19 XRP and drops convert exactly", () => {
   it("matches xrpl.js' xrpToDrops, and dropsToXrp undoes it", async () => {
     const decimal = fc.tuple(fc.bigInt({ min: 0n, max: 10n ** 11n }), fc.stringMatching(/^\d{0,6}$/)).map(([whole, frac]) => (frac === "" ? `${whole}` : `${whole}.${frac}`));
     await fc.assert(
-      fc.asyncProperty(decimal, async (xrp) => {
+      fc.property(decimal, async (xrp) => {
         const drops = await run(xrpToDrops(xrp));
         expect(drops).toBe(oracleXrpToDrops(xrp));
         expect(await run(xrpToDrops(await run(dropsToXrp(drops))))).toBe(drops);
