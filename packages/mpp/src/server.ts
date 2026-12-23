@@ -439,8 +439,8 @@ export const charge = (parameters: ChargeParameters) => {
       if (await claim(challengeKey, { usedAt: new Date().toISOString(), hash }, retentionMs, owner)) {
         held.push(challengeKey);
         // A transaction already used leaves the challenge itself unspent, so that is no `invalid-challenge`.
-        await claimTransaction();
         if (pull) {
+          await claimTransaction();
           await checkLastLedger(node, pull.tx.LastLedgerSequence, expiresMs);
           // Before the broadcast: once the blob may be in the node, this credential must be able to reach the ledger again
           // even if the store fails later. A refusal below releases the record with the claims.
@@ -451,6 +451,8 @@ export const charge = (parameters: ChargeParameters) => {
             submitted = false;
             throw refusal;
           }
+        } else if (isHeld(await store.get(txKey), Date.now())) {
+          throw alreadyPaid();
         }
       } else if (pull && (await submittedEarlier(challengeKey, txKey, hash))) {
         // The same credential again, after a wait that ended before the ledger did: the ledger answers it, not a resubmit.
@@ -463,6 +465,8 @@ export const charge = (parameters: ChargeParameters) => {
       if (!pull) await checkAge(node, settled.ledgerIndex, expiresMs);
       // Again against what the ledger recorded, which alone has `delivered_amount`.
       checkPayment(settled.tx, terms, settled.delivered);
+      // Hashes are public: claimed any earlier, one presented by a stranger would have its payer refused meanwhile.
+      if (!pull) await claimTransaction();
       if (!(await confirm(txKey, retentionMs))) throw alreadyPaid();
       return Receipt.from({
         method: "xrpl",

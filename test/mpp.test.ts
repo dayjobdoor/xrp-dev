@@ -287,6 +287,18 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     expect(detail).toContain("[REPLAY_DETECTED]");
   });
 
+  it("takes the payer's hash while a stranger presents the same hash for another challenge", async () => {
+    const { ledger, http } = node();
+    const { shop } = ourShop(http);
+    const strangers = Credential.deserialize(await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 })));
+    const payers = await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 }));
+    // The stranger's verification is still asking the node when the payer's starts.
+    ledger.load.busy = 1;
+    const [strange, paid] = await Promise.all([paidWith(shop, Credential.serialize(strangers)), paidWith(shop, payers)]);
+    expect((await problem(strange)).detail).toMatch(/\[(INVOICE_ID_MISMATCH|REPLAY_DETECTED)\]/);
+    expect(paid.status).toBe(200);
+  });
+
   it("asks again about a hash the node does not know yet, refuses it after three misses, and takes it once the node has it", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);
