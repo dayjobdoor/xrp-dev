@@ -3,13 +3,12 @@ import { bytesToHex, hexToBytes, sha512Half } from "xrp-dev/crypto";
 import { entropyFromPrf, signingRefusal, toSecretNumbers, Wallet, type Algorithm } from "./effect.js";
 import { focused } from "./focus.js";
 import { derivationLabel, type PrfDerivation } from "./prf.js";
+import { isRecord } from "./record.js";
 import { autofill, NETWORK_PRESETS, submit, type PromiseRpcClient, type RpcClient } from "xrp-dev/effect/client";
 import { decode, type Definitions, type TxJson } from "xrp-dev/effect/codec";
 import { Effect } from "effect";
 import type { SubmittableTransaction } from "xrpl";
 import type { AccountInfo, ConnectOptions, NetworkInfo, ReconnectOptions, SignedMessage, SignedTransaction, SubmittedTransaction, WalletAdapter, WalletCapabilities } from "xrpl-connect";
-
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The xrpl-connect types a consumer of this adapter needs. Type-only: no runtime dependency on xrpl-connect. */
 export type { AccountInfo, ConnectOptions, NetworkInfo, SignedMessage, SignedTransaction, SubmittedTransaction, WalletAdapter, WalletCapabilities } from "xrpl-connect";

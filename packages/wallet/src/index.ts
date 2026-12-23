@@ -13,6 +13,7 @@ import {
 } from "xrp-dev/codec";
 import { bytesToHex, concatBytes, CryptoError, ed25519, hexToBytes, secp256k1, sha512, sha512Half } from "xrp-dev/crypto";
 import { WalletError } from "./errors.js";
+import { isRecord } from "./record.js";
 import { fromSecretNumbers } from "./secretNumbers.js";
 import { derivationLabel } from "./prf.js";
 
@@ -299,8 +300,6 @@ const importInnerTypeCode = (blob: unknown): number | undefined => {
     return undefined;
   }
 };
-
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** A Batch is as dangerous as the worst transaction in it. rippled takes no Batch inside a Batch, so there is one level to look at. */
 const batchRefusal = (rawTransactions: unknown): string | undefined => {
