@@ -9,7 +9,7 @@ export const XAHAU_DEFINITIONS = makeDefinitions(xahauRaw);
 export const XAHAU_PROTOCOL = {
   definitionsSource: "https://xahau.network/",
   definitionsMethod: "server_definitions",
-  capturedOn: "2026-10-19",
+  capturedOn: "2026-12-23",
 } as const;
 
 // Transaction shapes for Xahau-only types, after xahau.js `models/transactions` (Flags as numbers: the codec takes numbers).
