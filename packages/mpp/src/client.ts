@@ -27,7 +27,10 @@ export interface ChargeParameters {
   mode?: "pull" | "push";
   /** Refuses a challenge whose recipient is not one of these. */
   expectedRecipient?: string | readonly string[];
-  /** Refuses a challenge for more than this, in the challenge's units (drops for XRP). */
+  /**
+   * Refuses a challenge for more than this, in the challenge's units (drops for XRP). It bounds the price, not the spend:
+   * a token issuer's transfer fee (up to 100 % for an issued currency, 50 % for an MPT) and the network fee come on top.
+   */
   maxAmount?: string;
   /** Refuses a challenge whose `currency` is not one of these strings (`"XRP"`, or the JSON a server sends). */
   allowedCurrencies?: readonly string[];

@@ -7,6 +7,7 @@
 - **Fixed (`xrp-dev/mpp/server`)**: a hash credential claims its transaction only after the ledger's record matched the challenge, so a stranger presenting a payer's public hash cannot have the payer refused with `[REPLAY_DETECTED]`.
 - **Fixed (`xrp-dev/codec`)**: a 3-character currency code may contain `<` and `>`, as the ledger allows. Such a code decodes to its 40-digit hex, like ripple-binary-codec's.
 - **Fixed (`autofill`)**: with `definitions`, a transaction whose `Fee` or `Sequence` key is set to `undefined` is sent to the node's `fee` with both fields filled, as when the keys are missing.
+- **Docs**: `maxAmount` of `xrp-dev/mpp/client` bounds the price; an issuer's transfer fee and the network fee come on top.
 
 ## 0.1.0-beta.6 (2026-12-22)
 

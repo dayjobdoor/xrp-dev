@@ -78,7 +78,7 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | W-E02 | invalid input is rejected | Wycheproof verdicts for secp256k1 and ed25519 |
 | W-E03 | known answers and rippled canonicality | pinned secp256k1 vector; mutated DER, out-of-range r / s, lengths outside 8 to 72, high-S all fail verification; small-order ed25519 key and S ≥ L fail |
 | W-E04 | shape of secp256k1 signatures | deterministic (RFC 6979), low-S; a high-S signature does not verify |
-| W-E05 | out-of-range keys | 0, a private key ≥ n, a point off the curve give `CryptoError` |
+| W-E05 | out-of-range keys | 0, a private key ≥ n give `CryptoError`; with a public key off the curve `verify` and `isValidPublicKey` answer `false` |
 | W-A01 | address from a public key | the genesis key; property test against ripple-keypairs' `deriveAddress` for random ed25519 and secp256k1 seeds |
 | W-A02 | X-address round trip | the fixed vectors; with and without tag, both networks; differential against ripple-address-codec |
 | W-A03 | invalid addresses are rejected | wrong length, characters outside the alphabet, checksum mismatch, a seed given as an address |

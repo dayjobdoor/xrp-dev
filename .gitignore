@@ -3,7 +3,6 @@ dist/
 .vitest/
 *.tsbuildinfo
 .skills-*/
-!bun.lock
 .env*
 *.pem
 *.key

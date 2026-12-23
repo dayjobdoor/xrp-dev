@@ -12,7 +12,7 @@ XRPL SDK for workerd, Bun, browsers and Node (`xrp-dev`: plain functions and Pro
 | [`skills`](skills) | Agent Skills for code that uses the package |
 
 ```sh
-mise install     # bun and node, pinned in mise.toml
+mise install     # bun and node, pinned in mise.lock
 bun install
 mise run check   # lint, typecheck, tests, bundle budgets, pack + consumer check
 ```

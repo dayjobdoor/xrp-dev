@@ -1,9 +1,9 @@
 import { defineConfig } from "vite-plus";
 
-// Pure-BigInt curve math: 5 s is too tight on a loaded machine or CI runner.
+// The property tests sign and verify thousands of times: 5 s is too tight on a loaded machine or CI runner.
 export default defineConfig({
   test: { include: ["test/**/*.test.ts"], testTimeout: 60_000 },
-  // One ESM file per subpath; definitions.json is inlined into the codec chunk.
+  // One ESM entry per subpath, with shared chunks between them; definitions.json is inlined into its chunk.
   pack: {
     entry: [
       "src/index.ts", "src/crypto.ts", "src/address.ts", "src/codec.ts", "src/client.ts", "src/auth.ts", "src/name.ts", "src/name-server.ts", "src/xahau.ts",
