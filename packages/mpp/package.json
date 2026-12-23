@@ -1,7 +1,7 @@
 {
   "name": "xrp-dev-mpp",
   "private": true,
-  "version": "0.1.0-beta.6",
+  "version": "0.1.0-beta.7",
   "description": "Source of xrp-dev/mpp/server and xrp-dev/mpp/client: the XRPL payment method (charge) for mppx. No xrpl.js.",
   "license": "MIT",
   "type": "module",

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0-beta.7 (unreleased)
+## 0.1.0-beta.7 (2026-12-23)
 
 - **Fixed (`xrp-dev/mpp/server`)**: a payment that may still settle is answered `500` (`internal-payment-error`), not `402` `[SUBMISSION_FAILED]`: a submitted blob not validated within `pollTimeout`, a hash the node does not know (was `[TX_NOT_FOUND]`), a hash for a challenge whose `expires` is beyond `maxChallengeLifetime` (was `[CHALLENGE_TOO_LONG]`), or a node whose answer lacks what the check needs. mppx's client answers that `402` by paying a fresh challenge, so a slow ledger, or a server's node that lacks a push client's payment, could charge the payer several times. Code that matched these codes must look at the status; the same credential sent again before the challenge's `expires` settles the payment.
 - **Security (`xrp-dev/mpp/server`)**: an earlier payment cannot be presented as a blob again. A blob is readable on the ledger, and one without an `InvoiceID` (or with an `invoiceId` a route uses for every challenge) bought a receipt about every 7 minutes. A blob without an `InvoiceID` whose Sequence or Ticket is spent is refused, and any blob validated longer than `maxChallengeLifetime` ago is `[PAYMENT_TOO_OLD]`. The clients of this package and of xrpl-mpp-sdk always set the `InvoiceID`.
