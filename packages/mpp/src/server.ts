@@ -400,13 +400,13 @@ export const charge = (parameters: ChargeParameters) => {
   /** Records that this verification's blob may reach the node, so the same credential may later ask the ledger about it. */
   const markSubmitted = (challengeKey: string, owner: string) =>
     store.update(challengeKey, (current): Store.Change<unknown, undefined> =>
-      isRecord(current) && current.owner === owner ? { op: "set", value: { ...current, submittedAt: Date.now() }, result: undefined } : { op: "noop", result: undefined },
+      isRecord(current) && current.owner === owner ? { op: "set", value: { ...current, submitted: true }, result: undefined } : { op: "noop", result: undefined },
     );
 
   /** When the challenge was answered with this very blob, which has not settled as far as the store knows; `undefined` if it was not. */
   const submittedEarlier = async (challengeKey: string, txKey: string, hash: string): Promise<number | undefined> => {
     const [answered, tx] = await Promise.all([store.get(challengeKey), store.get(txKey)]);
-    return isRecord(answered) && answered.hash === hash && typeof answered.submittedAt === "number" && isRecord(tx) && tx.status === "pending" ? answered.submittedAt : undefined;
+    return isRecord(answered) && answered.hash === hash && answered.submitted === true && isRecord(tx) && tx.status === "pending" ? Date.parse(String(answered.usedAt)) : undefined;
   };
 
   /** Submits a blob. Returns the refusal when nothing was applied; a lost answer throws, and the blob may be in the node. */
@@ -448,7 +448,8 @@ export const charge = (parameters: ChargeParameters) => {
     };
     try {
       await nodeOnNetwork(node);
-      if (await claim(challengeKey, { usedAt: new Date().toISOString(), hash }, retentionMs, owner)) {
+      const usedAt = new Date();
+      if (await claim(challengeKey, { usedAt: usedAt.toISOString(), hash }, retentionMs, owner)) {
         held.push(challengeKey);
         // A transaction already used leaves the challenge itself unspent, so that is no `invalid-challenge`.
         if (pull) {
@@ -456,7 +457,7 @@ export const charge = (parameters: ChargeParameters) => {
           await checkLastLedger(node, pull.tx.LastLedgerSequence, expiresMs);
           // Before the broadcast: once the blob may be in the node, this credential must be able to reach the ledger again
           // even if the store fails later. A refusal below releases the record with the claims.
-          paidBy = Date.now();
+          paidBy = usedAt.getTime();
           await markSubmitted(challengeKey, owner);
           submitted = true;
           const refusal = await submitBlob(node, pull);
