@@ -60,7 +60,7 @@ export const defineTool = <A, I, D = Deps>(def: {
     description: def.description,
     ...(def.outputSchema && { outputSchema: def.outputSchema }),
     // The cast: Effect types the JSON Schema document loosely; it is a JSON object by construction.
-    inputSchema: { ...(S.toJsonSchemaDocument(def.schema).schema as Record<string, unknown>), additionalProperties: false },
+    inputSchema: S.toJsonSchemaDocument(def.schema, { onExcessProperty: "error" }).schema as Record<string, unknown>,
     annotations: def.annotations ?? { readOnlyHint: true },
     validate: (input) => {
       const r = decodeArgs(input ?? {});

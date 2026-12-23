@@ -57,6 +57,17 @@ describe("registry", () => {
     for (const t of tools) expect(t.annotations.readOnlyHint, t.name).toBe(true);
   });
 
+  it("M05: the published schema closes a nested object, as the check does, and leaves a free-form one open", () => {
+    const schemaOf = (name: string) => tools.find((t) => t.name === name)!.inputSchema;
+    const amount = { currency: "USD", issuer: ISSUER, value: "1", isuer: "x" };
+    expect(tools.find((t) => t.name === "prepare_payment")!.validate({ account: ACCOUNT, destination: ISSUER, amount })).toHaveProperty("error");
+    expect(schemaOf("prepare_payment")).toMatchObject({
+      additionalProperties: false,
+      properties: { amount: { anyOf: expect.arrayContaining([expect.objectContaining({ type: "object", additionalProperties: false })]) } },
+    });
+    expect(schemaOf("encode")).not.toMatchObject({ properties: { tx_json: { additionalProperties: false } } });
+  });
+
   it("M03: no schema key names a seed, secret, private key, entropy or PRF", () => {
     for (const t of tools) expect(keysOf(t.inputSchema).filter((k) => /seed|secret|private|entropy|prf/i.test(k)), t.name).toEqual([]);
   });
