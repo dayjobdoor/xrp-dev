@@ -200,7 +200,11 @@ export class Wallet {
     }
   }
 
-  /** Signs a transaction. Multisign adds this wallet's entry to `Signers` instead of `TxnSignature`. Throws `WalletError`, or `CodecError` for a transaction the codec cannot serialize. */
+  /**
+   * Signs a transaction of this wallet's account, or one of another `Account` that names this wallet as its `Delegate`.
+   * Multisign adds this wallet's entry to `Signers` instead of `TxnSignature`. Throws `WalletError`, or `CodecError` for a
+   * transaction the codec cannot serialize.
+   */
   sign(tx: TxJson, opts: { multisign?: boolean; definitions?: Definitions } = {}): { tx_blob: string; hash: string } {
     return this.#withKey((privateKey) => {
       const snapshot: TxJson = { ...tx };
@@ -215,7 +219,7 @@ export class Wallet {
         return { tx_blob, hash: hashTransaction(tx_blob) };
       }
       const unsigned = refuseDangerous({ ...snapshot, SigningPubKey: this.publicKey }, opts.definitions);
-      if (unsigned.Account !== this.address) throw new WalletError({ reason: "bad_tx", message: "transaction Account is not this wallet's address" });
+      if ((unsigned.Delegate ?? unsigned.Account) !== this.address) throw new WalletError({ reason: "bad_tx", message: "the transaction's Delegate, or else its Account, is not this wallet's address" });
       const signature = signBytes({ data: encodeForSigning(unsigned, opts.definitions), privateKey, algorithm: this.algorithm });
       const tx_blob = encode({ ...unsigned, TxnSignature: bytesToHex(signature) }, opts.definitions);
       return { tx_blob, hash: hashTransaction(tx_blob) };

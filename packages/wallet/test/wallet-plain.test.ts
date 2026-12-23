@@ -172,6 +172,15 @@ describe("plain Wallet: synchronous, throws WalletError", () => {
     expect(reasonOf(() => wallet.sign(changingType(wallet.address, "SetRegularKey", "Payment")))).toBe("refused");
   });
 
+  it("signs another Account's transaction as its Delegate, and not its own when another account is the Delegate", () => {
+    const wallet = Wallet.fromSeed(SEED);
+    const Account = "rLNaPoKeeBjZe2qs6x52yVPZpZ8td4dc6w";
+    const { tx_blob } = wallet.sign({ ...payment(Account), Delegate: wallet.address });
+    expect(verifyTransaction(tx_blob)).toBe(true);
+    expect(decode(tx_blob)).toMatchObject({ Account, Delegate: wallet.address, SigningPubKey: wallet.publicKey });
+    expect(reasonOf(() => wallet.sign({ ...payment(wallet.address), Delegate: OTHER }))).toBe("bad_tx");
+  });
+
   it("multisign signs for another Account and adds this wallet's entry to Signers; the result is not signed again", () => {
     const wallet = Wallet.fromSeed(SEED);
     const { tx_blob } = wallet.sign({ ...payment(OTHER), Fee: "20" }, { multisign: true });
