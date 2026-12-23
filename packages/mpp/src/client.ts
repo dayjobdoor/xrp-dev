@@ -48,6 +48,16 @@ const MPT_FEE_UNIT = 100_000n;
 // An issued-currency amount holds at most 16 significant digits.
 const IOU_DIGITS = 16;
 
+/** Push mode sent the payment and lost the node's answer: it may still be applied, so look `hash` up with the `tx` method before paying again. */
+export class PaymentPendingError extends Error {
+  override name = "PaymentPendingError";
+  readonly hash: string;
+  constructor(hash: string, cause: unknown) {
+    super(`the payment ${hash} may still be applied (${cause instanceof Error ? cause.message : String(cause)}): look it up with the tx method before paying again`, { cause });
+    this.hash = hash;
+  }
+}
+
 const refuse = (detail: string) => new Error(`[CHALLENGE_REJECTED] ${detail}`);
 
 const hexUtf8 = (s: string) => bytesToHex(new TextEncoder().encode(s));
@@ -163,8 +173,7 @@ export const charge = (parameters: ChargeParameters) => {
         const sent = await submitAndWait(node, tx_blob).catch((cause: unknown) => {
           // The node refused it, or the ledger can no longer apply it: nothing was paid.
           if (cause instanceof ClientError && ["rippled_error", "rejected", "expired"].includes(cause.reason)) throw cause;
-          const why = cause instanceof Error ? cause.message : String(cause);
-          throw Object.assign(new Error(`the payment ${hash} may still be applied (${why}): look it up with the tx method before paying again`, { cause }), { hash });
+          throw new PaymentPendingError(hash, cause);
         });
         if (sent.transaction_result !== "tesSUCCESS") throw new Error(`the payment ${hash} failed on the ledger: ${sent.transaction_result}`);
         return Credential.serialize({ challenge, payload: { type: "hash", hash }, source: didFor(network, wallet.address) });

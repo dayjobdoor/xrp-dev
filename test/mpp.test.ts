@@ -9,7 +9,7 @@ import { Fetch } from "mppx/client";
 import { Mppx, Store } from "mppx/server";
 import { autofill, createRpcClient } from "xrp-dev/client";
 import { decode, encode, hashTransaction } from "xrp-dev/codec";
-import { charge as clientCharge, type ChargeParameters as ClientParameters } from "xrp-dev/mpp/client";
+import { charge as clientCharge, PaymentPendingError, type ChargeParameters as ClientParameters } from "xrp-dev/mpp/client";
 import { charge as serverCharge, didFor, invoiceIdFor, type ChargeParameters as ServerParameters } from "xrp-dev/mpp/server";
 import { entropyToSeed, Wallet } from "xrp-dev/wallet";
 import * as sdkClient from "xrpl-mpp-sdk/client";
@@ -391,23 +391,28 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
   it("names the payment when a push client loses the node's answer to its submit, and not when the node refused it", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);
-    let answer = () => new Response("bad gateway", { status: 502 });
+    let refuses = false;
     const flaky = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       fetch: async (request) => {
         const isSubmit = ((await request.clone().json()) as { method: string }).method === "submit";
+        if (isSubmit && refuses) return Response.json({ result: { status: "error", error: "invalidTransaction" } });
         const response = await ledger.jsonRpc(request);
-        return isSubmit ? answer() : response;
+        return isSubmit ? new Response("bad gateway", { status: 502 }) : response;
       },
     });
     stops.push(() => flaky.stop(true));
-    const pay = () => ourBuyer(shop, { rpcUrl: `http://127.0.0.1:${flaky.port}/`, mode: "push" })(URL_).then(() => undefined, (e: unknown) => e as Error & { hash?: string });
+    const pay = () => ourBuyer(shop, { rpcUrl: `http://127.0.0.1:${flaky.port}/`, mode: "push" })(URL_).then(() => undefined, (e: unknown) => e);
     const lost = await pay();
-    expect(ledger.txs.has(lost!.hash!)).toBe(true);
-    expect(lost!.message).toContain(lost!.hash!);
-    answer = () => Response.json({ result: { status: "error", error: "invalidTransaction" } });
-    expect((await pay())!.hash).toBeUndefined();
+    if (!(lost instanceof PaymentPendingError)) throw new Error(`not a PaymentPendingError: ${String(lost)}`);
+    expect(ledger.txs.has(lost.hash)).toBe(true);
+    expect(lost.message).toContain(lost.hash);
+    refuses = true;
+    const refusal = await pay();
+    expect(refusal).toBeInstanceOf(Error);
+    expect(refusal).not.toBeInstanceOf(PaymentPendingError);
+    expect(ledger.txs.size).toBe(1);
   });
 
   it("asks again about a hash the node does not know yet, gives up after three misses, and takes it once the node has it", async () => {
