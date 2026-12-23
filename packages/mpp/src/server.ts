@@ -84,6 +84,12 @@ const RESULTS: Record<string, [code: string, detail: string]> = {
 
 const fail = (code: string, detail: string) => new Errors.VerificationFailedError({ reason: `[${code}] ${detail}` });
 
+/**
+ * The payment may have settled, or still may: a 500 whose `cause` says why. Not a 402, which mppx's client answers by
+ * paying a fresh challenge.
+ */
+const outcomeUnknown = (detail: string) => new Errors.InternalPaymentError({ cause: new Error(detail) });
+
 /** The Payment fields verification compares, read from a decoded blob or a node's answer. */
 interface Payment {
   TransactionType: unknown;
@@ -223,7 +229,7 @@ export const charge = (parameters: ChargeParameters) => {
   const ledgerIndex = async (node: Client, which: "current" | "validated"): Promise<number> => {
     const r = which === "current" ? await node.request("ledger_current") : await node.request("ledger", { ledger_index: "validated" });
     const index = isRecord(r) ? (which === "current" ? r.ledger_current_index : r.ledger_index) : undefined;
-    if (typeof index !== "number") throw fail("SUBMISSION_FAILED", `the node reported no ${which} ledger index`);
+    if (typeof index !== "number") throw outcomeUnknown(`the node reported no ${which} ledger index`);
     return index;
   };
 
@@ -263,7 +269,7 @@ export const charge = (parameters: ChargeParameters) => {
       throw e;
     });
     const next = isRecord(info) && isRecord(info.account_data) ? info.account_data.Sequence : undefined;
-    if (info !== null && typeof next !== "number") throw fail("SUBMISSION_FAILED", "the node reported no Sequence for the payer");
+    if (info !== null && typeof next !== "number") throw outcomeUnknown("the node reported no Sequence for the payer");
     return typeof next === "number" && typeof pull.Sequence === "number" && next > pull.Sequence;
   };
 
@@ -285,7 +291,7 @@ export const charge = (parameters: ChargeParameters) => {
           const meta = isRecord(found.meta) ? found.meta : isRecord(found.metaData) ? found.metaData : {};
           const tx = isRecord(found.tx_json) ? found.tx_json : found;
           if (meta.TransactionResult !== "tesSUCCESS") throw ledgerFailure(meta.TransactionResult, readPayment(tx));
-          if (typeof found.ledger_index !== "number") throw fail("SUBMISSION_FAILED", "the node reported a validated transaction without its ledger index");
+          if (typeof found.ledger_index !== "number") throw outcomeUnknown("the node reported a validated transaction without its ledger index");
           if (minLedgerConfirmations <= 1 || (await ledgerIndex(node, "validated")) - found.ledger_index + 1 >= minLedgerConfirmations) {
             return { tx: readPayment(tx), delivered: meta.delivered_amount, ledgerIndex: found.ledger_index };
           }
@@ -296,7 +302,7 @@ export const charge = (parameters: ChargeParameters) => {
       } catch (e) {
         if (!retryable(e)) throw e;
       }
-      if (Date.now() + pollInterval > deadline) throw fail("SUBMISSION_FAILED", `transaction ${hash} was not validated within ${pollTimeout} ms; it may still settle`);
+      if (Date.now() + pollInterval > deadline) throw outcomeUnknown(`transaction ${hash} was not validated within ${pollTimeout} ms; it may still settle`);
       await sleep(pollInterval);
     }
   };

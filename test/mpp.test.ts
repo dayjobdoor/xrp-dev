@@ -399,12 +399,21 @@ describe("this server, against failures around settlement", () => {
     const credential = await answer(shop, http, keep);
     const blob = (Credential.deserialize(credential).payload as { blob: string }).blob;
     ledger.unseen.set(hashTransaction(blob), 1_000);
-    expect((await problem(await paidWith(shop, credential))).detail).toContain("[SUBMISSION_FAILED]");
+    expect((await paidWith(shop, credential)).status).toBe(500);
     ledger.unseen.clear();
     expect((await paidWith(shop, credential)).status).toBe(200);
     expect((await paidWith(shop, credential)).status).toBe(402);
     expect(ledger.submitted).toHaveLength(1);
     expect(ledger.state.get(recipient)!.balance).toBe(51n * XRP);
+  });
+
+  it("does not have the client pay again when the wait for its submitted blob runs out", async () => {
+    const { ledger, http } = node();
+    // Longer than the wait, shorter than for ever: a second payment would find the node answering and settle.
+    ledger.load.busy = 25;
+    const res = await ourBuyer(ourShop(http, { pollTimeout: 50 }).shop, { rpcUrl: http })(URL_);
+    expect(res.status).toBe(500);
+    expect(ledger.submitted).toHaveLength(1);
   });
 });
 
