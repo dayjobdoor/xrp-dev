@@ -499,6 +499,7 @@ describe("autofill / submit", () => {
       0,
       "72",
     ],
+    ["a Batch two signer lists of 17 have yet to approve", { TransactionType: "Batch", RawTransactions: [inner("Payment"), inner("Payment")] }, 34, "456"],
     ["an AMMCreate, whoever signs", { TransactionType: "AMMCreate" }, 2, "200000"],
     ["an AccountDelete", { TransactionType: "AccountDelete" }, 0, "200000"],
   ])("charges %s what rippled does", async (_, tx, signersCount, fee) => {
@@ -519,7 +520,7 @@ describe("autofill / submit", () => {
       expect((await run(autofill(stub({ ...h, server_state: { state } }).client, tx, { maxFeeDrops: 10n ** 9n }))).reason).toBe("no_result");
   });
 
-  it.each([-1, 1.5, 33, NaN])("refuses signersCount %s before asking the node", async (signersCount) => {
+  it.each([-1, 1.5, NaN])("refuses signersCount %s before asking the node", async (signersCount) => {
     const { client, calls } = stub(h);
     expect((await run(autofill(client, { Account: "rA" }, { signersCount }))).reason).toBe("bad_input");
     expect(calls).toEqual([]);

@@ -382,7 +382,6 @@ const asObject = (method: string) => (v: unknown): Effect.Effect<Record<string, 
 
 // The transactions rippled charges one owner reserve increment instead of the base fee, whoever signs.
 const OWNER_RESERVE_FEE = new Set<unknown>(["AccountDelete", "AMMCreate", "LedgerStateFix"]);
-const MAX_SIGNERS = 32;
 
 const elements = (v: unknown, key: string): Record<string, unknown>[] =>
   Array.isArray(v) ? v.flatMap((e) => (isRecord(e) && isRecord(e[key]) ? [e[key]] : [])) : [];
@@ -430,8 +429,8 @@ export const autofill = (
     const maxFeeDrops = opts.maxFeeDrops ?? DEFAULT_MAX_FEE_DROPS;
     const out: TxJson = { ...tx };
     const signersCount = opts.signersCount ?? 0;
-    if (!Number.isInteger(signersCount) || signersCount < 0 || signersCount > MAX_SIGNERS)
-      return yield* Effect.fail(err("bad_input", `autofill: signersCount must be an integer from 0 to ${MAX_SIGNERS}`));
+    // No upper limit: rippled's 32 is per signer list, and a Batch may carry several.
+    if (!Number.isSafeInteger(signersCount) || signersCount < 0) return yield* Effect.fail(err("bad_input", "autofill: signersCount must be a whole number, 0 or more"));
     const hookDefinitions = opts.definitions?.fieldByName.has("Hooks") ? opts.definitions : undefined;
     // Not read from the node (`server_info`'s network_id): NetworkID is what stops a signature from being replayed on
     // another network, so it comes from the caller, never from the node it is sent to.
