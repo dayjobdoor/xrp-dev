@@ -400,13 +400,13 @@ export const charge = (parameters: ChargeParameters) => {
   /** Records that this verification's blob may reach the node, so the same credential may later ask the ledger about it. */
   const markSubmitted = (challengeKey: string, owner: string) =>
     store.update(challengeKey, (current): Store.Change<unknown, undefined> =>
-      isRecord(current) && current.owner === owner ? { op: "set", value: { ...current, submitted: true }, result: undefined } : { op: "noop", result: undefined },
+      isRecord(current) && current.owner === owner ? { op: "set", value: { ...current, submittedAt: Date.now() }, result: undefined } : { op: "noop", result: undefined },
     );
 
-  /** The challenge was answered with this very blob, which was submitted and has not settled as far as the store knows. */
-  const submittedEarlier = async (challengeKey: string, txKey: string, hash: string): Promise<boolean> => {
+  /** When the challenge was answered with this very blob, which has not settled as far as the store knows; `undefined` if it was not. */
+  const submittedEarlier = async (challengeKey: string, txKey: string, hash: string): Promise<number | undefined> => {
     const [answered, tx] = await Promise.all([store.get(challengeKey), store.get(txKey)]);
-    return isRecord(answered) && answered.hash === hash && answered.submitted === true && isRecord(tx) && tx.status === "pending";
+    return isRecord(answered) && answered.hash === hash && typeof answered.submittedAt === "number" && isRecord(tx) && tx.status === "pending" ? answered.submittedAt : undefined;
   };
 
   /** Submits a blob. Returns the refusal when nothing was applied; a lost answer throws, and the blob may be in the node. */
@@ -437,7 +437,8 @@ export const charge = (parameters: ChargeParameters) => {
     const held: string[] = [];
     const node = new Client(rpcUrl);
     let submitted = false;
-    let resumed = false;
+    // Until when the payment may at the latest have been made: its challenge's expiry, or for a blob its first submission.
+    let paidBy = expiresMs;
     const alreadyPaid = () => fail("REPLAY_DETECTED", "this transaction already paid for a challenge");
     // `invalid-challenge`, on which mppx's client does not pay again.
     const alreadyAnswered = () => new Errors.CredentialReplayedError({ reason: "[REPLAY_DETECTED] this challenge was already answered" });
@@ -455,6 +456,7 @@ export const charge = (parameters: ChargeParameters) => {
           await checkLastLedger(node, pull.tx.LastLedgerSequence, expiresMs);
           // Before the broadcast: once the blob may be in the node, this credential must be able to reach the ledger again
           // even if the store fails later. A refusal below releases the record with the claims.
+          paidBy = Date.now();
           await markSubmitted(challengeKey, owner);
           submitted = true;
           const refusal = await submitBlob(node, pull);
@@ -465,17 +467,17 @@ export const charge = (parameters: ChargeParameters) => {
         } else if (isHeld(await store.get(txKey), Date.now())) {
           throw alreadyPaid();
         }
-      } else if (pull && (await submittedEarlier(challengeKey, txKey, hash))) {
-        // The same credential again, after a wait that ended before the ledger did: the ledger answers it, not a resubmit.
-        submitted = true;
-        resumed = true;
       } else {
-        throw alreadyAnswered();
+        // The same credential again, after a wait that ended before the ledger did: the ledger answers it, not a resubmit.
+        const submittedAt = pull && (await submittedEarlier(challengeKey, txKey, hash));
+        if (submittedAt === undefined) throw alreadyAnswered();
+        paidBy = submittedAt;
+        submitted = true;
       }
       const settled = await awaitValidated(node, hash, pull?.tx);
       // A blob may have been applied before it was submitted here. A challenge's explicit `invoiceId` may be shared with
       // other challenges, so the blob must be younger than the record that keeps it from paying twice.
-      if (!resumed) await checkAge(node, settled.ledgerIndex, (pull ? Date.now() : expiresMs) - maxChallengeLifetime);
+      await checkAge(node, settled.ledgerIndex, paidBy - maxChallengeLifetime);
       // Again against what the ledger recorded, which alone has `delivered_amount`.
       checkPayment(settled.tx, terms, settled.delivered);
       // Hashes are public: claimed any earlier, one presented by a stranger would have its payer refused meanwhile.

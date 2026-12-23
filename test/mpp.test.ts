@@ -236,8 +236,8 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     ledger.handle("tx", { transaction: hashTransaction(tx_blob) });
     return tx_blob;
   };
-  const presenting = async (shop: Shop, blob: string, reissue: (challenge: Challenge.Challenge) => Challenge.Challenge = (challenge) => challenge) =>
-    paidWith(shop, Credential.serialize({ challenge: reissue(Challenge.fromResponse(await shop(new Request(URL_)))), payload: { type: "transaction", blob }, source: didFor("testnet", payer.address) }));
+  const presenting = async (shop: Shop, blob: string) =>
+    paidWith(shop, Credential.serialize({ challenge: Challenge.fromResponse(await shop(new Request(URL_))), payload: { type: "transaction", blob }, source: didFor("testnet", payer.address) }));
 
   it("does not take an earlier payment without an InvoiceID, whose blob anyone can read off the ledger", async () => {
     const { ledger, http } = node();
@@ -259,7 +259,10 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     // More ledgers than maxChallengeLifetime (300 s) holds at 4 s each.
     for (let i = 0; i < 100; i++) ledger.handle("ledger", { ledger_index: "validated" });
     ledger.load.autoClose = false;
-    expect((await problem(await presenting(shop, blob, explicit))).detail).toContain("[PAYMENT_TOO_OLD]");
+    const challenge = explicit(Challenge.fromResponse(await shop(new Request(URL_))));
+    const credential = Credential.serialize({ challenge, payload: { type: "transaction", blob }, source: didFor("testnet", payer.address) });
+    // The second time the server knows the blob as its own submission; it is no younger for that.
+    for (const _again of [1, 2]) expect((await problem(await paidWith(shop, credential))).detail).toContain("[PAYMENT_TOO_OLD]");
   });
 
   it("answers a credential sent again during its own wait as an answered challenge, not as a failed payment", async () => {
