@@ -120,6 +120,9 @@ describe("W-W09 Batch approvals", () => {
     signMultiBatch(signer, tx, { batchAccount: OUTER, multisign: true });
     expect(await run(verifyTransaction(outer.sign(tx).tx_blob))).toBe(true);
     expect(await run(verifyTransaction(outer.sign({ ...tx, Flags: 0x00080000 }).tx_blob))).toBe(false);
+    // rippled refuses an empty SigningPubKey there (fixCleanup3_5_0); the signatures do not cover it.
+    const BatchSigners = tx.BatchSigners!.map(({ BatchSigner }) => ({ BatchSigner: { ...BatchSigner, SigningPubKey: "" } }));
+    expect(await run(verifyTransaction(outer.sign({ ...tx, BatchSigners }).tx_blob))).toBe(false);
   });
 });
 

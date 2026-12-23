@@ -37,6 +37,12 @@ describe("verifyTransaction / signerMatchesAccount", () => {
     expect(await run(verifyTransaction(blob))).toBe(false);
   });
 
+  it("multisigned for a Delegate: the Account may be one of its signers, the Delegate itself may not", async () => {
+    const signedBy = (account: string, Delegate: string) => multisign([a!, b!].map((w) => w.sign({ ...tx(account), Delegate } as never, true).tx_blob));
+    expect(await run(verifyTransaction(signedBy(a!.address, THIRD)))).toBe(true);
+    expect(await run(verifyTransaction(signedBy(THIRD, a!.address)))).toBe(false);
+  });
+
   describe("is false once the blob is tampered with or malformed", () => {
     const single = async () => (await run(decode(a!.sign(tx(a!.address) as never).tx_blob))) as TxJson;
     const multi = async () => {

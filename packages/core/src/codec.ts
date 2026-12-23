@@ -198,7 +198,8 @@ const verifyBatchSigners = (tx: TxJson, defs: Definitions): boolean => {
       if (!s || s.Account !== account) return false;
       const data = encodeForSigningBatch(tx, account, defs);
       if (isFilled(s.SigningPubKey)) return s.Signers === undefined && verifySignature(bytesOrEmpty(s.TxnSignature), data, bytesOrEmpty(s.SigningPubKey));
-      return !isFilled(s.TxnSignature) && verifySigners(s.Signers, account, (signer) => concatBytes(data, accountBytes(signer, "Signers")));
+      // Absent, not empty as on the transaction itself: rippled refuses an empty one here (fixCleanup3_5_0).
+      return s.SigningPubKey === undefined && !isFilled(s.TxnSignature) && verifySigners(s.Signers, account, (signer) => concatBytes(data, accountBytes(signer, "Signers")));
     });
   } catch (e) {
     if (e instanceof CodecError) return false; // inner transactions that are not transactions
@@ -209,8 +210,8 @@ const verifyBatchSigners = (tx: TxJson, defs: Definitions): boolean => {
 /**
  * True when the blob is signed the way rippled requires and every signature verifies. Single-signed: non-empty
  * `SigningPubKey` and `TxnSignature`, no `Signers`. Multisigned: empty `SigningPubKey`, no `TxnSignature`, 1 to 32
- * `Signers` (rippled's limit) strictly ascending by AccountID (so unique), none of them the transaction's own `Account`,
- * and each entry verifies against its own key. A `Batch` also needs the approval of every account in
+ * `Signers` (rippled's limit) strictly ascending by AccountID (so unique), none of them the account they sign for (the
+ * `Delegate`, or else the `Account`), and each entry verifies against its own key. A `Batch` also needs the approval of every account in
  * `requiredBatchSigners`, and no other. Anything else is false, except a blob that does not decode, which throws `CodecError`.
  * It does not check that the key is authorised for `Account` (see `signerMatchesAccount`).
  */
@@ -221,7 +222,7 @@ export const verifyTransaction = (blob: string, defs: Definitions = XRPL_DEFINIT
   const { TxnSignature, Signers, ...rest } = tx;
   const signed = isFilled(rest.SigningPubKey)
     ? isFilled(TxnSignature) && Signers === undefined && verifySignature(bytesOrEmpty(TxnSignature), encodeForSigning(rest, defs), bytesOrEmpty(rest.SigningPubKey))
-    : !isFilled(TxnSignature) && verifySigners(Signers, rest.Account, (account) => encodeForMultisigning(rest, account, defs));
+    : !isFilled(TxnSignature) && verifySigners(Signers, rest.Delegate ?? rest.Account, (account) => encodeForMultisigning(rest, account, defs));
   return signed && (tx.TransactionType !== "Batch" || verifyBatchSigners(tx, defs));
 };
 
