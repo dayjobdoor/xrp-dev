@@ -42,9 +42,10 @@ export type InvoiceStore = {
   claim?(invoiceId: string, params: { ttlSeconds: number }): Promise<boolean> | boolean;
   /**
    * Optional: drop a claim when the request ends, so a failed attempt can be retried before the TTL. The gate does
-   * not call it after a settlement whose outcome is unknown: that claim stays for the whole invoice lifetime (the gate
-   * claims with the invoice's TTL) so no other signed payment for the invoice can settle a second time, and the same
-   * signature cannot be retried either; the client asks for a new invoice. A store without `claim` cannot hold it.
+   * not call it after a settlement whose outcome is unknown, or whose invoice it could not `consume`: that claim stays
+   * for the whole invoice lifetime (the gate claims with the invoice's TTL) so no other signed payment for the invoice
+   * can settle a second time, and the same signature cannot be retried either; the client asks for a new invoice. A
+   * store without `claim` cannot hold it.
    */
   release?(invoiceId: string): Promise<void> | void;
 };
@@ -153,7 +154,10 @@ type GateInternals<E extends GateEnv> = {
 const gateInternals = new WeakMap<object, unknown>();
 const uncacheable = new WeakSet<object>();
 const inflight = new Map<string, object>();
-/** Requests whose settlement outcome is unknown: `withClaim` keeps their claim until it expires instead of releasing it. */
+/**
+ * Requests whose settlement outcome is unknown, or whose settled invoice was not consumed: `withClaim` keeps their claim
+ * until it expires instead of releasing it.
+ */
 const keepClaim = new WeakSet<object>();
 
 /** Per-request timeout for each facilitator call. */
@@ -273,7 +277,7 @@ class MemoryInvoices implements InvoiceStore {
     const now = Date.now();
     if (this.map.size >= MAX_MEMORY_INVOICES) {
       for (const [id, item] of this.map) if (item.expiresAtMs <= now) this.map.delete(id);
-      // A claim kept after an unknown settlement is never released, so expired ones go here too.
+      // A kept claim (`keepClaim`) is never released, so expired ones go here too.
       for (const [id, until] of this.claims) if (until <= now) this.claims.delete(id);
       // Still full: drop the oldest (Map keeps insertion order) so unauthenticated 402s cannot grow memory without bound.
       // The cast: the map holds at least MAX_MEMORY_INVOICES keys here, so the first key exists.

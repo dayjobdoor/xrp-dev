@@ -48,6 +48,7 @@ export interface XrplReceiptFields {
 
 // Ledgers of slack for clock drift and close-time jitter when a deadline in time becomes one in ledgers.
 const SLACK_LEDGERS = 4;
+// Slack for clocks that differ between the processes sharing the store.
 const RETENTION_SKEW_MS = 60_000;
 const TF_PARTIAL_PAYMENT = 0x0002_0000;
 // A hash the node has never seen is asked about this many more times, for propagation, and then refused: anyone can make
