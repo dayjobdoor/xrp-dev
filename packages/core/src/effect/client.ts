@@ -408,7 +408,7 @@ export const autofill = (
       const feeParams =
         needFee && opts.definitions
           ? // xahaud answers invalidTransaction to a probe without Sequence and Fee; their values do not change the answer.
-            { tx_blob: yield* encode({ Sequence: 0, Fee: "0", ...out, SigningPubKey: "" }, opts.definitions).pipe(Effect.mapError((e) => err("bad_input", `fee: ${e.message}`))) }
+            { tx_blob: yield* encode({ ...out, Sequence: out.Sequence ?? 0, Fee: out.Fee ?? "0", SigningPubKey: "" }, opts.definitions).pipe(Effect.mapError((e) => err("bad_input", `fee: ${e.message}`))) }
           : undefined;
       const fee = yield* rpc.request("fee", feeParams).pipe(Effect.flatMap(asObject("fee")));
       if (needFee) {

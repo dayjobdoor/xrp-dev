@@ -5,6 +5,8 @@ import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { ClientError } from "../src/errors.js";
 import { autofill, createRpcClient, createWsClient, submit, type PromiseRpcClient, type RpcClient } from "../src/effect/client.js";
 import { Client, createWsClient as createWsPromiseClient } from "../src/client.js";
+import { decode } from "../src/codec.js";
+import { XAHAU_DEFINITIONS } from "../src/xahau.js";
 
 const run = <A, E>(e: Effect.Effect<A, E>) => Effect.runPromise(Effect.flip(e));
 const json = (b: unknown, init?: ResponseInit) => new Response(JSON.stringify(b), init);
@@ -475,6 +477,14 @@ describe("autofill / submit", () => {
     const tx = { Account: "rA", Fee: "99", Sequence: 1, LastLedgerSequence: 5 };
     expect(await Effect.runPromise(autofill(client, tx))).toEqual(tx);
     expect(calls).toEqual([]);
+  });
+
+  it("sends Sequence and Fee in the fee probe when the transaction has the keys set to undefined", async () => {
+    const { client, calls } = stub(h);
+    const tx = { TransactionType: "Payment", Account: "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe", Destination: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", Amount: "1", Fee: undefined, Sequence: undefined };
+    await Effect.runPromise(autofill(client, tx, { definitions: XAHAU_DEFINITIONS, networkId: 21337 }));
+    const probe = (calls.find((c) => c.method === "fee")!.params as { tx_blob: string }).tx_blob;
+    expect(decode(probe, XAHAU_DEFINITIONS)).toMatchObject({ Fee: "0", Sequence: 0 });
   });
 
   it("falls back to ledger_current", async () => {

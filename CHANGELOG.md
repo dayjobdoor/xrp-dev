@@ -6,6 +6,7 @@
 - **Fixed (`xrp-dev/x402`)**: when the invoice store's `consume` fails after the payment settled, the request is served and the invoice's claim is kept until it expires. It was answered `500` with the invoice open, so a second payment for it settled too. A store without `claim` still leaves the invoice open.
 - **Fixed (`xrp-dev/mpp/server`)**: a hash credential claims its transaction only after the ledger's record matched the challenge, so a stranger presenting a payer's public hash cannot have the payer refused with `[REPLAY_DETECTED]`.
 - **Fixed (`xrp-dev/codec`)**: a 3-character currency code may contain `<` and `>`, as the ledger allows. Such a code decodes to its 40-digit hex, like ripple-binary-codec's.
+- **Fixed (`autofill`)**: with `definitions`, a transaction whose `Fee` or `Sequence` key is set to `undefined` is sent to the node's `fee` with both fields filled, as when the keys are missing.
 
 ## 0.1.0-beta.6 (2026-12-22)
 
