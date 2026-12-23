@@ -1,8 +1,11 @@
 import { Effect } from "effect";
+import { decodeAccountID } from "ripple-address-codec";
+import { sign } from "ripple-keypairs";
 import { describe, expect, it } from "vite-plus/test";
 import { ECDSA, Wallet as XrplWallet, multisign } from "xrpl";
 import { publicKeyToAddress } from "../src/effect/address.js";
-import { decode, encode, signerMatchesAccount, verifyTransaction, type TxJson } from "../src/effect/codec.js";
+import { decode, encode, encodeForSigning, signerMatchesAccount, verifyTransaction, type TxJson } from "../src/effect/codec.js";
+import { bytesToHex } from "../src/crypto.js";
 
 const run = Effect.runPromise;
 const tx = (account: string) => ({ TransactionType: "Payment", Account: account, Destination: "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe", Amount: "1", Fee: "12", Sequence: 7, Flags: 0 });
@@ -43,6 +46,20 @@ describe("verifyTransaction / signerMatchesAccount", () => {
     expect(await run(verifyTransaction(signedBy(THIRD, a!.address)))).toBe(false);
   });
 
+  // The prefixes of xrpld 3.5.0's HashPrefix.h: a signature made in one role must not pass in another.
+  it.each([
+    ["CounterpartySignature", "CPT\0", "CPM\0"],
+    ["SponsorSignature", "SPN\0", "SPM\0"],
+  ])("a %s must verify under its role's prefix, with a key or with Signers", async (field, single, multi) => {
+    const outer = (await run(decode(a!.sign(tx(a!.address) as never).tx_blob))) as TxJson;
+    const fields = bytesToHex((await run(encodeForSigning(outer))).slice(4));
+    const signed = (prefix: string, suffix = "") => ({ SigningPubKey: b!.publicKey, TxnSignature: sign(bytesToHex(new TextEncoder().encode(prefix)) + fields + suffix, b!.privateKey) });
+    const signers = (prefix: string) => ({ SigningPubKey: "", Signers: [{ Signer: { Account: b!.address, ...signed(prefix, bytesToHex(decodeAccountID(b!.address))) } }] });
+    const verifies = async (signature: object) => run(verifyTransaction(await run(encode({ ...outer, [field]: signature }))));
+    expect([await verifies(signed(single)), await verifies(signers(multi))]).toEqual([true, true]);
+    expect([await verifies(signed("STX\0")), await verifies(signers("SMT\0")), await verifies({ SigningPubKey: "" })]).toEqual([false, false, false]);
+  });
+
   describe("is false once the blob is tampered with or malformed", () => {
     const single = async () => (await run(decode(a!.sign(tx(a!.address) as never).tx_blob))) as TxJson;
     const multi = async () => {
@@ -64,8 +81,8 @@ describe("verifyTransaction / signerMatchesAccount", () => {
       expect(await run(verifyTransaction(await run(encode(mutate(await single())))))).toBe(false);
     });
 
-    it("multisigned: TxnSignature together with Signers", async () => {
-      expect(await run(verifyTransaction(await run(encode({ ...(await multi()), TxnSignature: "AB" }))))).toBe(false);
+    it.each(["AB", ""])("multisigned: TxnSignature %j together with Signers", async (TxnSignature) => {
+      expect(await run(verifyTransaction(await run(encode({ ...(await multi()), TxnSignature }))))).toBe(false);
     });
 
     it("multisigned: one signature that does not match its key", async () => {
