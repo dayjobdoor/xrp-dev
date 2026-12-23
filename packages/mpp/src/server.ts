@@ -171,7 +171,7 @@ const ledgerFailure = (result: unknown, tx: Payment | undefined): Errors.Verific
 };
 
 const PRICED = ["amount", "currency", "recipient"] as const;
-const BINDING = ["invoiceId", "destinationTag", "sourceTag"] as const;
+const TAGS = ["destinationTag", "sourceTag"] as const;
 
 /** Section 13.7: the terms about to be verified are the ones this route charges. A term the route leaves unset is no demand. */
 const matchRoute = (terms: Record<string, unknown>, route: Record<string, unknown>): void => {
@@ -180,10 +180,8 @@ const matchRoute = (terms: Record<string, unknown>, route: Record<string, unknow
   }
   const want = isRecord(route.methodDetails) ? route.methodDetails : {};
   const got = isRecord(terms.methodDetails) ? terms.methodDetails : {};
-  for (const key of BINDING) {
-    const expected = want[key];
-    if (expected === undefined) continue;
-    if (key === "invoiceId" ? !(typeof expected === "string" && sameHex(got[key], expected)) : got[key] !== expected) throw fail("SUBMISSION_FAILED", `the challenge's ${key} is not this route's`);
+  for (const key of TAGS) {
+    if (want[key] !== undefined && got[key] !== want[key]) throw fail("SUBMISSION_FAILED", `the challenge's ${key} is not this route's`);
   }
 };
 
@@ -199,7 +197,9 @@ const assertSecureUrl = (rpcUrl: string, allowInsecure: boolean): void => {
 /**
  * The `xrpl` method's `charge` for `Mppx.create({ methods: [...] })` of `mppx/server`. A route then charges with
  * `mppx.charge({ amount })` (drops for XRP) or `mppx["xrpl/charge"]`. Throws at construction on an invalid recipient,
- * currency or node URL, and on a request to a route whose XRP amount is not a whole number of drops.
+ * currency or node URL, and on a request to a route whose XRP amount is not a whole number of drops or that sets
+ * `methodDetails.invoiceId`: each payment is bound to its own challenge. Name an order with `externalId`, which the
+ * receipt repeats, or with a `destinationTag`.
  */
 export const charge = (parameters: ChargeParameters) => {
   const {
@@ -336,6 +336,7 @@ export const charge = (parameters: ChargeParameters) => {
     } catch (e) {
       throw fail("SUBMISSION_FAILED", e instanceof Error ? e.message : String(e));
     }
+    // Not from this server's routes: xrpl-mpp-sdk may have issued the challenge, with the same secret key.
     const explicitInvoiceId = request.methodDetails?.invoiceId;
     const terms: Terms = {
       amount: request.amount,
@@ -472,8 +473,8 @@ export const charge = (parameters: ChargeParameters) => {
         throw alreadyAnswered();
       }
       const settled = await awaitValidated(node, hash, pull?.tx);
-      // A blob may have been applied before it was submitted here. A route's own `invoiceId` binds it to every challenge
-      // of the route, so it must be younger than the record that keeps it from paying twice.
+      // A blob may have been applied before it was submitted here. A challenge's explicit `invoiceId` may be shared with
+      // other challenges, so the blob must be younger than the record that keeps it from paying twice.
       if (!resumed) await checkAge(node, settled.ledgerIndex, (pull ? Date.now() : expiresMs) - maxChallengeLifetime);
       // Again against what the ledger recorded, which alone has `delivered_amount`.
       checkPayment(settled.tx, terms, settled.delivered);
@@ -506,6 +507,8 @@ export const charge = (parameters: ChargeParameters) => {
     request: ({ request }) => {
       // The route's amount is not known before a request. A challenge for a fraction of a drop could never be paid.
       if (request.currency === "XRP" && !/^\d+$/.test(request.amount)) throw new Error(`an XRP amount is a whole number of drops (1 XRP = 1000000); got ${JSON.stringify(request.amount)}`);
+      // The type rules it out; a caller without types must hear of it before anyone pays.
+      if (request.methodDetails?.invoiceId !== undefined) throw new Error("a route cannot set methodDetails.invoiceId: each payment is bound to its own challenge. Use externalId or destinationTag to name an order");
       return {
         ...request,
         // `reference` keeps two challenges with the same content apart, as xrpl-mpp-sdk does: the id is the single-use key.

@@ -139,6 +139,11 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     expect((await ourShop(http, { currency: { currency: "USD", issuer } }, "0.5").shop(new Request(URL_))).status).toBe(402);
   });
 
+  it("refuses to challenge on a route with an invoiceId, which would bind one payment to several challenges", async () => {
+    const { http } = node();
+    await expect(ourShop(http, {}, "1000000", undefined, { invoiceId: "C0FFEE".padEnd(64, "0") }).shop(new Request(URL_))).rejects.toThrow("cannot set methodDetails.invoiceId");
+  });
+
   it("pays once for a credential presented twice", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);
@@ -231,8 +236,8 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     ledger.handle("tx", { transaction: hashTransaction(tx_blob) });
     return tx_blob;
   };
-  const presenting = async (shop: Shop, blob: string) =>
-    paidWith(shop, Credential.serialize({ challenge: Challenge.fromResponse(await shop(new Request(URL_))), payload: { type: "transaction", blob }, source: didFor("testnet", payer.address) }));
+  const presenting = async (shop: Shop, blob: string, reissue: (challenge: Challenge.Challenge) => Challenge.Challenge = (challenge) => challenge) =>
+    paidWith(shop, Credential.serialize({ challenge: reissue(Challenge.fromResponse(await shop(new Request(URL_)))), payload: { type: "transaction", blob }, source: didFor("testnet", payer.address) }));
 
   it("does not take an earlier payment without an InvoiceID, whose blob anyone can read off the ledger", async () => {
     const { ledger, http } = node();
@@ -242,16 +247,19 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     expect((await problem(res)).detail).toContain("the blob was already submitted");
   });
 
-  it("does not take a blob older than its record is kept, on a route with an invoiceId of its own", async () => {
+  it("does not take a blob older than its record is kept, for another server's challenge with an explicit invoiceId", async () => {
     const { ledger, http } = node();
     const invoiceId = "C0FFEE".padEnd(64, "0");
-    const { shop } = ourShop(http, {}, "1000000", undefined, { invoiceId });
+    const { shop } = ourShop(http);
     const blob = await paidOutside(ledger, http, { InvoiceID: invoiceId });
+    // As xrpl-mpp-sdk may issue it with the same secret key.
+    const explicit = ({ id: _, ...challenge }: Challenge.Challenge) =>
+      Challenge.from({ ...challenge, request: { ...challenge.request, methodDetails: { ...(challenge.request.methodDetails as object), invoiceId } }, secretKey: "k".repeat(32) });
     ledger.load.autoClose = true;
     // More ledgers than maxChallengeLifetime (300 s) holds at 4 s each.
     for (let i = 0; i < 100; i++) ledger.handle("ledger", { ledger_index: "validated" });
     ledger.load.autoClose = false;
-    expect((await problem(await presenting(shop, blob))).detail).toContain("[PAYMENT_TOO_OLD]");
+    expect((await problem(await presenting(shop, blob, explicit))).detail).toContain("[PAYMENT_TOO_OLD]");
   });
 
   it("answers a credential sent again during its own wait as an answered challenge, not as a failed payment", async () => {

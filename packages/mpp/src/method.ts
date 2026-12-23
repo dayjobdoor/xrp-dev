@@ -35,7 +35,9 @@ export const charge = Method.from({
         z.object({
           reference: z.optional(z.string()),
           network: z.optional(z.string()),
-          invoiceId: z.optional(z.string().check(z.regex(HEX64))),
+          // Read from a challenge, never written by a route (input `never`): one value for several challenges would let
+          // a stranger present a payer's public hash for a challenge of its own. This server binds to the challenge id.
+          invoiceId: z.optional(z.custom<string, never>((value) => typeof value === "string" && HEX64.test(value))),
           destinationTag: z.optional(UINT32),
           sourceTag: z.optional(UINT32),
           memos: z.optional(z.array(z.object({ type: z.optional(z.string()), format: z.optional(z.string()), data: z.optional(z.string()) }))),
