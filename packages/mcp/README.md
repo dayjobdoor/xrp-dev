@@ -57,6 +57,10 @@ const deps = { client: () => createRpcClient({ url: PUBLIC_RPC_URLS.testnet }) }
 const reply = await handleJsonRpc(tools, deps, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { name: "my-server", version: "1.0.0" });
 ```
 
+It serves MCP 2024-11-05 to 2025-11-25, which open with `initialize`, and 2026-07-28, where every request carries its version in `_meta`. Over HTTP your host checks the 2026-07-28 headers (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`) against the message and sets the status code; the handler sees only the message. A fifth argument `{ instructions }` tells clients what the server is for.
+
+A result that is an object also comes as `structuredContent`, an array as `{ result: [...] }`. Arguments that do not fit a tool's schema are a tool error (`isError: true`), so the model can correct them.
+
 A batch holds 1 to 20 messages and runs 4 of them at a time. An empty or longer array gets one `-32600` error reply instead of an array, notifications get no reply, and a batch of only notifications gets no reply at all. The stdio server applies the limits per input line: it answers each line as it arrives, so separate lines are not limited.
 
 Repository and issues: <https://github.com/dayjobdoor/xrp-dev>. MIT.

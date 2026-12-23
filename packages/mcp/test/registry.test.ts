@@ -61,11 +61,11 @@ describe("registry", () => {
     for (const t of tools) expect(keysOf(t.inputSchema).filter((k) => /seed|secret|private|entropy|prf/i.test(k)), t.name).toEqual([]);
   });
 
-  it.each([[{}], [{ n: 1.5 }], [{ n: "1" }], [{ n: 1, N: 2 }], [undefined]])("M05: the arguments %j are -32602 and the handler is not called", async (args) => {
+  it.each([[{}], [{ n: 1.5 }], [{ n: "1" }], [{ n: 1, N: 2 }], [undefined]])("M05: the arguments %j are a tool error the model can read, and the handler is not called", async (args) => {
     let called = 0;
     const spy = defineTool({ name: "spy", description: "", schema: S.Struct({ n: S.Int }), handler: () => Effect.sync(() => ++called) });
     const reply = await handleJsonRpc([spy], fake().deps, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "spy", arguments: args } }, info);
-    expect(reply).toMatchObject({ error: { code: -32602 } });
+    expect(reply).toMatchObject({ result: { isError: true, content: [{ text: expect.stringContaining("Invalid arguments") }] } });
     expect(called).toBe(0);
   });
 
@@ -76,9 +76,9 @@ describe("registry", () => {
     ["account_info", { account: ACCOUNT, network: "nope" }],
     ["account_info", { account: ACCOUNT, ledger_index: -5 }],
     ["prepare_offer_create", { account: ACCOUNT, taker_gets: "1", taker_pays: "2", expiration: -1 }],
-  ])("M05: %s refuses %j with -32602 before any rippled call", async (name, args) => {
+  ])("M05: %s refuses %j before any rippled call", async (name, args) => {
     const { deps, calls } = fake(NETWORK);
-    expect(await call(deps, name, args)).toMatchObject({ error: { code: -32602 } });
+    expect(await call(deps, name, args)).toMatchObject({ result: { isError: true } });
     expect(calls).toEqual([]);
   });
 
@@ -88,7 +88,7 @@ describe("registry", () => {
     [
       "initialize with a version it does not speak",
       { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "1999" } },
-      { jsonrpc: "2.0", id: 1, result: expect.objectContaining({ protocolVersion: "2025-06-18", serverInfo: info }) },
+      { jsonrpc: "2.0", id: 1, result: expect.objectContaining({ protocolVersion: "2025-11-25", serverInfo: info }) },
     ],
     ["an unknown method", { jsonrpc: "2.0", id: 1, method: "resources/list" }, { jsonrpc: "2.0", id: 1, error: expect.objectContaining({ code: -32601 }) }],
     ["an empty batch", [], { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } }],
@@ -225,7 +225,7 @@ describe("tools", () => {
   });
 
   it("refuses a transaction blob over 2 MiB before decoding it", async () => {
-    expect(await call(fake().deps, "decode", { tx_blob: "AA".repeat(2_097_153) })).toMatchObject({ error: { code: -32602 } });
+    expect(await call(fake().deps, "decode", { tx_blob: "AA".repeat(2_097_153) })).toMatchObject({ result: { isError: true, content: [{ text: expect.stringContaining("Invalid arguments") }] } });
   });
 
   it("reads: account_info and tx go to the client; a rippled error is a tool error", async () => {
@@ -235,6 +235,50 @@ describe("tools", () => {
     const hash = "A".repeat(64);
     expect(await call(deps, "tx", { transaction: hash })).toMatchObject({ result: { isError: true, content: [{ text: "tx: no answer" }] } });
     expect(calls[1]).toMatchObject({ method: "tx", params: { transaction: hash } });
+  });
+});
+
+describe("M06 MCP 2026-07-28: no handshake, the version in every request", () => {
+  const VERSION = "io.modelcontextprotocol/protocolVersion";
+  const meta = { [VERSION]: "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} };
+  const ask = (method: string, params: object = {}, _meta: object = meta) =>
+    handleJsonRpc(tools, fake(NETWORK).deps, { jsonrpc: "2.0", id: 1, method, params: { ...params, _meta } }, info, { instructions: "Read, then prepare." });
+  const complete = { resultType: "complete", _meta: { "io.modelcontextprotocol/serverInfo": info } };
+
+  it("server/discover names the versions, the capabilities and the instructions", async () => {
+    expect(await ask("server/discover")).toMatchObject({
+      result: { ...complete, supportedVersions: ["2026-07-28"], capabilities: { tools: {} }, instructions: "Read, then prepare.", ttlMs: expect.any(Number), cacheScope: "private" },
+    });
+  });
+
+  it("lists and calls tools, with complete results", async () => {
+    expect(await ask("tools/list")).toMatchObject({ result: { ...complete, ttlMs: expect.any(Number), tools: expect.arrayContaining([expect.objectContaining({ name: "tx" })]) } });
+    const args = { account: ACCOUNT, destination: ISSUER, amount: "1" };
+    expect(await ask("tools/call", { name: "prepare_payment", arguments: args })).toMatchObject({ result: { ...complete, isError: false, structuredContent: { tx_json: { Fee: "10" } } } });
+    expect(await ask("tools/call", { name: "prepare_payment", arguments: {} })).toMatchObject({ result: { ...complete, isError: true } });
+  });
+
+  it.each([
+    ["another version", "tools/list", { ...meta, [VERSION]: "1900-01-01" }, { code: -32022, data: { supported: ["2026-07-28"], requested: "1900-01-01" } }],
+    ["no client capabilities", "tools/list", { [VERSION]: "2026-07-28" }, { code: -32602 }],
+    ["a discover without a version", "server/discover", {}, { code: -32602 }],
+    ["ping, which the version removed", "ping", meta, { code: -32601 }],
+    ["initialize, which the version removed", "initialize", meta, { code: -32601 }],
+  ])("refuses %s", async (_, method, _meta, error) => {
+    expect(await ask(method, {}, _meta)).toMatchObject({ error });
+  });
+});
+
+describe("structured results", () => {
+  it.each([
+    ["an object as it is", { a: 1 }, { a: 1 }],
+    ["an array wrapped", [1, 2], { result: [1, 2] }],
+    ["nothing for a string", "x", undefined],
+    ["nothing for null", null, undefined],
+  ])("sends %s", async (_, value, structured) => {
+    const t = defineTool({ name: "t", description: "", schema: S.Struct({}), handler: () => Effect.succeed(value) });
+    const reply = await handleJsonRpc([t], fake().deps, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "t" } }, info);
+    expect((reply as { result: { structuredContent?: unknown } }).result.structuredContent).toEqual(structured);
   });
 });
 

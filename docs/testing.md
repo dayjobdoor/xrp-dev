@@ -141,7 +141,8 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | M02 | every tool is read-only | `annotations.readOnlyHint === true` on each tool |
 | M03 | no tool takes a key | no schema key names a seed, secret, private key, entropy or PRF |
 | M04 | the stdio server starts | `bin/mcp.ts` as a child process answers `initialize` and `tools/list` |
-| M05 | invalid input | a schema violation is JSON-RPC `-32602` and the handler is not called |
+| M05 | invalid input | a schema violation is a tool error and the handler is not called |
+| M06 | MCP 2026-07-28 | `server/discover`, `tools/list` and `tools/call` with the version in `_meta`; another version is `-32022`, a missing field `-32602`, a removed method `-32601` |
 | M08 | stdio offers no `submit` | the `tools/list` of M04 has no `submit` |
 
 ### S: skills

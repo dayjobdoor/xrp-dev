@@ -30,9 +30,13 @@ export interface ToolFailure {
 
 export interface Tool<D = Deps> {
   readonly name: string;
+  /** A name for people; clients show it in place of `name`. */
+  readonly title?: string;
   readonly description: string;
   readonly inputSchema: Record<string, unknown>;
-  readonly annotations: { readonly readOnlyHint?: boolean; readonly destructiveHint?: boolean };
+  /** JSON Schema of an object the handler returns. Not checked here: clients may refuse a result that does not match. */
+  readonly outputSchema?: Record<string, unknown>;
+  readonly annotations: { readonly readOnlyHint?: boolean; readonly destructiveHint?: boolean; readonly idempotentHint?: boolean; readonly openWorldHint?: boolean };
   /** Schema check; the handler never sees input that fails it. */
   validate(input: unknown): { readonly args: unknown } | { readonly error: string };
   /** A string is returned as is, anything else as JSON. */
@@ -41,8 +45,10 @@ export interface Tool<D = Deps> {
 
 export const defineTool = <A, I, D = Deps>(def: {
   name: string;
+  title?: string;
   description: string;
   schema: S.Codec<A, I>;
+  outputSchema?: Record<string, unknown>;
   annotations?: Tool["annotations"];
   handler: (args: A, deps: D) => Effect.Effect<unknown, ToolFailure>;
 }): Tool<D> => {
@@ -50,7 +56,9 @@ export const defineTool = <A, I, D = Deps>(def: {
   const decodeArgs = S.decodeUnknownResult(def.schema, { onExcessProperty: "error" });
   return {
     name: def.name,
+    ...(def.title !== undefined && { title: def.title }),
     description: def.description,
+    ...(def.outputSchema && { outputSchema: def.outputSchema }),
     // The cast: Effect types the JSON Schema document loosely; it is a JSON object by construction.
     inputSchema: { ...(S.toJsonSchemaDocument(def.schema).schema as Record<string, unknown>), additionalProperties: false },
     annotations: def.annotations ?? { readOnlyHint: true },
@@ -89,33 +97,47 @@ const PREPARE_NOTE =
 const prepare = (tx: TxJson, network: Network | undefined, deps: Deps) =>
   autofill(deps.client(network), tx).pipe(Effect.tap(encode), Effect.map((tx_json) => ({ tx_json })));
 
+const PREPARED = { type: "object", properties: { tx_json: { type: "object", description: "The unsigned transaction" } }, required: ["tx_json"] };
+// Computed here, without a node.
+const LOCAL = { readOnlyHint: true, openWorldHint: false };
+
 export const tools: readonly Tool[] = [
   defineTool({
     name: "encode",
+    title: "Encode a transaction",
+    annotations: LOCAL,
     description: "Encode a transaction JSON object to its binary (hex) form.",
     schema: S.Struct({ tx_json: S.Record(S.String, S.Unknown).annotate(d("Transaction in rippled JSON form")) }),
     handler: ({ tx_json }) => encode(tx_json),
   }),
   defineTool({
     name: "decode",
+    title: "Decode a transaction",
+    annotations: LOCAL,
     description: "Decode a transaction blob (hex) to JSON.",
     schema: S.Struct({ tx_blob: TxBlob }),
     handler: ({ tx_blob }) => decode(tx_blob),
   }),
   defineTool({
     name: "hash_transaction",
+    title: "Hash a transaction",
+    annotations: LOCAL,
     description: "Transaction ID (hash) of a signed transaction blob.",
     schema: S.Struct({ tx_blob: TxBlob }),
     handler: ({ tx_blob }) => hashTransaction(tx_blob),
   }),
   defineTool({
     name: "derive_address",
+    title: "Derive an address",
+    annotations: LOCAL,
     description: "Classic address of a public key (33 bytes, hex; ed25519 keys start with ED).",
     schema: S.Struct({ public_key: Hex("Public key, 66 hex digits", 66) }),
     handler: ({ public_key }) => publicKeyToAddress(public_key),
   }),
   defineTool({
     name: "classic_to_x_address",
+    title: "Classic address to X-address",
+    annotations: LOCAL,
     description: "Classic address and optional destination tag to an X-address.",
     schema: S.Struct({
       address: Address,
@@ -126,18 +148,24 @@ export const tools: readonly Tool[] = [
   }),
   defineTool({
     name: "x_address_to_classic",
+    title: "X-address to classic address",
+    annotations: LOCAL,
     description: "X-address to { classicAddress, tag, test }.",
     schema: S.Struct({ x_address: Text.check(S.isMinLength(1)).annotate(d("X-address")) }),
     handler: ({ x_address }) => xAddressToClassic(x_address),
   }),
   defineTool({
     name: "is_valid_address",
+    title: "Check an address",
+    annotations: LOCAL,
     description: "Whether a string is a valid classic address (checksum included).",
     schema: S.Struct({ address: Text }),
     handler: ({ address }) => isValidClassicAddress(address),
   }),
   defineTool({
     name: "prepare_payment",
+    title: "Prepare a payment",
+    outputSchema: PREPARED,
     description: `Build a Payment. ${PREPARE_NOTE}`,
     schema: S.Struct({
       account: Address,
@@ -155,6 +183,8 @@ export const tools: readonly Tool[] = [
   }),
   defineTool({
     name: "prepare_trust_set",
+    title: "Prepare a trust line",
+    outputSchema: PREPARED,
     description: `Build a TrustSet. ${PREPARE_NOTE}`,
     schema: S.Struct({
       account: Address,
@@ -168,6 +198,8 @@ export const tools: readonly Tool[] = [
   }),
   defineTool({
     name: "prepare_offer_create",
+    title: "Prepare a DEX offer",
+    outputSchema: PREPARED,
     description: `Build an OfferCreate. ${PREPARE_NOTE}`,
     schema: S.Struct({
       account: Address,
@@ -185,6 +217,7 @@ export const tools: readonly Tool[] = [
   }),
   defineTool({
     name: "account_info",
+    title: "Look up an account",
     description: "Account root of an account: Balance (drops), Sequence, Flags, OwnerCount.",
     schema: S.Struct({
       account: Address,
@@ -197,6 +230,7 @@ export const tools: readonly Tool[] = [
   }),
   defineTool({
     name: "tx",
+    title: "Look up a transaction",
     description: "Look up one transaction by hash.",
     schema: S.Struct({ transaction: Hash, network: NetworkArg }),
     handler: ({ transaction, network }, deps) => rpc(deps, network).request("tx", { transaction }),
