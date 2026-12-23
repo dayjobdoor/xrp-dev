@@ -70,14 +70,15 @@ export const requiredBatchSigners = (json: TxJson): string[] => {
 
 /**
  * `BCH\0` + what a `BatchSigner` approves: the Batch's Account, Sequence (or Ticket), Flags and the IDs of its inner
- * transactions, then the signer's own AccountID. The Batch's Fee is not covered: its Account pays it.
+ * transactions, then the signer's own AccountID. The Batch's Fee is not covered: its Account pays it. Throws `CodecError`
+ * for a Batch without a Sequence or Ticket: one filled in later would void the approval.
  */
 export const encodeForSigningBatch = (json: TxJson, signerAccount: string, defs: Definitions = XRPL_DEFINITIONS): Uint8Array => {
   const ids = innerTransactions(json).map((inner) => sha512Half(concatBytes(TX_ID, encodeObject(inner, false, defs))));
   return concatBytes(
     BATCH,
     accountBytes(json.Account, "Account"),
-    uint(json.Sequence || (json.TicketSequence ?? 0), 4, "Sequence"),
+    uint(json.Sequence || json.TicketSequence, 4, "Sequence"),
     uint(json.Flags ?? 0, 4, "Flags"),
     uint(ids.length, 4, "RawTransactions"),
     ...ids,

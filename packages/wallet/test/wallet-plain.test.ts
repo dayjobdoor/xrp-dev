@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { decode, encode, encodeForMultisigning, encodeForSigning, hashTransaction, signerMatchesAccount, verifyTransaction } from "xrp-dev/codec";
+import { CodecError, decode, encode, encodeForMultisigning, encodeForSigning, hashTransaction, signerMatchesAccount, verifyTransaction } from "xrp-dev/codec";
 import { XAHAU_DEFINITIONS } from "xrp-dev/xahau";
 import { Wallet, WalletError, entropyFromPrf, entropyToSeed, toSecretNumbers } from "../src/index.js";
 
@@ -143,6 +143,11 @@ describe("plain Wallet: synchronous, throws WalletError", () => {
       // An approval of one Batch is none of another.
       const { BatchSigners } = other.signBatch(tx);
       expect(verifyTransaction(wallet.sign({ ...tx, Sequence: 9, BatchSigners }).tx_blob)).toBe(false);
+    });
+
+    it("signBatch throws for a Batch whose Sequence is still to be filled in, which would void the approval", () => {
+      const { Sequence: _drop, ...unfilled } = batch(inner({ Account: other.address }), inner({ Sequence: 2 }));
+      expect(() => other.signBatch(unfilled)).toThrow(CodecError);
     });
 
     it("signBatch refuses a Batch that needs no approval of this wallet, and any other transaction", () => {
