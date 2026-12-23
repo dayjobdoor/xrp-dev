@@ -136,6 +136,7 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
   it("refuses to challenge for a fraction of a drop, and takes a decimal amount of an issued currency", async () => {
     const { http } = node();
     await expect(ourShop(http, {}, "0.5").shop(new Request(URL_))).rejects.toThrow("whole number of drops");
+    await expect(ourShop(http, { currency: MPT }, "0.5").shop(new Request(URL_))).rejects.toThrow("whole number of units");
     expect((await ourShop(http, { currency: { currency: "USD", issuer } }, "0.5").shop(new Request(URL_))).status).toBe(402);
   });
 

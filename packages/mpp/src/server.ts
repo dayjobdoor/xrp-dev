@@ -509,7 +509,11 @@ export const charge = (parameters: ChargeParameters) => {
     defaults: { currency, recipient },
     request: ({ request }) => {
       // The route's amount is not known before a request. A challenge for a fraction of a drop could never be paid.
-      if (request.currency === "XRP" && !/^\d+$/.test(request.amount)) throw new Error(`an XRP amount is a whole number of drops (1 XRP = 1000000); got ${JSON.stringify(request.amount)}`);
+      if (!/^\d+$/.test(request.amount)) {
+        const asset = parseCurrency(request.currency);
+        if (asset === "XRP") throw new Error(`an XRP amount is a whole number of drops (1 XRP = 1000000); got ${JSON.stringify(request.amount)}`);
+        if ("mpt_issuance_id" in asset) throw new Error(`an MPT amount is a whole number of units; got ${JSON.stringify(request.amount)}`);
+      }
       // The type rules it out; a caller without types must hear of it before anyone pays.
       if (request.methodDetails?.invoiceId !== undefined) throw new Error("a route cannot set methodDetails.invoiceId: each payment is bound to its own challenge. Use externalId or destinationTag to name an order");
       return {
