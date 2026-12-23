@@ -106,7 +106,7 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | W-R03 | deadline and body size | no response errors at `timeoutMs`; a body over the cap errors before it is read in full |
 | W-R04 | WebSocket request matching | out-of-order replies are matched by id; a disconnect errors every pending request |
 | W-K20 | `toRippleTime` and `fromRippleTime` | match xrpl.js at both ends of the UInt32; anything outside is an error |
-| W-R05 | `autofill` | with a fake client: Fee from the node, Sequence from `account_info`, LastLedgerSequence from the current ledger; fields already set are kept |
+| W-R05 | `autofill` | with a fake client: Fee from the node, Sequence from `account_info`, LastLedgerSequence from the current ledger; fields already set are kept; the fee per transaction type and signer count is rippled 3.5.0's |
 
 ### W: wallet
 
@@ -115,7 +115,7 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | W-W01 | keys from a seed (both algorithms) | fixed vectors; ripple-keypairs |
 | W-W02 | secp256k1 signing | deterministic; the blob matches xrpl.js's (so low-S as ripple-keypairs signs, which W-E04 checks directly); `verifyTransaction` is true |
 | W-W03 | ed25519 signing | the blob matches xrpl.js's, which signs the serialization itself, not a hash |
-| W-W04 | multi-signing | `SigningPubKey` empty, signature in `Signers`; same blob as xrpl.js's multisign |
+| W-W04 | multi-signing | `SigningPubKey` empty, signature in `Signers`; same blob as xrpl.js's multisign, also after `combineSigners`, in any order of signers |
 | W-W05 | Secret Numbers | fixed vectors, per-block checksums, the position of a wrong block in the error, round trip, differential against `@xrplf/secret-numbers` |
 | W-W06 | derivation from a PRF output | the same output gives the same address, a one-bit difference another, a different salt another; HKDF matches values derived with Node's `hkdfSync` |
 | W-W07 | secrets do not leak | `JSON.stringify(wallet)` and `String(wallet)` contain neither the seed nor the private key hex, nor do the errors of a mistyped seed and a refused signature |

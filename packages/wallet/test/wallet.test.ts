@@ -4,8 +4,8 @@ import * as fc from "fast-check";
 import * as keypairs from "ripple-keypairs";
 import { describe, expect, it } from "vite-plus/test";
 import { encode } from "xrp-dev/codec";
-import { signerMatchesAccount, verifyTransaction } from "xrp-dev/effect/codec";
-import { multisign, walletFromSecretNumbers, Wallet as XrplWallet } from "xrpl";
+import { combineSigners, signerMatchesAccount, verifyTransaction } from "xrp-dev/effect/codec";
+import { hashes, multisign, walletFromSecretNumbers, Wallet as XrplWallet } from "xrpl";
 import { bytesToHex } from "xrp-dev/effect/crypto";
 import { entropyFromPrf, entropyToSeed, signingRefusal, toSecretNumbers, Wallet } from "../src/effect.js";
 
@@ -70,6 +70,18 @@ describe("W-W04 multisign", () => {
     );
     expect(ours.map((s) => s.tx_blob)).toEqual(theirs);
     expect(await run(verifyTransaction(multisign(theirs)))).toBe(true);
+    for (const blobs of [theirs, [...theirs].reverse()]) {
+      const combined = await run(combineSigners(blobs));
+      expect(combined).toEqual({ tx_blob: multisign(theirs), hash: hashes.hashSignedTx(multisign(theirs)) });
+    }
+  });
+  it("combineSigners refuses blobs that do not belong together", async () => {
+    const [a, b] = [await run(Wallet.fromSeed("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")), await run(Wallet.fromSeed("sEdSJHS4oiAdz7w2X2ni1gFiqtbJHqE"))];
+    const tx = { ...payment("rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe"), Destination: a.address, Fee: "36" };
+    const byA = (await run(a.sign(tx, { multisign: true }))).tx_blob;
+    const otherByB = (await run(b.sign({ ...tx, Amount: "2" }, { multisign: true }))).tx_blob;
+    const single = (await run(a.sign(payment(a.address)))).tx_blob;
+    for (const blobs of [[], [byA, otherByB], [byA, byA], [single]]) expect(await run(Effect.flip(combineSigners(blobs)))).toMatchObject({ _tag: "CodecError", reason: "bad_type" });
   });
   it("drops an input TxnSignature", async () => {
     const a = await run(Wallet.fromSeed("snoPBrXtMeMyMHUVTgbuqAfg1SUTb"));

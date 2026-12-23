@@ -37,6 +37,35 @@ export const encodeForMultisigning = (json: TxJson, signerAccount: string, defs:
   return concatBytes(MULTISIGN, body, accountBytes(signerAccount, "signerAccount"));
 };
 
+/**
+ * Merges the blobs several signers made of one transaction (`Wallet.sign(tx, { multisign: true })`) into the blob to
+ * submit, `Signers` sorted by AccountID as rippled requires. Throws `CodecError` when the blobs are not multisigned, are of
+ * different transactions, or repeat a signer. It verifies no signature (see `verifyTransaction`) and does not know the
+ * account's signer list or quorum.
+ */
+export const combineSigners = (blobs: readonly string[], defs: Definitions = XRPL_DEFINITIONS): { tx_blob: string; hash: string } => {
+  const bad = (message: string) => new CodecError({ reason: "bad_type", message, field: "Signers" });
+  const signers = new Map<string, unknown>();
+  let common: { json: TxJson; hex: string } | undefined;
+  for (const blob of blobs) {
+    const { Signers, ...json } = decode(blob, defs);
+    if (json.SigningPubKey !== "" || json.TxnSignature !== undefined || !Array.isArray(Signers)) throw bad("a blob is not multisigned");
+    const hex = encode(json, defs);
+    if (common !== undefined && common.hex !== hex) throw bad("the blobs are of different transactions");
+    common = { json, hex };
+    for (const entry of Signers) {
+      const id = bytesToHex(accountBytes(isRecord(entry) && isRecord(entry.Signer) ? entry.Signer.Account : undefined, "Signers"));
+      if (signers.has(id)) throw bad("a signer appears twice");
+      signers.set(id, entry);
+    }
+  }
+  if (common === undefined || signers.size === 0) throw bad("no signers to combine");
+  if (signers.size > MAX_SIGNERS) throw new CodecError({ reason: "out_of_range", message: `more than ${MAX_SIGNERS} signers`, field: "Signers" });
+  const sorted = [...signers.keys()].sort().map((id) => signers.get(id));
+  const tx_blob = encode({ ...common.json, Signers: sorted }, defs);
+  return { tx_blob, hash: hashTransaction(tx_blob) };
+};
+
 // 2000-01-01T00:00:00Z in Unix seconds, where the ledger's clock starts.
 const RIPPLE_EPOCH = 946_684_800;
 

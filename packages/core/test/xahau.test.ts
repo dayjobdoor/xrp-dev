@@ -73,6 +73,11 @@ describe("autofill", () => {
     expect((await run(autofill(client, payment, { definitions: XAHAU_DEFINITIONS, networkId: 0 }))).NetworkID).toBeUndefined();
   });
 
+  it("counts each signature of a multisigned Xahau transaction at its whole price", async () => {
+    const { client } = node({ base_fee: "34", open_ledger_fee: "10" });
+    expect((await run(autofill(client, payment, { definitions: XAHAU_DEFINITIONS, networkId: 21337, signersCount: 2 }))).Fee).toBe("102");
+  });
+
   it("with Xahau's definitions asks for the fee of this transaction and uses base_fee", async () => {
     const { client, asked } = node({ base_fee: "34", open_ledger_fee: "10" });
     const { Sequence: _omit, ...unsequenced } = payment;

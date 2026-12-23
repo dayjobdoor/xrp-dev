@@ -14,6 +14,8 @@ export const decode = /* @__PURE__ */ fails(plain.decode);
 export const encodeForSigning = /* @__PURE__ */ fails(plain.encodeForSigning);
 /** `SMT\0` + signing fields with SigningPubKey emptied + the signer's AccountID. */
 export const encodeForMultisigning = /* @__PURE__ */ fails(plain.encodeForMultisigning);
+/** Merges the blobs several signers made of one transaction into the blob to submit. See `xrp-dev/codec`. */
+export const combineSigners = /* @__PURE__ */ fails(plain.combineSigners);
 /** A date (or Unix milliseconds) in the ledger's seconds since 2000-01-01; fails with `CodecError` outside a UInt32. */
 export const toRippleTime = /* @__PURE__ */ fails(plain.toRippleTime);
 /** The date of a ledger time; fails with `CodecError` for anything but a UInt32. */

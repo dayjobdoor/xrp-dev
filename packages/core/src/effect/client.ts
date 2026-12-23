@@ -378,25 +378,57 @@ const isAccountSequence = (v: unknown): v is number => typeof v === "number" && 
 const asObject = (method: string) => (v: unknown): Effect.Effect<Record<string, unknown>, ClientError> =>
   isRecord(v) ? Effect.succeed(v) : Effect.fail(err("no_result", `${method}: the answer is not an object`));
 
+// The transactions rippled charges one owner reserve increment instead of the base fee, whoever signs.
+const OWNER_RESERVE_FEE = new Set<unknown>(["AccountDelete", "AMMCreate", "LedgerStateFix"]);
+const MAX_SIGNERS = 32;
+
+const elements = (v: unknown, key: string): Record<string, unknown>[] =>
+  Array.isArray(v) ? v.flatMap((e) => (isRecord(e) && isRecord(e[key]) ? [e[key]] : [])) : [];
+
+/** What rippled 3.5.0 charges for a transaction (each transactor's `calculateBaseFee`), in base fees and owner reserve increments. */
+const feeCost = (tx: Record<string, unknown>, signers: number): { base: number; reserves: number } => {
+  if (OWNER_RESERVE_FEE.has(tx.TransactionType)) return { base: 0, reserves: 1 };
+  const cost = { base: 1 + signers, reserves: 0 };
+  if (tx.TransactionType === "EscrowFinish" && typeof tx.Fulfillment === "string") cost.base += 32 + Math.floor(tx.Fulfillment.length / 32); // 16 bytes = 32 hex digits
+  if (typeof tx.TransactionType === "string" && tx.TransactionType.startsWith("ConfidentialMPT")) cost.base += 9;
+  if (tx.TransactionType === "Batch") {
+    cost.base += 1;
+    for (const s of elements(tx.BatchSigners, "BatchSigner")) cost.base += Array.isArray(s.Signers) ? s.Signers.length : 1;
+    for (const inner of elements(tx.RawTransactions, "RawTransaction")) {
+      const c = feeCost(inner, 0);
+      cost.base += c.base;
+      cost.reserves += c.reserves;
+    }
+  }
+  return cost;
+};
+
 /**
  * Fills only missing Fee, Sequence, LastLedgerSequence and, on a network whose id is above 1024 (Xahau), NetworkID. A
  * Fee above `maxFeeDrops` (default 100000 drops = 0.1 XRP, about 10,000x the reference fee) fails rather than clamps,
  * whether the caller or the node supplied it, so a hostile node can burn at most the cap.
  * With Xahau's `definitions` (hooks make the fee depend on the transaction) the fee is asked for this very transaction
  * (`fee` with `tx_blob`) and `base_fee` is used; `open_ledger_fee` only when the node omits it. Any other ledger's
- * `base_fee` ignores the load, so its fee is `open_ledger_fee`, with or without `definitions`.
+ * `base_fee` ignores the load, so its fee is `open_ledger_fee`, with or without `definitions`, times what rippled charges
+ * the transaction: more for `signersCount` signatures (set it before multisigning, since the fee is signed), an
+ * `EscrowFinish` with a `Fulfillment`, a `Batch` (the `BatchSigners` it already has included). `AccountDelete` and
+ * `AMMCreate` cost one owner reserve increment, read from `server_state`: more than the default `maxFeeDrops`, so they
+ * fail with `fee_too_high` until the caller allows it.
  * Xahau's `definitions` without `networkId` (`NETWORK_PRESETS["xahau:mainnet"].networkId`) or a `NetworkID` on the
  * transaction fail with `bad_input` before any request, since Xahau refuses a transaction without one.
  */
 export const autofill = (
   client: RpcClient | PromiseRpcClient,
   tx: TxJson,
-  opts: { maxFeeDrops?: bigint; networkId?: number; definitions?: Definitions } = {},
+  opts: { maxFeeDrops?: bigint; networkId?: number; definitions?: Definitions; signersCount?: number } = {},
 ): Effect.Effect<TxJson, ClientError> =>
   Effect.gen(function* () {
     const rpc = toEffectClient(client);
     const maxFeeDrops = opts.maxFeeDrops ?? DEFAULT_MAX_FEE_DROPS;
     const out: TxJson = { ...tx };
+    const signersCount = opts.signersCount ?? 0;
+    if (!Number.isInteger(signersCount) || signersCount < 0 || signersCount > MAX_SIGNERS)
+      return yield* Effect.fail(err("bad_input", `autofill: signersCount must be an integer from 0 to ${MAX_SIGNERS}`));
     const hookDefinitions = opts.definitions?.fieldByName.has("Hooks") ? opts.definitions : undefined;
     // Not read from the node (`server_info`'s network_id): NetworkID is what stops a signature from being replayed on
     // another network, so it comes from the caller, never from the node it is sent to.
@@ -417,13 +449,23 @@ export const autofill = (
         const drops = isRecord(fee.drops) ? fee.drops : {};
         const feeDrops = (hookDefinitions ? drops.base_fee : undefined) ?? drops.open_ledger_fee;
         if (typeof feeDrops !== "string" || !/^\d+$/.test(feeDrops)) return yield* Effect.fail(err("no_result", "fee: missing drops.open_ledger_fee"));
-        out.Fee = feeDrops;
+        // A hook ledger priced this very transaction, but unsigned: each signature is then counted at that whole price, never too little.
+        const cost = hookDefinitions ? { base: 1 + signersCount, reserves: 0 } : feeCost(out, signersCount);
+        let total = BigInt(feeDrops) * BigInt(cost.base);
+        if (cost.reserves > 0) {
+          const { state } = yield* rpc.request("server_state").pipe(Effect.flatMap(asObject("server_state")));
+          const increment = isRecord(state) && isRecord(state.validated_ledger) ? state.validated_ledger.reserve_inc : undefined;
+          if (typeof increment !== "number" || !Number.isSafeInteger(increment) || increment <= 0)
+            return yield* Effect.fail(err("no_result", "server_state: missing or invalid validated_ledger.reserve_inc"));
+          total += BigInt(increment) * BigInt(cost.reserves);
+        }
+        out.Fee = String(total);
       }
       ledgerIndex = fee.ledger_current_index;
     }
     const finalFee = String(out.Fee);
     if (/^\d+$/.test(finalFee) && BigInt(finalFee) > maxFeeDrops)
-      return yield* Effect.fail(err("fee_too_high", `fee: ${finalFee} drops exceeds the ${maxFeeDrops} drop cap`));
+      return yield* Effect.fail(err("fee_too_high", `fee: ${finalFee} drops exceeds the ${maxFeeDrops} drop cap (maxFeeDrops)`));
     if (needLastLedger) {
       if (!isLedgerIndex(ledgerIndex)) {
         const current = yield* rpc.request("ledger_current").pipe(Effect.flatMap(asObject("ledger_current")));

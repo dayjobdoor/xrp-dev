@@ -486,6 +486,40 @@ describe("autofill / submit", () => {
     expect(decode(probe, XAHAU_DEFINITIONS)).toMatchObject({ Fee: "0", Sequence: 0 });
   });
 
+  // Expected drops from each transactor's calculateBaseFee in rippled 3.5.0, at a base fee of 12 and an increment of 200000.
+  const inner = (TransactionType: string) => ({ RawTransaction: { TransactionType } });
+  it.each([
+    ["a payment with 3 signers", { TransactionType: "Payment" }, 3, "48"],
+    ["an EscrowFinish without a fulfillment", { TransactionType: "EscrowFinish" }, 0, "12"],
+    ["an EscrowFinish with a 36-byte fulfillment", { TransactionType: "EscrowFinish", Fulfillment: "AB".repeat(36) }, 0, "420"],
+    ["a Batch of two", { TransactionType: "Batch", RawTransactions: [inner("Payment"), inner("OfferCreate")] }, 0, "48"],
+    [
+      "a Batch with a single and a multisigned BatchSigner",
+      { TransactionType: "Batch", RawTransactions: [inner("Payment")], BatchSigners: [{ BatchSigner: { TxnSignature: "AB" } }, { BatchSigner: { Signers: [{}, {}] } }] },
+      0,
+      "72",
+    ],
+    ["an AMMCreate, whoever signs", { TransactionType: "AMMCreate" }, 2, "200000"],
+    ["an AccountDelete", { TransactionType: "AccountDelete" }, 0, "200000"],
+  ])("charges %s what rippled does", async (_, tx, signersCount, fee) => {
+    const { client } = stub({ ...h, server_state: { state: { validated_ledger: { reserve_inc: 200_000 } } } });
+    expect((await Effect.runPromise(autofill(client, { Account: "rA", ...tx }, { signersCount, maxFeeDrops: 200_000n }))).Fee).toBe(fee);
+  });
+
+  it("does not spend an owner reserve on a fee unless the caller allows it, and refuses a node that does not name it", async () => {
+    const tx = { Account: "rA", TransactionType: "AccountDelete" };
+    const { client } = stub({ ...h, server_state: { state: { validated_ledger: { reserve_inc: 200_000 } } } });
+    expect((await run(autofill(client, tx))).reason).toBe("fee_too_high");
+    for (const state of [{}, { validated_ledger: { reserve_inc: "200000" } }, { validated_ledger: { reserve_inc: -1 } }])
+      expect((await run(autofill(stub({ ...h, server_state: { state } }).client, tx, { maxFeeDrops: 10n ** 9n }))).reason).toBe("no_result");
+  });
+
+  it.each([-1, 1.5, 33, NaN])("refuses signersCount %s before asking the node", async (signersCount) => {
+    const { client, calls } = stub(h);
+    expect((await run(autofill(client, { Account: "rA" }, { signersCount }))).reason).toBe("bad_input");
+    expect(calls).toEqual([]);
+  });
+
   it("falls back to ledger_current", async () => {
     const { client } = stub({ ...h, fee: { drops: { open_ledger_fee: "12" } }, ledger_current: { ledger_current_index: 50 } });
     const out = await Effect.runPromise(autofill(client, { Account: "rA" }));
