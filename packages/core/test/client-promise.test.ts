@@ -3,6 +3,8 @@ import {
   Client,
   ClientError,
   autofill,
+  createFailoverClient,
+  paginate,
   submit,
   PUBLIC_RPC_URLS,
   bytesToHex,
@@ -374,6 +376,82 @@ describe("submitAndWait", () => {
     const { client, calls } = node({});
     await expect(submitAndWait(client, "zz")).rejects.toMatchObject({ _tag: "CodecError" });
     expect(calls).toEqual([]);
+  });
+});
+
+describe("W-R06 createFailoverClient", () => {
+  const down = (reason: ClientError["reason"]) => new ClientError({ reason, message: reason });
+
+  it.each(["timeout", "http", "closed"] as const)("moves on when a node fails with %s, and stays with the one that answered", async (reason) => {
+    const a = node({ ping: down(reason) });
+    const b = node({ ping: { from: "b" } });
+    const client = createFailoverClient([a.client, b.client]);
+    expect(await client.request("ping")).toEqual({ from: "b" });
+    expect(await client.request("ping")).toEqual({ from: "b" });
+    expect([a.calls.length, b.calls.length]).toEqual([1, 2]);
+  });
+
+  it("returns a node's refusal without asking another node", async () => {
+    const b = node({ tx: {} });
+    await expect(createFailoverClient([node({ tx: notFound }).client, b.client]).request("tx")).rejects.toBe(notFound);
+    expect(b.calls).toEqual([]);
+  });
+
+  it("asks each node once, then rejects with the last error; an empty list is refused", async () => {
+    const [a, b] = [node({ ping: down("http") }), node({ ping: down("timeout") })];
+    await expect(createFailoverClient([a.client, b.client]).request("ping")).rejects.toMatchObject({ reason: "timeout" });
+    expect([a.calls.length, b.calls.length]).toEqual([1, 1]);
+    expect(() => createFailoverClient([])).toThrow(ClientError);
+  });
+
+  it("does not try another node for an aborted request", async () => {
+    const stop = new AbortController();
+    const a: RpcClient = { request: async () => (stop.abort(), Promise.reject(down("closed"))) };
+    const b = node({ ping: {} });
+    await expect(createFailoverClient([a, b.client]).request("ping", undefined, { signal: stop.signal })).rejects.toMatchObject({ reason: "closed" });
+    expect(b.calls).toEqual([]);
+  });
+});
+
+describe("W-R06 paginate", () => {
+  const all = async (pages: AsyncIterable<unknown>) => {
+    const out: unknown[] = [];
+    for await (const entry of pages) out.push(entry);
+    return out;
+  };
+
+  // ledger_data names its ledger as a string.
+  it.each([77, "77"])("reads every page from the ledger of the first one (ledger_index %j)", async (ledger_index) => {
+    const { client, asked } = node({ account_lines: (n: number) => (n < 3 ? { lines: [n], ledger_index, marker: `m${n}` } : { lines: [n], ledger_index }) });
+    expect(await all(paginate(client, "account_lines", { account: ACCOUNT }, "lines"))).toEqual([1, 2, 3]);
+    expect(asked.map((a) => a.params)).toEqual([
+      { account: ACCOUNT, ledger_index: "validated" },
+      { account: ACCOUNT, ledger_index: 77, marker: "m1" },
+      { account: ACCOUNT, ledger_index: 77, marker: "m2" },
+    ]);
+  });
+
+  it("does not narrow account_tx to one ledger, and keeps a ledger_hash", async () => {
+    const answer = (n: number) => ({ transactions: [n], state: [n], ledger_index: 5, ...(n === 1 && { marker: { ledger: 9, seq: 1 } }) });
+    const { client, asked } = node({ account_tx: answer, ledger_data: answer });
+    await all(paginate(client, "account_tx", { account: ACCOUNT }, "transactions"));
+    await all(paginate(client, "ledger_data", { ledger_hash: "AB" }, "state"));
+    const marker = { ledger: 9, seq: 1 };
+    expect(asked.map((a) => a.params)).toEqual([{ account: ACCOUNT }, { account: ACCOUNT, marker }, { ledger_hash: "AB" }, { ledger_hash: "AB", marker }]);
+  });
+
+  it("asks for no page the caller does not reach", async () => {
+    const { client, calls } = node({ account_lines: (n: number) => ({ lines: [n], ledger_index: 5, marker: n }) });
+    for await (const line of paginate(client, "account_lines", {}, "lines")) if (line === 2) break;
+    expect(calls).toHaveLength(2);
+  });
+
+  it.each([
+    ["an answer without the array", { lines: "x" }, "no_result"],
+    ["a marker that does not advance", { lines: [], ledger_index: 5, marker: "same" }, "no_result"],
+    ["a second page of the open ledger", { lines: [], ledger_current_index: 5, marker: "m" }, "bad_input"],
+  ])("fails on %s", async (_, answer, reason) => {
+    await expect(all(paginate(node({ account_lines: answer }).client, "account_lines", {}, "lines"))).rejects.toMatchObject({ reason });
   });
 });
 

@@ -59,6 +59,66 @@ export const autofill = (client: RpcClient, tx: TxJson, opts: NonNullable<Parame
 /** Submits an already signed hex blob; does not sign. */
 export const submit = (client: RpcClient, txBlob: string, options?: CallOptions): Promise<fx.SubmitResult> => run(fx.submit(client, txBlob), options);
 
+// Reasons that say the node could not be used, not that it refused the request.
+const UNREACHABLE: ReadonlySet<ClientError["reason"]> = new Set(["timeout", "http", "closed"]);
+
+/**
+ * One client over several nodes of the same network: a request goes to the node that last answered, and to the next one
+ * when that node is unreachable (`ClientError` reason `timeout`, `http` or `closed`). Any other error is the answer. After
+ * every node failed it rejects with the last error. A `submit` that timed out may be sent twice, which is harmless: a
+ * signed blob applies once. Throws `ClientError` (`bad_input`) for an empty list.
+ */
+export const createFailoverClient = (clients: readonly RpcClient[]): RpcClient => {
+  if (clients.length === 0) throw new ClientError({ reason: "bad_input", message: "createFailoverClient needs at least one client" });
+  let preferred = 0;
+  return {
+    async request(method, params, options) {
+      const first = preferred;
+      for (let i = 0; ; i++) {
+        const index = (first + i) % clients.length;
+        try {
+          const answer = await clients[index]!.request(method, params, options);
+          preferred = index;
+          return answer;
+        } catch (e) {
+          if (i + 1 >= clients.length || options?.signal?.aborted || !(e instanceof ClientError) || !UNREACHABLE.has(e.reason)) throw e;
+        }
+      }
+    },
+  };
+};
+
+// Their `ledger_index` selects the history to search, not the state to read: pinning it would drop every other ledger.
+const HISTORY_METHODS = new Set(["account_tx", "nft_history", "mpt_history"]);
+
+/**
+ * Every entry of a method that answers in pages (`account_lines`, `account_objects`, `ledger_data`, `account_tx`, ...):
+ * `for await (const line of paginate(client, "account_lines", { account }, "lines"))`. `key` names the array in the
+ * answer; an entry is what the node sent, so check it. The first page reads the validated ledger unless `params` name
+ * one, and the others that same ledger, so entries are neither skipped nor repeated when a ledger closes in between.
+ * Stop early with `break`. Throws `ClientError`: the request's, `no_result` for an answer without the array or with a
+ * marker that does not advance, `bad_input` when a second page is needed of the open ledger (`"current"`).
+ */
+export async function* paginate(client: RpcClient, method: string, params: Record<string, unknown>, key: string, options?: fx.RequestOptions): AsyncGenerator<unknown, void, undefined> {
+  const pins = !HISTORY_METHODS.has(method) && params.ledger_hash === undefined;
+  let page = pins ? { ...params, ledger_index: params.ledger_index ?? "validated" } : params;
+  for (;;) {
+    const answer = await client.request(method, page, options);
+    const entries = isRecord(answer) ? answer[key] : undefined;
+    if (!isRecord(answer) || !Array.isArray(entries)) throw noAnswer(method);
+    yield* entries;
+    const { marker } = answer;
+    if (marker === undefined || marker === null) return;
+    if (JSON.stringify(marker) === JSON.stringify(page.marker)) throw new ClientError({ reason: "no_result", message: `${method}: the marker does not advance` });
+    if (!pins) page = { ...page, marker };
+    else {
+      const ledger = Number(answer.ledger_index); // `ledger_data` sends it as a string
+      if (!Number.isSafeInteger(ledger) || ledger <= 0) throw new ClientError({ reason: "bad_input", message: `${method}: only a closed ledger can be read in pages; pass ledger_index "validated"` });
+      page = { ...page, ledger_index: ledger, marker };
+    }
+  }
+}
+
 export interface SubmitAndWaitOptions extends CallOptions {
   /** Gives up after this long (reason `timeout`). Default 90 s, about the life of a `LastLedgerSequence` that `autofill` sets. */
   timeoutMs?: number;
