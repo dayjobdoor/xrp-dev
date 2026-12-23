@@ -122,7 +122,9 @@ export async function* paginate(client: RpcClient, method: string, params: Recor
       const ledger = Number(answer.ledger_index); // `ledger_data` sends it as a string
       // `ledger_data` numbers the open ledger in `ledger_index` too; only `ledger_current_index` tells it apart.
       if (answer.ledger_current_index !== undefined || !Number.isSafeInteger(ledger) || ledger <= 0) throw new ClientError({ reason: "bad_input", message: `${method}: only a closed ledger can be read in pages; pass ledger_index "validated"` });
-      page = { ...page, ledger_index: ledger, marker };
+      // By hash where the node names one: two nodes may close different ledgers with the same index before one is validated.
+      const { ledger_index: _named, ...rest } = page;
+      page = { ...rest, ...(typeof answer.ledger_hash === "string" ? { ledger_hash: answer.ledger_hash } : { ledger_index: ledger }), marker };
     }
   }
 }

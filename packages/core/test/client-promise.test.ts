@@ -437,6 +437,12 @@ describe("W-R06 paginate", () => {
     ]);
   });
 
+  it("names the first page's ledger by its hash when the node gives one", async () => {
+    const { client, asked } = node({ account_lines: (n: number) => ({ lines: [n], ledger_index: 77, ledger_hash: "AB", ...(n < 3 && { marker: n }) }) });
+    await all(paginate(client, "account_lines", { ledger_index: "closed" }, "lines"));
+    expect(asked.map((a) => a.params)).toEqual([{ ledger_index: "closed" }, { ledger_hash: "AB", marker: 1 }, { ledger_hash: "AB", marker: 2 }]);
+  });
+
   it("does not narrow account_tx to one ledger, and keeps a ledger_hash", async () => {
     const answer = (n: number) => ({ transactions: [n], state: [n], ledger_index: 5, ...(n === 1 && { marker: { ledger: 9, seq: 1 } }) });
     const { client, asked } = node({ account_tx: answer, ledger_data: answer });
