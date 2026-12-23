@@ -42,6 +42,7 @@ wallet.destroy();
 A wallet exposes `address`, `publicKey` and `algorithm`. Its `toJSON`, `toString` and `util.inspect` show the address and public key only.
 
 - `sign(tx, { multisign?, definitions? })` returns `{ tx_blob, hash }`. With `multisign: true` it adds this wallet's entry to `Signers` (the transaction's `Account` is another account); a transaction that already has `Signers` is rejected; merge the signers' blobs with `combineSigners` from `xrp-dev/codec`. The single-sign path rejects a transaction whose `Account` is not this wallet's address (`bad_tx`). It does not autofill: set `Fee`, `Sequence` and `LastLedgerSequence` (`autofill` from `xrp-dev/client`). `Flags` must be a number. `definitions` are the codec tables of the ledger: pass `XAHAU_DEFINITIONS` (from `xrp-dev/xahau`) for Xahau; the refusals below are checked on the transaction decoded with them.
+- `signBatch(tx, { definitions? })` approves a `Batch` that another account submits; see [Batch](#batch).
 - `signMessage(bytes)` returns the hex signature, byte-compatible with ripple-keypairs' `sign`. It refuses bytes that start with an XRPL hash prefix (`STX\0`, `SMT\0`, …; three upper-case letters and a zero byte): a signature over those is a valid transaction. Refusal is `bad_message`.
 - `destroy()` zeroes the key bytes the wallet owns (a `Uint8Array`; BigInt copies made inside the curve code cannot be erased); every later sign throws `destroyed`. A sign already in flight finishes with its own copy of the key.
 
@@ -57,10 +58,28 @@ A wallet exposes `address`, `publicKey` and `algorithm`. Its `toJSON`, `toString
 
 - `SetRegularKey`, `SignerListSet`, `DelegateSet`: they hand control of the account to another key. `SetHook` (Xahau): it installs code that can block or emit transactions for the account. `Import` (Xahau): refused when the XPOP's inner XRPL transaction is `SetRegularKey` or `SignerListSet` (Xahau carries the keying over to the account) or when the XPOP cannot be read. An inner `AccountSet`, the standard burn-to-mint transaction, stays signable: Xahau carries only the account's own mainnet flags over.
 - `AccountSet` with `SetFlag: 4` (`asfDisableMaster`).
-- `Batch`: the inner transactions cannot be reviewed individually.
+- `Batch`: when any inner transaction is one of the above, is itself a `Batch`, or cannot be read. The message names its position.
 - Any transaction whose `TransactionType` is not a string (fail closed).
 
-`Wallet.sign` applies this to what it actually signs: it encodes one snapshot of your object, decodes the blob and checks the decoded JSON, so numeric type codes (`5`, `12`, `71`, …) and getters that change between reads cannot slip through. A refusal is `WalletError` reason `refused`. `PasskeyAdapter` applies the same refusals before it prompts. They hold for every signer in this package and are not configurable.
+`Wallet.sign` and `signBatch` apply this to what they actually sign: they encode your object once, decode the blob, check the decoded JSON and sign that, so numeric type codes (`5`, `12`, …) and getters that change between reads, also inside a Batch, cannot slip through. A refusal is `WalletError` reason `refused`. `PasskeyAdapter` applies the same refusals before it prompts. They hold for every signer in this package and are not configurable.
+
+### Batch
+
+A `Batch` applies up to 8 transactions together. The refusals look only at who controls the account: show every inner transaction to the user before signing. Each inner transaction is unsigned and pays no fee of its own, and `autofill` does not fill it: set `Fee: "0"`, `SigningPubKey: ""`, `Flags` with `0x40000000` (`tfInnerBatchTxn`) and its `Sequence`, which for the Batch's own account follows the Batch's.
+
+```ts
+const inner = (tx) => ({ RawTransaction: { ...tx, Fee: "0", SigningPubKey: "", Flags: 0x40000000 } });
+const batch = await autofill(client, {
+  TransactionType: "Batch", Account: alice.address, Sequence: 7, Flags: 0x00010000, // tfAllOrNothing
+  RawTransactions: [
+    inner({ TransactionType: "Payment", Account: alice.address, Destination: bob.address, Amount: "3", Sequence: 8 }),
+    inner({ TransactionType: "Payment", Account: bob.address, Destination: alice.address, Amount: "5", Sequence: 21 }),
+  ],
+}, { signersCount: 1 }); // one approval besides Alice's own signature
+const { tx_blob } = alice.sign(bob.signBatch(batch));
+```
+
+Every other account with a transaction in the Batch approves it with `signBatch`, which returns the transaction with that account's entry in `BatchSigners`; pass it from one account to the next. `requiredBatchSigners(tx)` in `xrp-dev/codec` lists them. An approval covers the Batch's account, sequence, flags and all inner transactions, not its fee.
 
 ## Passkey adapter
 

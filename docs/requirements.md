@@ -39,7 +39,7 @@ Browsers need a secure context for WebAuthn and `crypto.subtle`. A passkey walle
 - A plain entry (`crypto`, `address`, `codec`, `auth`, `name`, `wallet`) loads no `effect`.
 - A package imports its dependencies, never another package's `src/`.
 - Runtime dependencies of core are `@noble/curves`, `@noble/hashes` and `effect`. `xrpl`, `xrpl-connect`, `hono` and `mppx` are optional peers: `xrpl` and `xrpl-connect` only for types of `xrp-dev/passkey`, `hono` for `xrp-dev/x402`, `mppx` for `xrp-dev/mpp/*`.
-- `xrp-dev/wallet` refuses to sign `Batch`, `SetRegularKey`, `SignerListSet`, `DelegateSet`, `SetHook`, an `AccountSet` that sets `asfDisableMaster`, and a Xahau `Import` whose XPOP cannot be read or whose inner transaction hands over the account's keys. The refusal messages stay Japanese.
+- `xrp-dev/wallet` refuses to sign `SetRegularKey`, `SignerListSet`, `DelegateSet`, `SetHook`, an `AccountSet` that sets `asfDisableMaster`, a Xahau `Import` whose XPOP cannot be read or whose inner transaction hands over the account's keys, and a `Batch` that holds one of these, another `Batch` or a transaction it cannot read. The refusal messages stay Japanese.
 - Secrets never enter the repository. Releases are keyless (npm trusted publishing).
 - Not independently audited as a whole. The curves and hashes are noble's (audited, see its README); the codec, address and seed code, client, wallet, MCP, x402 and MPP code are this repository's and have not been reviewed by a third party. The READMEs say so until that review exists.
 - Ledger-native passkey signing (XLS-83d) is not supported.

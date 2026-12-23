@@ -14,6 +14,10 @@ export const decode = /* @__PURE__ */ fails(plain.decode);
 export const encodeForSigning = /* @__PURE__ */ fails(plain.encodeForSigning);
 /** `SMT\0` + signing fields with SigningPubKey emptied + the signer's AccountID. */
 export const encodeForMultisigning = /* @__PURE__ */ fails(plain.encodeForMultisigning);
+/** `BCH\0` + what a `BatchSigner` approves of a `Batch`. See `xrp-dev/codec`. */
+export const encodeForSigningBatch = /* @__PURE__ */ fails(plain.encodeForSigningBatch);
+/** The accounts that must approve a `Batch` besides its own `Account`. See `xrp-dev/codec`. */
+export const requiredBatchSigners = /* @__PURE__ */ fails(plain.requiredBatchSigners);
 /** Merges the blobs several signers made of one transaction into the blob to submit. See `xrp-dev/codec`. */
 export const combineSigners = /* @__PURE__ */ fails(plain.combineSigners);
 /** A date (or Unix milliseconds) in the ledger's seconds since 2000-01-01; fails with `CodecError` outside a UInt32. */

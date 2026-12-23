@@ -72,6 +72,7 @@ The XRP Ledger protocol freezes these values; a change is a bug.
 | X-address prefix | mainnet `0x05 0x44`, testnet `0x04 0x93` | XLS-5d |
 | Single-signing prefix | `0x53545800` (`STX\0`) | `encodeForSigning` |
 | Multi-signing prefix | `0x534D5400` (`SMT\0`); the signer's AccountID is appended | `encodeForMultisigning` |
+| Batch approval prefix | `0x42434800` (`BCH\0`); the signer's AccountID is appended | `encodeForSigningBatch` |
 | Transaction ID prefix | `0x54584E00` (`TXN\0`) | `hashTransaction` |
 | ed25519 public key | 33 bytes, `0xED` prepended | same length as a compressed secp256k1 key |
 
@@ -85,6 +86,8 @@ The account ID is `ripemd160(sha256(publicKey))`. `publicKeyToAddress` rejects a
 - Secret Numbers (XLS-12) use 16 bytes of entropy as 8 blocks of 2 bytes, each followed by a one-digit checksum. The default algorithm is secp256k1.
 - A passkey's PRF output (32 bytes) goes through HKDF-SHA256 to 16 bytes of entropy (`Wallet.fromPrf`, `entropyFromPrf`). The default PRF input, HKDF salt and info are `xrp-dev/prf/v1` (`packages/wallet/src/prf.ts`). They are frozen per version: changing one changes every address derived from a passkey. An app with its own scheme passes `derivation` (`prfInput`, `salt`, `info`); a new scheme needs a pinned vector from an independent oracle.
 - In multisigning, `SigningPubKey` is empty and the signature goes into `Signers`.
+- The wallet signs the decoded transaction that `signingRefusal` checked, never the caller's object again: nested objects (a Batch's inner transactions) can change between two reads.
+- A `Batch` is signed by its own `Account` like any transaction. The other accounts in it sign `BCH\0` ‖ Account ‖ Sequence or Ticket ‖ Flags ‖ count ‖ inner transaction IDs ‖ their own AccountID into `BatchSigners` (rippled's `serializeBatch`).
 
 ### Codec
 

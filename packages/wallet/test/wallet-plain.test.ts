@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { decode, encodeForMultisigning, encodeForSigning, hashTransaction, signerMatchesAccount, verifyTransaction } from "xrp-dev/codec";
+import { decode, encode, encodeForMultisigning, encodeForSigning, hashTransaction, signerMatchesAccount, verifyTransaction } from "xrp-dev/codec";
 import { XAHAU_DEFINITIONS } from "xrp-dev/xahau";
 import { Wallet, WalletError, entropyFromPrf, entropyToSeed, toSecretNumbers } from "../src/index.js";
 
@@ -75,11 +75,11 @@ describe("plain Wallet: synchronous, throws WalletError", () => {
   it.each([
     ["numeric SetRegularKey", { TransactionType: 5 }, {}],
     ["numeric SignerListSet", { TransactionType: 12 }, {}],
-    ["numeric Batch", { TransactionType: 71 }, {}],
+    ["numeric Batch without inner transactions", { TransactionType: 71 }, {}],
     ["numeric AccountSet disabling the master key", { TransactionType: 3, SetFlag: 4 }, {}],
     ["named SetRegularKey", { TransactionType: "SetRegularKey" }, {}],
     ["named SignerListSet", { TransactionType: "SignerListSet" }, {}],
-    ["named Batch", { TransactionType: "Batch" }, {}],
+    ["Batch with an empty list", { TransactionType: "Batch", RawTransactions: [] }, {}],
     ["named DelegateSet", { TransactionType: "DelegateSet" }, {}],
     ["named AccountSet disabling the master key", { TransactionType: "AccountSet", SetFlag: 4 }, {}],
     ["Xahau SetHook", { TransactionType: "SetHook" }, { definitions: XAHAU_DEFINITIONS }],
@@ -88,6 +88,68 @@ describe("plain Wallet: synchronous, throws WalletError", () => {
     const wallet = Wallet.fromSeed(SEED);
     expect(reasonOf(() => wallet.sign({ ...payment(wallet.address), ...extra }, opts))).toBe("refused");
     expect(reasonOf(() => wallet.sign({ ...payment(wallet.address), ...extra }, { ...opts, multisign: true }))).toBe("refused");
+  });
+
+  describe("Batch", () => {
+    const wallet = Wallet.fromSeed(SEED);
+    const other = Wallet.fromSeed("sEdSJHS4oiAdz7w2X2ni1gFiqtbJHqE");
+    const inner = (extra: Record<string, unknown> = {}) => ({ RawTransaction: { ...payment(GENESIS), Fee: "0", Flags: 0x40000000, SigningPubKey: "", ...extra } });
+    const batch = (...RawTransactions: unknown[]) => ({ TransactionType: "Batch", Account: GENESIS, Fee: "40", Sequence: 1, Flags: 0x00010000, RawTransactions });
+
+    it("is signed when every inner transaction could be signed alone", () => {
+      const { tx_blob } = wallet.sign(batch(inner({ Sequence: 2 }), inner({ Sequence: 3 })));
+      expect(verifyTransaction(tx_blob)).toBe(true);
+      expect(decode(tx_blob).RawTransactions).toEqual([inner({ Sequence: 2 }), inner({ Sequence: 3 })]);
+    });
+
+    it.each([
+      ["SetRegularKey", inner({ TransactionType: "SetRegularKey" })],
+      ["SetRegularKey by its number", inner({ TransactionType: 5 })],
+      ["SignerListSet", inner({ TransactionType: "SignerListSet" })],
+      ["DelegateSet", inner({ TransactionType: "DelegateSet" })],
+      ["an AccountSet disabling the master key", inner({ TransactionType: "AccountSet", SetFlag: 4 })],
+      ["another Batch", inner({ TransactionType: "Batch", RawTransactions: [inner()] })],
+      ["an entry that is not a RawTransaction", { Memo: { MemoData: "AB" } }],
+    ])("holding %s is refused, however it is signed", (_, bad) => {
+      const tx = batch(inner({ Sequence: 2 }), bad);
+      expect(reasonOf(() => wallet.sign(tx))).toBe("refused");
+      expect(reasonOf(() => other.sign(tx, { multisign: true }))).toBe("refused");
+      expect(reasonOf(() => other.signBatch(batch(inner({ Account: other.address }), bad)))).toBe("refused");
+    });
+
+    it("never signs an inner transaction it did not check, whenever a getter changes its answer", () => {
+      const signedTypes = [1, 2, 3, 4, 5, 6].map((honestReads) => {
+        let reads = 0;
+        const changing = inner({ Sequence: 2 });
+        Object.defineProperty(changing.RawTransaction, "TransactionType", { enumerable: true, get: () => (reads++ < honestReads ? "Payment" : "SetRegularKey") });
+        try {
+          const [first] = decode(wallet.sign(batch(changing, inner({ Sequence: 3 }))).tx_blob).RawTransactions as ReturnType<typeof inner>[];
+          return first!.RawTransaction.TransactionType;
+        } catch (e) {
+          return (e as WalletError).reason;
+        }
+      });
+      expect(signedTypes).toContain("Payment");
+      expect(signedTypes).not.toContain("SetRegularKey");
+    });
+
+    it("of two accounts verifies only with the other account's approval, given before or after its own Account signs", () => {
+      const tx = batch(inner({ Sequence: 2 }), inner({ Account: other.address, Destination: GENESIS }));
+      const alone = wallet.sign(tx).tx_blob;
+      expect(verifyTransaction(alone)).toBe(false);
+      const { tx_blob } = wallet.sign(other.signBatch(tx));
+      expect(verifyTransaction(tx_blob)).toBe(true);
+      expect(encode(other.signBatch(decode(alone)))).toBe(tx_blob);
+      // An approval of one Batch is none of another.
+      const { BatchSigners } = other.signBatch(tx);
+      expect(verifyTransaction(wallet.sign({ ...tx, Sequence: 9, BatchSigners }).tx_blob)).toBe(false);
+    });
+
+    it("signBatch refuses a Batch that needs no approval of this wallet, and any other transaction", () => {
+      expect(reasonOf(() => wallet.signBatch(batch(inner(), inner({ Sequence: 2 }))))).toBe("bad_tx");
+      expect(reasonOf(() => other.signBatch(batch(inner(), inner({ Sequence: 2 }))))).toBe("bad_tx");
+      expect(reasonOf(() => wallet.signBatch(payment(GENESIS)))).toBe("bad_tx");
+    });
   });
 
   it("signs an AccountSet that sets a flag other than asfDisableMaster", () => {

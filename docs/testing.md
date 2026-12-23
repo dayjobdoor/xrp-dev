@@ -121,6 +121,7 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | W-W06 | derivation from a PRF output | the same output gives the same address, a one-bit difference another, a different salt another; HKDF matches values derived with Node's `hkdfSync` |
 | W-W07 | secrets do not leak | `JSON.stringify(wallet)` and `String(wallet)` contain neither the seed nor the private key hex, nor do the errors of a mistyped seed and a refused signature |
 | W-W08 | `destroy()` | `sign` fails with `destroyed`; that the private-key bytes are 0 is checked in `zeroing.test.ts` |
+| W-W09 | Batch approvals | `signBatch` by two accounts gives the `BatchSigners` of xrpl.js's `signMultiBatch` and `combineBatchSigners`; `verifyTransaction` needs every approval and refuses one of another Batch |
 
 ### K: passkey adapter
 

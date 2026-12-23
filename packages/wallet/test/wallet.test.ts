@@ -4,8 +4,8 @@ import * as fc from "fast-check";
 import * as keypairs from "ripple-keypairs";
 import { describe, expect, it } from "vite-plus/test";
 import { encode } from "xrp-dev/codec";
-import { combineSigners, signerMatchesAccount, verifyTransaction } from "xrp-dev/effect/codec";
-import { hashes, multisign, walletFromSecretNumbers, Wallet as XrplWallet } from "xrpl";
+import { combineSigners, decode, signerMatchesAccount, verifyTransaction } from "xrp-dev/effect/codec";
+import { type Batch, combineBatchSigners, hashes, multisign, signMultiBatch, walletFromSecretNumbers, Wallet as XrplWallet } from "xrpl";
 import { bytesToHex } from "xrp-dev/effect/crypto";
 import { entropyFromPrf, entropyToSeed, signingRefusal, toSecretNumbers, Wallet } from "../src/effect.js";
 
@@ -88,6 +88,38 @@ describe("W-W04 multisign", () => {
     const tx = { ...payment("rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe"), Fee: "36" };
     const clean = await run(a.sign(tx, { multisign: true }));
     expect(await run(a.sign({ ...tx, TxnSignature: "AB" }, { multisign: true }))).toEqual(clean);
+  });
+});
+
+describe("W-W09 Batch approvals", () => {
+  const seeds = ["snoPBrXtMeMyMHUVTgbuqAfg1SUTb", "sEdSJHS4oiAdz7w2X2ni1gFiqtbJHqE"];
+  const OUTER = "rLNaPoKeeBjZe2qs6x52yVPZpZ8td4dc6w";
+  const inner = (account: string, extra = {}) => ({ RawTransaction: { ...payment(account), Destination: OUTER, Fee: "0", Flags: 0x40000000, SigningPubKey: "", ...extra } });
+
+  it.each([
+    ["a Sequence", { Sequence: 5 }],
+    ["a Ticket", { Sequence: 0, TicketSequence: 9 }],
+  ])("signBatch by two accounts matches xrpl.js for a Batch with %s", async (_, sequence) => {
+    const theirs = seeds.map((s) => XrplWallet.fromSeed(s));
+    const [a, b] = theirs.map((w) => w.address) as [string, string];
+    const tx = { TransactionType: "Batch", Account: OUTER, Fee: "60", Flags: 0x00010000, ...sequence, RawTransactions: [inner(a), inner(b), inner(a, { Sequence: 8 })] };
+    const signedByThem = theirs.map((w) => {
+      const copy = structuredClone(tx) as unknown as Batch;
+      signMultiBatch(w, copy);
+      return copy;
+    });
+    const expected = (await run(decode(combineBatchSigners(signedByThem)))).BatchSigners;
+    const ours = await Promise.all(seeds.map((s) => run(Wallet.fromSeed(s))));
+    for (const [first, second] of [[ours[0]!, ours[1]!], [ours[1]!, ours[0]!]] as const)
+      expect((await run(second.signBatch(await run(first.signBatch(tx))))).BatchSigners).toEqual(expected);
+  });
+
+  it("verifyTransaction takes an approval signed by the approving account's own signer list, and not a tampered one", async () => {
+    const [outer, signer] = seeds.map((s) => XrplWallet.fromSeed(s)) as [XrplWallet, XrplWallet];
+    const tx = { TransactionType: "Batch", Account: outer.address, Fee: "60", Sequence: 5, Flags: 0x00010000, RawTransactions: [inner(outer.address), inner(OUTER)] } as unknown as Batch;
+    signMultiBatch(signer, tx, { batchAccount: OUTER, multisign: true });
+    expect(await run(verifyTransaction(outer.sign(tx).tx_blob))).toBe(true);
+    expect(await run(verifyTransaction(outer.sign({ ...tx, Flags: 0x00080000 }).tx_blob))).toBe(false);
   });
 });
 

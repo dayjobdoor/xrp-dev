@@ -1,5 +1,16 @@
 import { AddressError, decodeSeed, deriveAccountId, encodeAccountId, encodeSeed, type Algorithm } from "xrp-dev/address";
-import { decode, encode, encodeForMultisigning, encodeForSigning, hashTransaction, XRPL_DEFINITIONS, type Definitions, type TxJson } from "xrp-dev/codec";
+import {
+  decode,
+  encode,
+  encodeForMultisigning,
+  encodeForSigning,
+  encodeForSigningBatch,
+  hashTransaction,
+  requiredBatchSigners,
+  XRPL_DEFINITIONS,
+  type Definitions,
+  type TxJson,
+} from "xrp-dev/codec";
 import { bytesToHex, concatBytes, CryptoError, ed25519, hexToBytes, secp256k1, sha512, sha512Half } from "xrp-dev/crypto";
 import { WalletError } from "./errors.js";
 import { fromSecretNumbers } from "./secretNumbers.js";
@@ -118,7 +129,11 @@ const fromOwnedEntropy = (entropy: Uint8Array, opts: { algorithm?: Algorithm }):
   }
 };
 
-/** Encodes and decodes `tx` so the check sees what the signature will cover: the codec accepts numeric TransactionType codes, and decoding yields canonical names. */
+/**
+ * Encodes and decodes `tx` and checks the result: the codec accepts numeric TransactionType codes, and decoding yields
+ * canonical names. Sign what this returns, never `tx` again: a getter, also one inside a nested object such as a Batch's
+ * inner transactions, could show the signer another value than the check saw.
+ */
 const refuseDangerous = (tx: TxJson, defs?: Definitions): TxJson => {
   const decoded = decode(encode(tx, defs), defs);
   const refusal = signingRefusal(decoded);
@@ -188,25 +203,44 @@ export class Wallet {
   /** Signs a transaction. Multisign adds this wallet's entry to `Signers` instead of `TxnSignature`. Throws `WalletError`, or `CodecError` for a transaction the codec cannot serialize. */
   sign(tx: TxJson, opts: { multisign?: boolean; definitions?: Definitions } = {}): { tx_blob: string; hash: string } {
     return this.#withKey((privateKey) => {
-      // One read of `tx`: a getter must not show the refusal check one value and the signer another.
       const snapshot: TxJson = { ...tx };
       // Neither path signs over `Signers`: a single signature next to them is a blob rippled refuses.
       if ("Signers" in snapshot) throw new WalletError({ reason: "bad_tx", message: "transaction already has Signers; multisigned transactions cannot be signed again here" });
       if (opts.multisign) {
         const { TxnSignature: _drop, ...rest } = snapshot;
-        const unsigned = { ...rest, SigningPubKey: "" };
-        refuseDangerous(unsigned, opts.definitions);
+        const unsigned = refuseDangerous({ ...rest, SigningPubKey: "" }, opts.definitions);
         const signature = signBytes({ data: encodeForMultisigning(unsigned, this.address, opts.definitions), privateKey, algorithm: this.algorithm });
         const signer = { Signer: { Account: this.address, SigningPubKey: this.publicKey, TxnSignature: bytesToHex(signature) } };
         const tx_blob = encode({ ...unsigned, Signers: [signer] }, opts.definitions);
         return { tx_blob, hash: hashTransaction(tx_blob) };
       }
-      const unsigned = { ...snapshot, SigningPubKey: this.publicKey };
-      const { Account } = refuseDangerous(unsigned, opts.definitions);
-      if (Account !== this.address) throw new WalletError({ reason: "bad_tx", message: "transaction Account is not this wallet's address" });
+      const unsigned = refuseDangerous({ ...snapshot, SigningPubKey: this.publicKey }, opts.definitions);
+      if (unsigned.Account !== this.address) throw new WalletError({ reason: "bad_tx", message: "transaction Account is not this wallet's address" });
       const signature = signBytes({ data: encodeForSigning(unsigned, opts.definitions), privateKey, algorithm: this.algorithm });
       const tx_blob = encode({ ...unsigned, TxnSignature: bytesToHex(signature) }, opts.definitions);
       return { tx_blob, hash: hashTransaction(tx_blob) };
+    });
+  }
+
+  /**
+   * Approves a `Batch` that another account submits and that holds a transaction of this wallet's account. Returns the
+   * transaction with this wallet's entry in `BatchSigners`, beside the entries of the other accounts; its `Account` then
+   * signs it with `sign`. The signature covers the Batch's Account, Sequence, Flags and every inner transaction, so set
+   * those first. Throws `WalletError`: `refused` as `sign` does, `bad_tx` when the Batch needs no approval of this wallet.
+   */
+  signBatch(tx: TxJson, opts: { definitions?: Definitions } = {}): TxJson {
+    return this.#withKey((privateKey) => {
+      const batch = refuseDangerous(tx, opts.definitions);
+      const required = batch.TransactionType === "Batch" ? requiredBatchSigners(batch) : [];
+      if (!required.includes(this.address)) throw new WalletError({ reason: "bad_tx", message: "not a Batch that needs this wallet's approval" });
+      const signature = signBytes({ data: encodeForSigningBatch(batch, this.address, opts.definitions), privateKey, algorithm: this.algorithm });
+      const own = { BatchSigner: { Account: this.address, SigningPubKey: this.publicKey, TxnSignature: bytesToHex(signature) } };
+      const entries: unknown[] = Array.isArray(batch.BatchSigners) ? batch.BatchSigners : [];
+      // rippled wants the entries in the order of `required`, and none besides.
+      const BatchSigners = required.flatMap((account) =>
+        account === this.address ? [own] : entries.filter((e) => isRecord(e) && isRecord(e.BatchSigner) && e.BatchSigner.Account === account),
+      );
+      return { ...batch, BatchSigners };
     });
   }
 
@@ -262,16 +296,30 @@ const importInnerTypeCode = (blob: unknown): number | undefined => {
   }
 };
 
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** A Batch is as dangerous as the worst transaction in it. rippled takes no Batch inside a Batch, so there is one level to look at. */
+const batchRefusal = (rawTransactions: unknown): string | undefined => {
+  if (!Array.isArray(rawTransactions) || rawTransactions.length === 0) return "Batch の中の取引を読めないため、署名しません。";
+  for (const [i, entry] of rawTransactions.entries()) {
+    const inner: unknown = isRecord(entry) ? entry.RawTransaction : undefined;
+    if (!isRecord(inner)) return `Batch の ${i + 1} 番目の取引を読めないため、署名しません。`;
+    const refusal = inner.TransactionType === "Batch" ? "Batch の中の Batch には署名しません。" : signingRefusal(inner);
+    if (refusal) return `Batch の ${i + 1} 番目の取引: ${refusal}`;
+  }
+  return undefined;
+};
+
 /**
- * Reason a transaction must not be signed: it hands control of the account to another key (or hides inner
- * transactions), so every signer in this package refuses it. `undefined` means signable. Matches names only, so a
+ * Reason a transaction must not be signed: it hands control of the account to another key, or is a Batch holding such
+ * a transaction, so every signer in this package refuses it. `undefined` means signable. Matches names only, so a
  * non-string `TransactionType` (the codec also accepts numeric codes) is refused rather than guessed at;
  * `Wallet.sign` runs it on the decoded transaction, where names are canonical.
  */
 export const signingRefusal = (tx: Record<string, unknown>): string | undefined => {
   const type = tx.TransactionType;
   if (typeof type !== "string") return "TransactionType が文字列ではないため、署名しません。";
-  if (type === "Batch") return "Batch は中の取引を個別に確認できないため、署名しません。";
+  if (type === "Batch") return batchRefusal(tx.RawTransactions);
   if (type === "Import") {
     const code = importInnerTypeCode(tx.Blob);
     if (code === undefined) return "Import の XPOP を読めず、中の取引を確認できないため、署名しません。";

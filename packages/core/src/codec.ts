@@ -5,7 +5,7 @@ import { verifySignature } from "./crypto/verify.js";
 import { decodeBytes } from "./codec/decode.js";
 import { type Definitions, XRPL_DEFINITIONS } from "./codec/definitions.js";
 import { encodeObject } from "./codec/encode.js";
-import { accountBytes, hexBytes } from "./codec/values.js";
+import { accountBytes, hexBytes, uint } from "./codec/values.js";
 import { isRecord } from "./record.js";
 import { AddressError, CodecError, CryptoError } from "./errors.js";
 
@@ -19,8 +19,11 @@ export type TxJson = Record<string, unknown>;
 const SIGN = Uint8Array.of(0x53, 0x54, 0x58, 0x00); // "STX\0"
 const MULTISIGN = Uint8Array.of(0x53, 0x4d, 0x54, 0x00); // "SMT\0"
 const TX_ID = Uint8Array.of(0x54, 0x58, 0x4e, 0x00); // "TXN\0"
+const BATCH = Uint8Array.of(0x42, 0x43, 0x48, 0x00); // "BCH\0"
 // rippled refuses more signers than a signer list holds; without the cap one blob buys unbounded signature checks.
 const MAX_SIGNERS = 32;
+// rippled's limit on the inner transactions of a Batch, capped here for the same reason.
+const MAX_BATCH_TRANSACTIONS = 8;
 
 /** Throws `CodecError` for a field or value the codec cannot serialize. */
 export const encode = (json: TxJson, defs: Definitions = XRPL_DEFINITIONS): string => bytesToHex(encodeObject(json, false, defs));
@@ -35,6 +38,51 @@ export const encodeForSigning = (json: TxJson, defs: Definitions = XRPL_DEFINITI
 export const encodeForMultisigning = (json: TxJson, signerAccount: string, defs: Definitions = XRPL_DEFINITIONS): Uint8Array => {
   const body = encodeObject({ ...json, SigningPubKey: "" }, true, defs);
   return concatBytes(MULTISIGN, body, accountBytes(signerAccount, "signerAccount"));
+};
+
+const innerTransactions = (json: TxJson): Record<string, unknown>[] => {
+  const bad = () => new CodecError({ reason: "bad_type", message: "RawTransactions: expected an array of { RawTransaction: {...} }", field: "RawTransactions" });
+  if (!Array.isArray(json.RawTransactions)) throw bad();
+  return json.RawTransactions.map((entry: unknown) => {
+    if (!isRecord(entry) || !isRecord(entry.RawTransaction)) throw bad();
+    return entry.RawTransaction;
+  });
+};
+
+/**
+ * The accounts that must approve a `Batch` besides its own `Account`, in the order rippled wants their `BatchSigners`:
+ * for each inner transaction its `Delegate` or else its `Account`, its `Counterparty`, and a `Sponsor` whose
+ * `SponsorSignature` it names. Throws `CodecError` (`bad_type`) for inner transactions it cannot read.
+ */
+export const requiredBatchSigners = (json: TxJson): string[] => {
+  const byId = new Map<string, string>();
+  const add = (account: unknown) => {
+    const id = bytesToHex(accountBytes(account, "RawTransactions"));
+    if (account !== json.Account) byId.set(id, String(account));
+  };
+  for (const inner of innerTransactions(json)) {
+    add(inner.Delegate ?? inner.Account);
+    if (inner.Counterparty !== undefined) add(inner.Counterparty);
+    if (inner.Sponsor !== undefined && inner.SponsorSignature !== undefined) add(inner.Sponsor);
+  }
+  return [...byId.keys()].sort().map((id) => byId.get(id)!);
+};
+
+/**
+ * `BCH\0` + what a `BatchSigner` approves: the Batch's Account, Sequence (or Ticket), Flags and the IDs of its inner
+ * transactions, then the signer's own AccountID. The Batch's Fee is not covered: its Account pays it.
+ */
+export const encodeForSigningBatch = (json: TxJson, signerAccount: string, defs: Definitions = XRPL_DEFINITIONS): Uint8Array => {
+  const ids = innerTransactions(json).map((inner) => sha512Half(concatBytes(TX_ID, encodeObject(inner, false, defs))));
+  return concatBytes(
+    BATCH,
+    accountBytes(json.Account, "Account"),
+    uint(json.Sequence || (json.TicketSequence ?? 0), 4, "Sequence"),
+    uint(json.Flags ?? 0, 4, "Flags"),
+    uint(ids.length, 4, "RawTransactions"),
+    ...ids,
+    accountBytes(signerAccount, "signerAccount"),
+  );
 };
 
 /**
@@ -116,11 +164,53 @@ const orEmpty = (f: () => Uint8Array): Uint8Array => {
   }
 };
 
+const bytesOrEmpty = (h: unknown): Uint8Array => (typeof h === "string" ? orEmpty(() => hexToBytes(h)) : new Uint8Array());
+const isFilled = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+
+/** 1 to 32 `Signers`, strictly ascending by AccountID, none of them `owner`, each verifying over its own `data`. */
+const verifySigners = (signers: unknown, owner: unknown, data: (account: string) => Uint8Array): boolean => {
+  if (!Array.isArray(signers) || signers.length === 0 || signers.length > MAX_SIGNERS) return false;
+  let previous = "";
+  for (const entry of signers) {
+    const s = isRecord(entry) && isRecord(entry.Signer) ? entry.Signer : undefined;
+    if (!s || typeof s.Account !== "string") return false;
+    const account = s.Account;
+    if (account === owner) return false; // rippled: "The account owner may not multisign for themselves"
+    const id = bytesToHex(orEmpty(() => decodeAccountId(account)));
+    if (id <= previous) return false; // also rejects an undecodable (empty) account
+    previous = id;
+    if (!verifySignature(bytesOrEmpty(s.TxnSignature), data(account), bytesOrEmpty(s.SigningPubKey))) return false;
+  }
+  return true;
+};
+
+/** Exactly the accounts that must approve the Batch did, in rippled's order, each with its key or its own `Signers`. */
+const verifyBatchSigners = (tx: TxJson, defs: Definitions): boolean => {
+  try {
+    if (innerTransactions(tx).length > MAX_BATCH_TRANSACTIONS) return false;
+    const required = requiredBatchSigners(tx);
+    const signers = tx.BatchSigners ?? [];
+    if (!Array.isArray(signers) || signers.length !== required.length) return false;
+    return required.every((account, i) => {
+      const entry: unknown = signers[i];
+      const s = isRecord(entry) && isRecord(entry.BatchSigner) ? entry.BatchSigner : undefined;
+      if (!s || s.Account !== account) return false;
+      const data = encodeForSigningBatch(tx, account, defs);
+      if (isFilled(s.SigningPubKey)) return s.Signers === undefined && verifySignature(bytesOrEmpty(s.TxnSignature), data, bytesOrEmpty(s.SigningPubKey));
+      return !isFilled(s.TxnSignature) && verifySigners(s.Signers, account, (signer) => concatBytes(data, accountBytes(signer, "Signers")));
+    });
+  } catch (e) {
+    if (e instanceof CodecError) return false; // inner transactions that are not transactions
+    throw e;
+  }
+};
+
 /**
  * True when the blob is signed the way rippled requires and every signature verifies. Single-signed: non-empty
  * `SigningPubKey` and `TxnSignature`, no `Signers`. Multisigned: empty `SigningPubKey`, no `TxnSignature`, 1 to 32
  * `Signers` (rippled's limit) strictly ascending by AccountID (so unique), none of them the transaction's own `Account`,
- * and each entry verifies against its own key. Anything else is false, except a blob that does not decode, which throws `CodecError`.
+ * and each entry verifies against its own key. A `Batch` also needs the approval of every account in
+ * `requiredBatchSigners`, and no other. Anything else is false, except a blob that does not decode, which throws `CodecError`.
  * It does not check that the key is authorised for `Account` (see `signerMatchesAccount`).
  */
 export const verifyTransaction = (blob: string, defs: Definitions = XRPL_DEFINITIONS): boolean => {
@@ -128,27 +218,10 @@ export const verifyTransaction = (blob: string, defs: Definitions = XRPL_DEFINIT
   // The signature is checked over the re-encoding, so a non-canonical blob would verify bytes other than the ones submitted.
   if (encode(tx, defs).toLowerCase() !== blob.toLowerCase()) return false;
   const { TxnSignature, Signers, ...rest } = tx;
-  const bytesOrEmpty = (h: unknown) => (typeof h === "string" ? orEmpty(() => hexToBytes(h)) : new Uint8Array());
-  const pubKey = typeof rest.SigningPubKey === "string" ? rest.SigningPubKey : "";
-  const hasTxnSig = typeof TxnSignature === "string" && TxnSignature.length > 0;
-  if (pubKey.length > 0) {
-    if (!hasTxnSig || Signers !== undefined) return false;
-    return verifySignature(bytesOrEmpty(TxnSignature), encodeForSigning(rest, defs), bytesOrEmpty(pubKey));
-  }
-  if (hasTxnSig || !Array.isArray(Signers) || Signers.length === 0 || Signers.length > MAX_SIGNERS) return false;
-  let previous = "";
-  for (const entry of Signers) {
-    const s = isRecord(entry) && isRecord(entry.Signer) ? entry.Signer : undefined;
-    if (!s || typeof s.Account !== "string") return false;
-    const account = s.Account;
-    if (account === rest.Account) return false; // rippled: "The account owner may not multisign for themselves"
-    const id = bytesToHex(orEmpty(() => decodeAccountId(account)));
-    if (id <= previous) return false; // also rejects an undecodable (empty) account
-    previous = id;
-    const data = encodeForMultisigning(rest, account, defs);
-    if (!verifySignature(bytesOrEmpty(s.TxnSignature), data, bytesOrEmpty(s.SigningPubKey))) return false;
-  }
-  return true;
+  const signed = isFilled(rest.SigningPubKey)
+    ? isFilled(TxnSignature) && Signers === undefined && verifySignature(bytesOrEmpty(TxnSignature), encodeForSigning(rest, defs), bytesOrEmpty(rest.SigningPubKey))
+    : !isFilled(TxnSignature) && verifySigners(Signers, rest.Account, (account) => encodeForMultisigning(rest, account, defs));
+  return signed && (tx.TransactionType !== "Batch" || verifyBatchSigners(tx, defs));
 };
 
 /** True when a single-signed blob's `SigningPubKey` is the master key of its `Account`. Throws `CodecError` if the blob does not decode. */

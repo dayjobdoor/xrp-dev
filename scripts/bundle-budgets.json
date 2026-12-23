@@ -4,7 +4,7 @@
   "address": 80920,
   "codec": 141395,
   "client": 129844,
-  "effect/index": 172762,
+  "effect/index": 178265,
   "effect/crypto": 96505,
   "effect/address": 97546,
   "effect/codec": 157939,
@@ -18,6 +18,6 @@
   "wallet/passkey": 192430,
   "mcp/index": 262261,
   "x402/index": 17234,
-  "mpp/server": 221759,
+  "mpp/server": 229564,
   "mpp/client": 167565
 }

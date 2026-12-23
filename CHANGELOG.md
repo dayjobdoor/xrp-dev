@@ -7,11 +7,13 @@
 - **Fixed (`xrp-dev/client`)**: `autofill` with `definitions` other than Xahau's fills `Fee` from `open_ledger_fee`, as without `definitions`. It took `base_fee`, which ignores the load, so the transaction could wait or fail on a busy ledger.
 - **Changed (`xrp-dev/client`)**: `autofill` fills the fee rippled charges the transaction. It filled the plain fee, which the node refuses (`telINSUF_FEE_P`), for an `EscrowFinish` with a `Fulfillment`, a `Batch` (live on mainnet since December 2026), a confidential MPT transaction, an `AccountDelete` and an `AMMCreate`. The last two cost one owner reserve increment (0.2 XRP), above the default cap: they reject with `fee_too_high` until you pass `maxFeeDrops`.
 - **Added (`xrp-dev/client`, `xrp-dev/codec`)**: multisigning from start to end. `autofill(client, tx, { signersCount })` fills the fee for that many signatures, and `combineSigners(blobs)` merges what each signer's `sign(tx, { multisign: true })` returned into the blob to submit.
+- **Added (`xrp-dev/wallet`, `xrp-dev/passkey`)**: `Batch` can be signed. It was always refused; it is now refused only when an inner transaction hands over the account (`SetRegularKey`, `SignerListSet`, ...), is itself a `Batch`, or cannot be read. `wallet.signBatch(tx)` approves a Batch another account submits, e.g. a swap between two accounts, and `requiredBatchSigners(tx)` in `xrp-dev/codec` lists who must approve. Show users every inner transaction before signing.
+- **Fixed (`xrp-dev/codec`)**: `verifyTransaction` is `false` for a `Batch` that lacks the valid approval of every account in it. It looked only at the outer signature.
 - **Added (`xrp-dev/client`)**: `paginate(client, method, params, key)` iterates over every entry of a paged method, all pages from one validated ledger. rippled 3.5.0 also pages `account_currencies` and `noripple_check`, so one request no longer returns everything. `createFailoverClient([a, b])` moves to the next node when one is unreachable.
 - **Added (`xrp-dev/codec`)**: `toRippleTime` and `fromRippleTime` convert the ledger's seconds since 2000.
 - **Added (`xrp-dev/codec`)**: path steps through an MPT (`{ mpt_issuance_id }` in `Paths`), which the `MPTokensV2` amendment will allow; it is not enabled on mainnet.
 - **Updated (`xrp-dev/xahau`)**: tables from xahaud 2026.12.7 (`LastTxnTime`, `Time`, `JsonTxDelta`). The XRPL's tables already match xrpld 3.5.0.
-- **Size** (minified, from `scripts/check-bundles.ts`): `x402` 16,732 B (+0.2 KB, the price check).
+- **Size** (minified, from `scripts/check-bundles.ts`): `xrp-dev` 199,771 B, `client` 126,091 B, `codec` 140,918 B, `wallet` 145,855 B, `mpp/server` 222,878 B (the functions above), `x402` 16,732 B (+0.2 KB, the price check).
 
 ## 0.1.0-beta.7 (2026-12-23)
 

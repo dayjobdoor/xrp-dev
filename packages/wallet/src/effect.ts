@@ -64,6 +64,11 @@ export class Wallet {
     return lift(WalletError, CodecError)((t: typeof tx, o?: SignOptions) => this.#wallet.sign(t, o))(tx, opts);
   }
 
+  /** Approves a `Batch` that another account submits: the transaction with this wallet's entry in `BatchSigners`. */
+  signBatch(...args: Parameters<plain.Wallet["signBatch"]>): Effect.Effect<ReturnType<plain.Wallet["signBatch"]>, WalletError | CodecError> {
+    return lift(WalletError, CodecError)((...a: typeof args) => this.#wallet.signBatch(...a))(...args);
+  }
+
   /** Signs arbitrary bytes (hex signature), byte-compatible with ripple-keypairs. Refuses bytes that start with an XRPL hash prefix. */
   signMessage(message: Uint8Array): Effect.Effect<string, WalletError> {
     return fails((m: Uint8Array) => this.#wallet.signMessage(m))(message);
