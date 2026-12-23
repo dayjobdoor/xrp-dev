@@ -248,6 +248,18 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     expect((await problem(await presenting(shop, blob))).detail).toContain("[PAYMENT_TOO_OLD]");
   });
 
+  it("answers a credential sent again during its own wait as an answered challenge, not as a failed payment", async () => {
+    const { ledger, http } = node();
+    const { shop } = ourShop(http);
+    const credential = await answer(shop, http, keep);
+    ledger.load.busy = 10;
+    const first = paidWith(shop, credential);
+    while (ledger.submitted.length === 0) await Bun.sleep(1);
+    const answers = await Promise.all([first, paidWith(shop, credential)]);
+    expect(answers.map((r) => r.status).sort()).toEqual([200, 402]);
+    expect((await problem(answers.find((r) => r.status === 402)!)).type).toBe("https://paymentauth.org/problems/invalid-challenge");
+  });
+
   it.each([
     ["40 hex digits for a code of 3 characters", "0000000000000000000000005553440000000000"],
     ["3 characters that decode to hex", "<A>"],
@@ -474,8 +486,7 @@ describe("this server, against failures around settlement", () => {
 
   it("does not have the client pay again when the wait for its submitted blob runs out", async () => {
     const { ledger, http } = node();
-    // Longer than the wait, shorter than for ever: a second payment would find the node answering and settle.
-    ledger.load.busy = 25;
+    ledger.load.busy = Infinity;
     const res = await ourBuyer(ourShop(http, { pollTimeout: 50 }).shop, { rpcUrl: http })(URL_);
     expect(res.status).toBe(500);
     expect(ledger.submitted).toHaveLength(1);

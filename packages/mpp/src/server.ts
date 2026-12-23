@@ -437,6 +437,8 @@ export const charge = (parameters: ChargeParameters) => {
     let submitted = false;
     let resumed = false;
     const alreadyPaid = () => fail("REPLAY_DETECTED", "this transaction already paid for a challenge");
+    // `invalid-challenge`, on which mppx's client does not pay again.
+    const alreadyAnswered = () => new Errors.CredentialReplayedError({ reason: "[REPLAY_DETECTED] this challenge was already answered" });
     const claimTransaction = async () => {
       if (!(await claim(txKey, { status: "pending", startedAt: Date.now() }, retentionMs, owner))) throw alreadyPaid();
       held.push(txKey);
@@ -466,7 +468,7 @@ export const charge = (parameters: ChargeParameters) => {
         submitted = true;
         resumed = true;
       } else {
-        throw new Errors.CredentialReplayedError({ reason: "[REPLAY_DETECTED] this challenge was already answered" });
+        throw alreadyAnswered();
       }
       const settled = await awaitValidated(node, hash, pull?.tx);
       // A blob may have been applied before it was submitted here. A route's own `invoiceId` binds it to every challenge
@@ -476,7 +478,8 @@ export const charge = (parameters: ChargeParameters) => {
       checkPayment(settled.tx, terms, settled.delivered);
       // Hashes are public: claimed any earlier, one presented by a stranger would have its payer refused meanwhile.
       if (!pull) await claimTransaction();
-      if (!(await confirm(txKey, retentionMs))) throw alreadyPaid();
+      // A blob's claim keeps other challenges out, so what confirmed it first is this same credential, sent twice.
+      if (!(await confirm(txKey, retentionMs))) throw pull ? alreadyAnswered() : alreadyPaid();
       return Receipt.from({
         method: "xrpl",
         reference: hash,
