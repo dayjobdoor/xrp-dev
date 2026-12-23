@@ -382,8 +382,14 @@ describe("submitAndWait", () => {
 describe("W-R06 createFailoverClient", () => {
   const down = (reason: ClientError["reason"]) => new ClientError({ reason, message: reason });
 
-  it.each(["timeout", "http", "closed"] as const)("moves on when a node fails with %s, and stays with the one that answered", async (reason) => {
-    const a = node({ ping: down(reason) });
+  it.each([
+    ["timeout", down("timeout")],
+    ["http", down("http")],
+    ["closed", down("closed")],
+    ["tooBusy", new ClientError({ reason: "rippled_error", message: "ping: busy", code: "tooBusy" })],
+    ["amendmentBlocked", new ClientError({ reason: "rippled_error", message: "ping: blocked", code: "amendmentBlocked" })],
+  ])("moves on when a node fails with %s, and stays with the one that answered", async (_, failure) => {
+    const a = node({ ping: failure });
     const b = node({ ping: { from: "b" } });
     const client = createFailoverClient([a.client, b.client]);
     expect(await client.request("ping")).toEqual({ from: "b" });

@@ -59,12 +59,15 @@ export const autofill = (client: RpcClient, tx: TxJson, opts: NonNullable<Parame
 /** Submits an already signed hex blob; does not sign. */
 export const submit = (client: RpcClient, txBlob: string, options?: CallOptions): Promise<fx.SubmitResult> => run(fx.submit(client, txBlob), options);
 
-// Reasons that say the node could not be used, not that it refused the request.
+// Reasons and rippled codes that say the node cannot serve anyone now, not that it refused this request.
 const UNREACHABLE: ReadonlySet<ClientError["reason"]> = new Set(["timeout", "http", "closed"]);
+const UNFIT = new Set(["amendmentBlocked", "unlBlocked", "notReady", "noClosed", "noCurrent", "notSynced", "noNetwork", "slowDown", "tooBusy"]);
+const cannotServe = (e: unknown) => e instanceof ClientError && (UNREACHABLE.has(e.reason) || (e.reason === "rippled_error" && UNFIT.has(e.code ?? "")));
 
 /**
  * One client over several nodes of the same network: a request goes to the node that last answered, and to the next one
- * when that node is unreachable (`ClientError` reason `timeout`, `http` or `closed`). Any other error is the answer. After
+ * when that node is unreachable (`ClientError` reason `timeout`, `http` or `closed`) or says that it is overloaded, out of
+ * sync or outdated (`tooBusy`, `slowDown`, `noNetwork`, `amendmentBlocked`, ...). Any other error is the answer. After
  * every node failed it rejects with the last error. A `submit` that timed out may be sent twice, which is harmless: a
  * signed blob applies once. Throws `ClientError` (`bad_input`) for an empty list.
  */
@@ -81,7 +84,7 @@ export const createFailoverClient = (clients: readonly RpcClient[]): RpcClient =
           preferred = index;
           return answer;
         } catch (e) {
-          if (i + 1 >= clients.length || options?.signal?.aborted || !(e instanceof ClientError) || !UNREACHABLE.has(e.reason)) throw e;
+          if (i + 1 >= clients.length || options?.signal?.aborted || !cannotServe(e)) throw e;
         }
       }
     },
