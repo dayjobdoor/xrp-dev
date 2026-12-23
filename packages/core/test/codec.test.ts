@@ -334,6 +334,12 @@ describe("W-K07 currency codes", () => {
     expect((await run(decode(out))).TakerGets).toMatchObject({ currency: code });
   });
 
+  it("takes < and > in a code and shows it as hex, like the oracle", async () => {
+    const out = await run(encode(withCurrency("<A>")));
+    expect(out).toBe(oracle.encode(withCurrency("<A>")));
+    expect(await run(decode(out))).toEqual(oracle.decode(out));
+  });
+
   it("rejects XRP (any spelling) as an issued currency", async () => {
     await fails(encode(withCurrency("XRP")));
     await fails(encode(withCurrency("0".repeat(40))));

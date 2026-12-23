@@ -95,13 +95,16 @@ export const uint64ToJson = (bytes: Uint8Array, field: string): string => {
 
 // ---- currency
 
-const ISO = /^[A-Za-z0-9?!@#$%^&*(){}[\]|]{3}$/;
+/** What the ledger allows in a 3-character code. */
+const CURRENCY_CODE = /^[A-Za-z0-9?!@#$%^&*<>(){}[\]|]{3}$/;
+/** What is shown as 3 characters: ripple-binary-codec takes `<` and `>` in a code but shows such a code as hex. */
+const SHOWN_CODE = /^[A-Za-z0-9?!@#$%^&*(){}[\]|]{3}$/;
 
 /** 3-char codes sit at bytes 12-14; 40 hex digits are taken as is. "XRP" is the all-zero code. */
 export const currencyBytes = (value: unknown, field: string): Uint8Array => {
   if (typeof value !== "string") return throwCodec("bad_type", "expected a currency code", field);
   if (value.length === 40) return hexBytes(value, field, 20);
-  if (!ISO.test(value)) return throwCodec("bad_type", "currency must be 3 standard characters or 40 hex digits", field);
+  if (!CURRENCY_CODE.test(value)) return throwCodec("bad_type", "currency must be 3 standard characters or 40 hex digits", field);
   const out = new Uint8Array(20);
   if (value !== "XRP") for (let i = 0; i < 3; i++) out[12 + i] = value.charCodeAt(i);
   return out;
@@ -115,7 +118,7 @@ export const NO_ACCOUNT = Uint8Array.of(...new Array<number>(19).fill(0), 1);
 export const currencyToJson = (bytes: Uint8Array): string => {
   if (isXrpCurrency(bytes)) return "XRP";
   const code = String.fromCharCode(bytes[12]!, bytes[13]!, bytes[14]!);
-  const standard = bytes.every((b, i) => b === 0 || (i >= 12 && i < 15)) && ISO.test(code) && code !== "XRP";
+  const standard = bytes.every((b, i) => b === 0 || (i >= 12 && i < 15)) && SHOWN_CODE.test(code) && code !== "XRP";
   return standard ? code : bytesToHex(bytes);
 };
 
