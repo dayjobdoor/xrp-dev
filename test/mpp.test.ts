@@ -387,6 +387,28 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     expect(payers.ledger.submitted).toHaveLength(1);
   });
 
+  it("names the payment when a push client loses the node's answer to its submit, and not when the node refused it", async () => {
+    const { ledger, http } = node();
+    const { shop } = ourShop(http);
+    let answer = () => new Response("bad gateway", { status: 502 });
+    const flaky = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (request) => {
+        const isSubmit = ((await request.clone().json()) as { method: string }).method === "submit";
+        const response = await ledger.jsonRpc(request);
+        return isSubmit ? answer() : response;
+      },
+    });
+    stops.push(() => flaky.stop(true));
+    const pay = () => ourBuyer(shop, { rpcUrl: `http://127.0.0.1:${flaky.port}/`, mode: "push" })(URL_).then(() => undefined, (e: unknown) => e as Error & { hash?: string });
+    const lost = await pay();
+    expect(ledger.txs.has(lost!.hash!)).toBe(true);
+    expect(lost!.message).toContain(lost!.hash!);
+    answer = () => Response.json({ result: { status: "error", error: "invalidTransaction" } });
+    expect((await pay())!.hash).toBeUndefined();
+  });
+
   it("asks again about a hash the node does not know yet, gives up after three misses, and takes it once the node has it", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);

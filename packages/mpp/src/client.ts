@@ -1,7 +1,7 @@
 // The client side of the `xrpl` charge (draft-xrpl-charge-00): answers a challenge with a Payment that the caller's wallet
 // signs, as a signed blob for the server to submit (pull, the default) or as the hash of one it submitted itself (push).
 import { Credential, Method, z } from "mppx";
-import { autofill, Client, NETWORKS, PUBLIC_RPC_URLS, submitAndWait, type Network } from "xrp-dev/client";
+import { autofill, Client, ClientError, NETWORKS, PUBLIC_RPC_URLS, submitAndWait, type Network } from "xrp-dev/client";
 import type { TxJson } from "xrp-dev/codec";
 import { bytesToHex } from "xrp-dev/crypto";
 import { charge as method, compareDecimal, didFor, invoiceIdFor, isNetworkId, isRecord, LEDGER_INTERVAL_MS, parseCurrency, type Currency } from "./method.js";
@@ -160,7 +160,12 @@ export const charge = (parameters: ChargeParameters) => {
         }
         // The signer may have taken the margin: a payment then validated too late to present is money for nothing.
         if (!(ledgersLeft() >= 1)) throw tooLate();
-        const sent = await submitAndWait(node, tx_blob);
+        const sent = await submitAndWait(node, tx_blob).catch((cause: unknown) => {
+          // The node refused it, or the ledger can no longer apply it: nothing was paid.
+          if (cause instanceof ClientError && ["rippled_error", "rejected", "expired"].includes(cause.reason)) throw cause;
+          const why = cause instanceof Error ? cause.message : String(cause);
+          throw Object.assign(new Error(`the payment ${hash} may still be applied (${why}): look it up with the tx method before paying again`, { cause }), { hash });
+        });
         if (sent.transaction_result !== "tesSUCCESS") throw new Error(`the payment ${hash} failed on the ledger: ${sent.transaction_result}`);
         return Credential.serialize({ challenge, payload: { type: "hash", hash }, source: didFor(network, wallet.address) });
       } finally {
