@@ -335,6 +335,11 @@ describe("W-K07 currency codes", () => {
     expect((await run(decode(out))).TakerGets).toMatchObject({ currency: code });
   });
 
+  it("refuses an empty path set, which rippled does not parse", async () => {
+    expect((await fails(encode({ TransactionType: "Payment", Paths: [] }))).reason).toBe("bad_length");
+    expect((await fails(decode("120000011200"))).reason).toBe("bad_length");
+  });
+
   it("takes < and > in a code and shows it as hex, like the oracle", async () => {
     const out = await run(encode(withCurrency("<A>")));
     expect(out).toBe(oracle.encode(withCurrency("<A>")));

@@ -81,7 +81,8 @@ const pathSet = (value: unknown, field: string): Uint8Array => {
     for (const h of hops) parts.push(hop(h, field));
     parts.push(Uint8Array.of(0xff));
   }
-  if (parts.length > 0) parts.pop();
+  if (parts.length === 0) return throwCodec("bad_length", "a path set needs at least one path", field);
+  parts.pop();
   parts.push(Uint8Array.of(0x00));
   return concatBytes(...parts);
 };

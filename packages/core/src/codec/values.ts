@@ -78,12 +78,11 @@ const be64 = (n: bigint): Uint8Array => {
 
 const U64_MAX = (1n << 64n) - 1n;
 
-/** Hex string (rippled's form) or, for the few amount-like fields, a decimal string. */
+/** Hex string (rippled's form) or, for the few amount-like fields, a decimal string; a non-negative safe integer for either. */
 export const uint64 = (value: unknown, field: string): Uint8Array => {
   if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return be64(BigInt(value));
-  if (typeof value !== "string") return throwCodec("bad_type", "expected a hex string", field);
   const decimal = DECIMAL_UINT64_FIELDS.has(field);
-  if (!(decimal ? /^\d{1,20}$/ : /^[0-9a-fA-F]{1,16}$/).test(value)) return throwCodec("bad_type", decimal ? "expected a decimal string" : "expected 1-16 hex digits", field);
+  if (typeof value !== "string" || !(decimal ? /^\d{1,20}$/ : /^[0-9a-fA-F]{1,16}$/).test(value)) return throwCodec("bad_type", decimal ? "expected a decimal string" : "expected 1-16 hex digits", field);
   const n = BigInt(decimal ? value : `0x${value}`);
   return n > U64_MAX ? throwCodec("out_of_range", "does not fit in 64 bits", field) : be64(n);
 };

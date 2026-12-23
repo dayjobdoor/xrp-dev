@@ -72,8 +72,8 @@ const pathSet = (r: Reader, field: string): unknown[][] => {
   for (;;) {
     const type = u8(r);
     if (type === 0x00 || type === 0xff) {
-      if (path.length === 0 && (type === 0xff || paths.length > 0)) return throwCodec("bad_length", "empty path", field);
-      if (path.length > 0) paths.push(path);
+      if (path.length === 0) return throwCodec("bad_length", "empty path", field);
+      paths.push(path);
       if (type === 0x00) return paths;
       path = [];
       continue;
