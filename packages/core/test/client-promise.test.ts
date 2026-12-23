@@ -446,6 +446,12 @@ describe("W-R06 paginate", () => {
     expect(asked.map((a) => a.params)).toEqual([{ account: ACCOUNT }, { account: ACCOUNT, marker }, { ledger_hash: "AB" }, { ledger_hash: "AB", marker }]);
   });
 
+  it("keeps account_tx of the validated ledger to the ledger that was", async () => {
+    const { client, asked } = node({ account_tx: (n: number) => ({ transactions: [n], ledger_index_min: 77, ledger_index_max: 77, ...(n === 1 && { marker: "m" }) }) });
+    await all(paginate(client, "account_tx", { ledger_index: "validated" }, "transactions"));
+    expect(asked.map((a) => a.params)).toEqual([{ ledger_index: "validated" }, { ledger_index: 77, marker: "m" }]);
+  });
+
   it("asks for no page the caller does not reach", async () => {
     const { client, calls } = node({ account_lines: (n: number) => ({ lines: [n], ledger_index: 5, marker: n }) });
     for await (const line of paginate(client, "account_lines", {}, "lines")) if (line === 2) break;
@@ -456,6 +462,7 @@ describe("W-R06 paginate", () => {
     ["an answer without the array", { lines: "x" }, "no_result"],
     ["a marker that does not advance", { lines: [], ledger_index: 5, marker: "same" }, "no_result"],
     ["a second page of the open ledger", { lines: [], ledger_current_index: 5, marker: "m" }, "bad_input"],
+    ["a second page of the open ledger as ledger_data numbers it", { lines: [], ledger_index: 5, ledger_current_index: 5, marker: "m" }, "bad_input"],
   ])("fails on %s", async (_, answer, reason) => {
     await expect(all(paginate(node({ account_lines: answer }).client, "account_lines", {}, "lines"))).rejects.toMatchObject({ reason });
   });

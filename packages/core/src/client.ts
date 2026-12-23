@@ -113,10 +113,15 @@ export async function* paginate(client: RpcClient, method: string, params: Recor
     const { marker } = answer;
     if (marker === undefined || marker === null) return;
     if (JSON.stringify(marker) === JSON.stringify(page.marker)) throw new ClientError({ reason: "no_result", message: `${method}: the marker does not advance` });
-    if (!pins) page = { ...page, marker };
-    else {
+    if (!pins) {
+      const { ledger_index_min: first, ledger_index_max: last } = answer;
+      // `account_tx` of the one ledger that "validated" named: by the next page that word may name another.
+      const named = typeof page.ledger_index === "string" && typeof first === "number" && first === last;
+      page = { ...page, ...(named && { ledger_index: first }), marker };
+    } else {
       const ledger = Number(answer.ledger_index); // `ledger_data` sends it as a string
-      if (!Number.isSafeInteger(ledger) || ledger <= 0) throw new ClientError({ reason: "bad_input", message: `${method}: only a closed ledger can be read in pages; pass ledger_index "validated"` });
+      // `ledger_data` numbers the open ledger in `ledger_index` too; only `ledger_current_index` tells it apart.
+      if (answer.ledger_current_index !== undefined || !Number.isSafeInteger(ledger) || ledger <= 0) throw new ClientError({ reason: "bad_input", message: `${method}: only a closed ledger can be read in pages; pass ledger_index "validated"` });
       page = { ...page, ledger_index: ledger, marker };
     }
   }
