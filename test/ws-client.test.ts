@@ -5,6 +5,8 @@ import { createWsClient } from "xrp-dev/client";
 // Bun can serve (`vp test` runs under Node), so it lives with the other Bun-only tests.
 let connections = 0;
 const server = Bun.serve({
+  // Not the default wildcard address: another process may hold the same port on loopback, and would answer instead.
+  hostname: "127.0.0.1",
   port: 0,
   fetch: (req, s) => (s.upgrade(req) ? undefined : new Response("websocket only", { status: 426 })),
   websocket: {
@@ -17,7 +19,7 @@ const server = Bun.serve({
   },
 });
 afterAll(() => server.stop(true));
-const url = `ws://localhost:${server.port}`;
+const url = `ws://127.0.0.1:${server.port}`;
 
 describe("ws client against a real socket", () => {
   it("opens a new socket for the request after the server closed the old one", async () => {

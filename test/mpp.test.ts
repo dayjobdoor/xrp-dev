@@ -33,6 +33,8 @@ afterEach(() => stops.splice(0).forEach((stop) => stop()));
 const node = (extra: Parameters<typeof createLedger>[0] = {}) => {
   const ledger = createLedger({ [payer.address]: { balance: 100n * XRP }, [stranger.address]: { balance: 100n * XRP }, [recipient]: { balance: 50n * XRP }, ...extra });
   const server = Bun.serve({
+    // Not the default wildcard address: another process may hold the same port on 127.0.0.1, and would answer instead.
+    hostname: "127.0.0.1",
     port: 0,
     fetch: (request, srv) => (srv.upgrade(request) ? undefined : ledger.jsonRpc(request)),
     websocket: {
