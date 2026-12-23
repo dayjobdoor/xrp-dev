@@ -85,8 +85,8 @@ const RESULTS: Record<string, [code: string, detail: string]> = {
 const fail = (code: string, detail: string) => new Errors.VerificationFailedError({ reason: `[${code}] ${detail}` });
 
 /**
- * The payment may have settled, or still may: a 500 whose `cause` says why. Not a 402, which mppx's client answers by
- * paying a fresh challenge.
+ * The node's answers do not settle whether the payment was made: a 500 whose `cause` says why. Not a 402, which mppx's
+ * client answers by paying a fresh challenge.
  */
 const outcomeUnknown = (detail: string) => new Errors.InternalPaymentError({ cause: new Error(detail) });
 
@@ -284,7 +284,7 @@ export const charge = (parameters: ChargeParameters) => {
         const found = await node.request("tx", { transaction: hash }).catch((e: unknown) => {
           if (!answeredWith(e, "txnNotFound")) throw e;
           // A submitted blob can lag behind in a node's database: only its LastLedgerSequence ends the wait.
-          if (!sent && ++misses > PUSH_NOT_FOUND_RETRIES) throw fail("TX_NOT_FOUND", `the node does not know transaction ${hash}`);
+          if (!sent && ++misses > PUSH_NOT_FOUND_RETRIES) throw outcomeUnknown(`the node does not know transaction ${hash}`);
           return undefined;
         });
         if (isRecord(found) && found.validated === true) {
@@ -316,7 +316,7 @@ export const charge = (parameters: ChargeParameters) => {
     const expiresMs = challenge.expires === undefined ? Number.NaN : Date.parse(challenge.expires);
     if (!(expiresMs > Date.now())) throw new Errors.InvalidChallengeError({ id: challenge.id, reason: "the challenge has no expires or has expired" });
     // How old a hash may be is measured from `expires - maxChallengeLifetime`, which says nothing for a longer window.
-    if (payload.type === "hash" && expiresMs - Date.now() > maxChallengeLifetime) throw fail("CHALLENGE_TOO_LONG", "the challenge's expires is beyond maxChallengeLifetime, so a hash cannot be dated against it");
+    if (payload.type === "hash" && expiresMs - Date.now() > maxChallengeLifetime) throw outcomeUnknown("the challenge's expires is beyond maxChallengeLifetime, so a hash cannot be dated against it");
     return expiresMs;
   };
 

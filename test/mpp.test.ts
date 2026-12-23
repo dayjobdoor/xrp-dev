@@ -305,12 +305,23 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     expect(paid.status).toBe(200);
   });
 
-  it("asks again about a hash the node does not know yet, refuses it after three misses, and takes it once the node has it", async () => {
+  it.each([
+    ["the server's node does not know the transaction", undefined],
+    ["the challenge's expires is beyond maxChallengeLifetime", 600_000],
+  ])("does not have a push client pay again when %s", async (_, expiresInMs) => {
+    const payers = node();
+    const servers = expiresInMs === undefined ? node() : payers;
+    const { shop } = ourShop(servers.http, {}, "1000000", expiresInMs === undefined ? undefined : new Date(Date.now() + expiresInMs).toISOString());
+    expect((await ourBuyer(shop, { rpcUrl: payers.http, mode: "push" })(URL_)).status).toBe(500);
+    expect(payers.ledger.submitted).toHaveLength(1);
+  });
+
+  it("asks again about a hash the node does not know yet, gives up after three misses, and takes it once the node has it", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);
     const credential = await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 }));
     ledger.unseen.set("AB".repeat(32), 3);
-    expect((await problem(await paidWith(shop, credential))).detail).toContain("[TX_NOT_FOUND]");
+    expect((await paidWith(shop, credential)).status).toBe(500);
     ledger.unseen.set("AB".repeat(32), 2);
     expect((await paidWith(shop, credential)).status).toBe(200);
   });
@@ -403,13 +414,6 @@ describe("this server, against failures around settlement", () => {
     const res = await paidWith(shop, await answer(shop, http, keep, payer, ({ LastLedgerSequence: _, ...tx }) => tx));
     expect((await problem(res)).detail).toContain("[LAST_LEDGER_REQUIRED]");
     expect(ledger.submitted).toHaveLength(0);
-  });
-
-  it("refuses a hash for a challenge whose expires is beyond maxChallengeLifetime", async () => {
-    const { ledger, http } = node();
-    const { shop } = ourShop(http, {}, "1000000", new Date(Date.now() + 600_000).toISOString());
-    const res = await paidWith(shop, await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 })));
-    expect((await problem(res)).detail).toContain("[CHALLENGE_TOO_LONG]");
   });
 
   it("settles a submitted blob whose wait ran out when the same credential comes again, and only once", async () => {
