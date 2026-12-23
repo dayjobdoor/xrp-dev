@@ -29,8 +29,8 @@ export interface ChargeParameters {
   /** Validated ledgers the payment's ledger must be buried under, its own included. Default 1. */
   minLedgerConfirmations?: number;
   /**
-   * Longest `expires` window of the routes' challenges, in ms (mppx sets `expires`, 5 minutes by default); bounds how old a
-   * hash credential's payment may be, and a hash for a longer window is refused (`CHALLENGE_TOO_LONG`). Default 300000.
+   * Longest `expires` window of the routes' challenges, in ms (mppx sets `expires`, 5 minutes by default); bounds how old
+   * the payment of a hash or a blob may be. A hash for a longer window cannot be dated and is answered 500. Default 300000.
    */
   maxChallengeLifetime?: number;
   /** How long one verification waits for the ledger, in ms. Default 60000. */
@@ -52,6 +52,8 @@ const TF_PARTIAL_PAYMENT = 0x0002_0000;
 // A hash the node has never seen is asked about this many more times, for propagation, and then refused: anyone can make
 // up hashes, and each one would otherwise hold a request open for the whole poll budget.
 const PUSH_NOT_FOUND_RETRIES = 2;
+// The blob's Sequence or Ticket is spent, by this very blob or by another transaction.
+const SPENT = ["tefPAST_SEQ", "tefALREADY", "tefNO_TICKET"];
 /** The node answered the request with this error of rippled's. */
 const answeredWith = (e: unknown, code: string) => e instanceof ClientError && e.reason === "rippled_error" && e.code === code;
 
@@ -244,11 +246,10 @@ export const charge = (parameters: ChargeParameters) => {
     if (typeof lastLedger !== "number" || lastLedger > cap) throw fail("LAST_LEDGER_TOO_LATE", `LastLedgerSequence lets the transaction land after the challenge expires (cap ${cap})`);
   };
 
-  /** Section 9.6, for a hash: a payment validated before the challenge could have been issued is no proof of it. */
-  const checkAge = async (node: Client, txLedger: number, expiresMs: number): Promise<void> => {
-    const issuedNotBefore = expiresMs - maxChallengeLifetime;
+  /** Section 9.6: a payment validated before `notBeforeMs` is no proof of this challenge. */
+  const checkAge = async (node: Client, txLedger: number, notBeforeMs: number): Promise<void> => {
     const now = Date.now();
-    const earliest = (await ledgerIndex(node, "current")) - Math.ceil((now - issuedNotBefore) / LEDGER_INTERVAL_MS) - SLACK_LEDGERS;
+    const earliest = (await ledgerIndex(node, "current")) - Math.ceil((now - notBeforeMs) / LEDGER_INTERVAL_MS) - SLACK_LEDGERS;
     if (txLedger < earliest) throw fail("PAYMENT_TOO_OLD", "the payment was validated before this challenge was issued");
   };
 
@@ -412,7 +413,10 @@ export const charge = (parameters: ChargeParameters) => {
       throw e;
     });
     if (sent === undefined) return fail("SUBMISSION_FAILED", "the node refused the blob");
-    // Only `tem` is final. Any other answer is provisional, the validated ledger decides: a node may keep a `tel` or
+    // Without an InvoiceID only the Sequence keeps a blob from being used again (section 9.4), so a spent one is final:
+    // anyone can read an earlier payment's blob off the ledger.
+    if (pull.tx.InvoiceID === undefined && SPENT.includes(sent.engine_result)) return ledgerFailure(sent.engine_result, pull.tx);
+    // Otherwise only `tem` is final. Any other answer is provisional, the validated ledger decides: a node may keep a `tel` or
     // `tef` blob and apply it later, and `tefALREADY`, `tefPAST_SEQ` or `tefNO_TICKET` may be this very blob, already
     // applied (one the payer also sent, or a store that lost its record): a 402 would have the payer pay twice.
     return sent.engine_result.startsWith("tem") ? ledgerFailure(sent.engine_result, pull.tx) : undefined;
@@ -429,6 +433,7 @@ export const charge = (parameters: ChargeParameters) => {
     const held: string[] = [];
     const node = new Client(rpcUrl);
     let submitted = false;
+    let resumed = false;
     const alreadyPaid = () => fail("REPLAY_DETECTED", "this transaction already paid for a challenge");
     const claimTransaction = async () => {
       if (!(await claim(txKey, { status: "pending", startedAt: Date.now() }, retentionMs, owner))) throw alreadyPaid();
@@ -457,12 +462,14 @@ export const charge = (parameters: ChargeParameters) => {
       } else if (pull && (await submittedEarlier(challengeKey, txKey, hash))) {
         // The same credential again, after a wait that ended before the ledger did: the ledger answers it, not a resubmit.
         submitted = true;
+        resumed = true;
       } else {
         throw new Errors.CredentialReplayedError({ reason: "[REPLAY_DETECTED] this challenge was already answered" });
       }
       const settled = await awaitValidated(node, hash, pull?.tx);
-      // A hash's LastLedgerSequence is spent once it is validated, and its binding ties it to this challenge alone.
-      if (!pull) await checkAge(node, settled.ledgerIndex, expiresMs);
+      // A blob may have been applied before it was submitted here. A route's own `invoiceId` binds it to every challenge
+      // of the route, so it must be younger than the record that keeps it from paying twice.
+      if (!resumed) await checkAge(node, settled.ledgerIndex, (pull ? Date.now() : expiresMs) - maxChallengeLifetime);
       // Again against what the ledger recorded, which alone has `delivered_amount`.
       checkPayment(settled.tx, terms, settled.delivered);
       // Hashes are public: claimed any earlier, one presented by a stranger would have its payer refused meanwhile.

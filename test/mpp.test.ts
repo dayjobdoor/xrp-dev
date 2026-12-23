@@ -218,6 +218,36 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     expect(ledger.state.get(recipient)!.balance).toBe(51n * XRP);
   });
 
+  /** An ordinary payment, made outside MPP and validated, as the signed blob anyone can read off the ledger. */
+  const paidOutside = async (ledger: FakeLedger, http: string, fields: Record<string, unknown> = {}) => {
+    const { tx_blob } = payer.sign(await autofill(createRpcClient({ url: http }), { TransactionType: "Payment", Account: payer.address, Destination: recipient, Amount: "1000000", ...fields }));
+    ledger.handle("submit", { tx_blob });
+    ledger.handle("tx", { transaction: hashTransaction(tx_blob) });
+    return tx_blob;
+  };
+  const presenting = async (shop: Shop, blob: string) =>
+    paidWith(shop, Credential.serialize({ challenge: Challenge.fromResponse(await shop(new Request(URL_))), payload: { type: "transaction", blob }, source: didFor("testnet", payer.address) }));
+
+  it("does not take an earlier payment without an InvoiceID, whose blob anyone can read off the ledger", async () => {
+    const { ledger, http } = node();
+    const { shop } = ourShop(http);
+    const res = await presenting(shop, await paidOutside(ledger, http));
+    expect(res.status).toBe(402);
+    expect((await problem(res)).detail).toContain("the blob was already submitted");
+  });
+
+  it("does not take a blob older than its record is kept, on a route with an invoiceId of its own", async () => {
+    const { ledger, http } = node();
+    const invoiceId = "C0FFEE".padEnd(64, "0");
+    const { shop } = ourShop(http, {}, "1000000", undefined, { invoiceId });
+    const blob = await paidOutside(ledger, http, { InvoiceID: invoiceId });
+    ledger.load.autoClose = true;
+    // More ledgers than maxChallengeLifetime (300 s) holds at 4 s each.
+    for (let i = 0; i < 100; i++) ledger.handle("ledger", { ledger_index: "validated" });
+    ledger.load.autoClose = false;
+    expect((await problem(await presenting(shop, blob))).detail).toContain("[PAYMENT_TOO_OLD]");
+  });
+
   it("reads a node that answers in API version 2 (tx_json, DeliverMax)", async () => {
     const { ledger, http } = node();
     ledger.load.apiVersion = 2;
