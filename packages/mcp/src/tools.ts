@@ -65,10 +65,10 @@ export const defineTool = <A, I, D = Deps>(def: {
 const d = (description: string) => ({ description });
 // The `u` flag is required: Effect's JSON Schema export silently drops a RegExp without it, so the pattern would not reach the model.
 const Address = S.String.check(S.isPattern(/^r[1-9A-HJ-NP-Za-km-z]{24,34}$/u)).annotate(d("Classic address (r...)"));
-// 2 MiB of bytes as hex: twice rippled's 1 MiB transaction limit. The cap also bounds the regex scan.
+// 2 MiB of bytes as hex: twice rippled's 1 MiB transaction limit. Checked first, so it also bounds the regex scan.
 const MAX_HEX = 4_194_304;
 const Hex = (description: string, length?: number) =>
-  S.String.check(S.isPattern(new RegExp(length ? `^[0-9A-Fa-f]{${length}}$` : "^(?:[0-9A-Fa-f]{2})+$", "u")), S.isMaxLength(length ?? MAX_HEX)).annotate(d(description));
+  S.String.check(S.isMaxLength(length ?? MAX_HEX), S.isPattern(new RegExp(length ? `^[0-9A-Fa-f]{${length}}$` : "^(?:[0-9A-Fa-f]{2})+$", "u"))).annotate(d(description));
 // Free-form strings (currency, decimal values, X-addresses) are short; an unbounded one is only a way to make the server buffer.
 const Text = S.String.check(S.isMaxLength(128));
 const Hash = Hex("Transaction hash (64 hex digits)", 64);

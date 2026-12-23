@@ -1,4 +1,4 @@
-import { IOU_VALUE, throwCodec } from "./values.js";
+import { DECIMAL_VALUE, throwCodec } from "./values.js";
 
 // STNumber as ripple-binary-codec has it: an 8-byte signed mantissa and a 4-byte signed exponent, both big-endian.
 // Normalisation, rounding and formatting follow that implementation step for step, so the bytes and strings agree.
@@ -21,7 +21,7 @@ const toBytes = (mantissa: bigint, exponent: number): Uint8Array => {
 
 /** A decimal string ("12", "-1.5", "3e-7") as an STNumber; anything rippled's parser rejects, or that cannot be scaled into range, throws `CodecError`. */
 export const numberBytes = (value: unknown, field: string): Uint8Array => {
-  const match = typeof value === "string" ? IOU_VALUE.exec(value) : null;
+  const match = typeof value === "string" ? DECIMAL_VALUE.exec(value) : null;
   if (!match) return throwCodec("bad_type", "expected a decimal string like -1.5e3", field);
   const [, sign, int, frac = "", exp = "0"] = match;
   const significant = (int! + frac).replace(/^0+/, "");

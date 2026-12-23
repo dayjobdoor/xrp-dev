@@ -3,9 +3,10 @@
 //        definitions.json, or definitions.xahau.json for --out xahau)
 // Same shape ripple-binary-codec ships: only the five tables the codec reads.
 // After a real change, set XRPL_PROTOCOL.capturedOn in src/protocol.ts (for --out xahau, XAHAU_PROTOCOL.capturedOn in
-// src/xahau.ts) to today's date.
+// src/xahau.ts) to today's date, and for definitions.json the SHA-256 in W-K12 of test/codec.test.ts.
 
 import { XRPL_PROTOCOL } from "../src/protocol.ts";
+import { isRecord } from "../src/record.ts";
 import { XAHAU_PROTOCOL } from "../src/xahau.ts";
 
 const KEYS = ["TYPES", "LEDGER_ENTRY_TYPES", "FIELDS", "TRANSACTION_RESULTS", "TRANSACTION_TYPES"] as const;
@@ -22,7 +23,6 @@ if (source === undefined) throw new Error(`--out ${name}: unknown ledger; known:
 const url = args[0] ?? source;
 const res = await fetch(url, { method: "POST", body: JSON.stringify({ method: "server_definitions" }) });
 if (!res.ok) throw new Error(`server_definitions: HTTP ${res.status}`);
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const body: unknown = await res.json();
 const result = isRecord(body) && isRecord(body.result) ? body.result : undefined;
 if (result?.status !== "success") throw new Error(`server_definitions: ${JSON.stringify(body)}`);

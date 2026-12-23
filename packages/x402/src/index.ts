@@ -386,7 +386,7 @@ export function createFacilitator(baseUrl: string, headers: Record<string, strin
 type Verified = {
   invoiceId: string;
   selected: PaymentRequirements;
-  verify: Extract<VerifyResult, { isValid: true }>;
+  verification: Extract<VerifyResult, { isValid: true }>;
   paymentSignature: string;
 };
 
@@ -474,22 +474,22 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
           return challenge(c, cfg, { existing: rows, error: "x402_secure_extension_required" });
         }
 
-        let verify: VerifyResult;
+        let verification: VerifyResult;
         try {
-          verify = await facilitator.verify({ paymentHeader: signature, paymentRequirements: selected });
+          verification = await facilitator.verify({ paymentHeader: signature, paymentRequirements: selected });
         } catch (err) {
           const transient = transientFailure(err, "verify");
           if (transient) return transientResponse(c, transient);
           return c.json({ error: `verify_http_error:${messageOf(err)}` }, 502);
         }
-        if (!verify.isValid) {
-          return challenge(c, cfg, { existing: rows, error: `verify_failed:${verify.invalidReason ?? ""}` });
+        if (!verification.isValid) {
+          return challenge(c, cfg, { existing: rows, error: `verify_failed:${verification.invalidReason ?? ""}` });
         }
         // With a secure policy the facilitator's decision token is the proof the policy ran: no token, no settle.
-        if (params.x402SecurePolicyId && !decisionToken(verify)) {
+        if (params.x402SecurePolicyId && !decisionToken(verification)) {
           return challenge(c, cfg, { existing: rows, error: "x402_secure_decision_token_missing" });
         }
-        const verified = { invoiceId, selected, verify, paymentSignature: signature };
+        const verified = { invoiceId, selected, verification, paymentSignature: signature };
         verifiedByRequest.set(c, verified);
         if (!settle) return next();
         return finishSettle(c, next, cfg, verified);
@@ -544,7 +544,7 @@ export async function chargeOnDelivery<E extends GateEnv>(
 }
 
 async function finishSettle<E extends GateEnv>(c: Context<E>, next: () => Promise<void>, cfg: GateConfig, verified: Verified): Promise<Response | void> {
-  const token = decisionToken(verified.verify);
+  const token = decisionToken(verified.verification);
   let settlement: Settlement;
   try {
     settlement = await cfg.facilitator.settle({
@@ -602,7 +602,7 @@ async function finishSettle<E extends GateEnv>(c: Context<E>, next: () => Promis
     invoiceId: verified.invoiceId,
     paymentRequirements: verified.selected,
     settlement,
-    ...(verified.verify.payer ?? settlement.payer ? { payer: verified.verify.payer ?? settlement.payer } : {}),
+    ...(verified.verification.payer ?? settlement.payer ? { payer: verified.verification.payer ?? settlement.payer } : {}),
   });
   cfg.settled.add(c);
   await next();
@@ -755,7 +755,7 @@ function decodeSignature(base64: string): {
   extensions?: JsonRecord;
   wire: JsonRecord;
 } {
-  const data = JSON.parse(new TextDecoder().decode(base64ToBytes(base64))) as unknown;
+  const data: unknown = JSON.parse(new TextDecoder().decode(base64ToBytes(base64)));
   if (!isJsonRecord(data)) throw new Error("invalid_payment_payload");
   if (asInt(data.x402Version) !== 2) throw new Error("invalid_x402_version");
   const accepted = requirementsFromWire(data.accepted);
@@ -822,8 +822,8 @@ function invoiceIdOf(row: PaymentRequirements | undefined): string | undefined {
   return typeof id === "string" && id ? id : undefined;
 }
 
-function decisionToken(verify: VerifyResult): string | undefined {
-  const secure = verify.extensions?.[X402_SECURE];
+function decisionToken(verification: VerifyResult): string | undefined {
+  const secure = verification.extensions?.[X402_SECURE];
   if (!isRecord(secure)) return undefined;
   return typeof secure.decisionToken === "string" && secure.decisionToken ? secure.decisionToken : undefined;
 }

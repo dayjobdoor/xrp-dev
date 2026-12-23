@@ -132,7 +132,7 @@ const NOT_XRP = 1n << 63n;
 const MANTISSA_MASK = (1n << 54n) - 1n;
 const IOU_MIN_MANTISSA = 10n ** 15n;
 const IOU_MAX_MANTISSA = 10n ** 16n - 1n;
-export const IOU_VALUE = /^([-+]?)(\d+)(?:\.(\d+))?(?:[eE]([-+]?\d+))?$/;
+export const DECIMAL_VALUE = /^([-+]?)(\d+)(?:\.(\d+))?(?:[eE]([-+]?\d+))?$/;
 
 /** Amount fields that ripple-binary-codec encodes as SignedAmount: a native delta that may be negative (positive bit clear). */
 const SIGNED_DROPS = new Set(["FeeAmountDelta"]);
@@ -147,7 +147,7 @@ const nativeAmount = (value: string, field: string): Uint8Array => {
 };
 
 const iouValue = (value: unknown, field: string): Uint8Array => {
-  const m = typeof value === "string" ? IOU_VALUE.exec(value) : null;
+  const m = typeof value === "string" ? DECIMAL_VALUE.exec(value) : null;
   if (!m) return throwCodec("bad_type", "IOU value must be a decimal string", field);
   const [, sign, int, frac = "", exp = "0"] = m;
   let digits = (int! + frac).replace(/^0+/, "");
