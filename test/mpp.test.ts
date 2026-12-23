@@ -3,7 +3,7 @@
 // the two meet only on the wire. The ledger is test/fake-ledger.ts behind a real HTTP and WebSocket port.
 // mppx 0.23 comes hoisted from packages/mpp: declaring it in the root manifest would fill the SDK's mppx peer
 // (<0.10) with 0.23, and bun drops the 0.9 under it.
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
 import { Challenge, Credential, Receipt } from "mppx";
 import { Fetch } from "mppx/client";
 import { Mppx, Store } from "mppx/server";
@@ -27,7 +27,12 @@ const MPT = { mpt_issuance_id: "00000001".padEnd(48, "A") };
 const XRP = 1_000_000n;
 
 const stops: (() => void)[] = [];
-afterEach(() => stops.splice(0).forEach((stop) => stop()));
+afterEach(() => {
+  setSystemTime();
+  stops.splice(0).forEach((stop) => stop());
+});
+/** Stops the clock, so a slow machine does not eat into an expiry a test counts from now. */
+const freezeClock = () => void setSystemTime(new Date());
 
 /** The fake ledger behind a port: JSON-RPC over HTTP, and WebSocket for xrpl.js. */
 const node = (extra: Parameters<typeof createLedger>[0] = {}) => {
@@ -150,9 +155,10 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     ["a transaction that is not a Payment", "[NOT_A_PAYMENT]", (tx: Tx) => void (tx.TransactionType = "AccountSet"), payer, undefined, undefined],
     ["no DestinationTag where the challenge asks for one", "[TAG_MISMATCH]", keep, payer, { destinationTag: 7 }, undefined],
     ["no SourceTag where the challenge asks for one", "[TAG_MISMATCH]", keep, payer, { sourceTag: 7 }, undefined],
-    // 3.9 s: inside the one-ledger window (up to 4 s), with room for the requests made before the check.
-    ["a LastLedgerSequence on a challenge expiring within a ledger", "[CHALLENGE_TOO_SHORT]", (tx: Tx) => void (tx.LastLedgerSequence = 10), payer, undefined, 3_900],
+    // Up to 4 s, one ledger's close.
+    ["a LastLedgerSequence on a challenge expiring within a ledger", "[CHALLENGE_TOO_SHORT]", (tx: Tx) => void (tx.LastLedgerSequence = 10), payer, undefined, 4_000],
   ])("refuses a blob with %s and never submits it", async (_, code, shape, signer, methodDetails, expiresInMs) => {
+    freezeClock();
     const { ledger, http } = node();
     const { shop } = ourShop(http, {}, "1000000", expiresInMs === undefined ? undefined : new Date(Date.now() + expiresInMs).toISOString(), methodDetails);
     const res = await paidWith(shop, await answer(shop, http, shape, signer));
@@ -322,11 +328,12 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
 
   it("refuses at broadcast a hash whose challenge expired after the same credential was validated", async () => {
     const { ledger, http } = node();
-    const { shop, method } = ourShop(http, {}, "1000000", new Date(Date.now() + 500).toISOString());
+    const expires = Date.now() + 60_000;
+    const { shop, method } = ourShop(http, {}, "1000000", new Date(expires).toISOString());
     const credential = Credential.deserialize(await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 })));
     const context = { credential: credential as never, request: credential.challenge.request as never };
     await method.validate!(context);
-    await Bun.sleep(600);
+    setSystemTime(expires + 1);
     await expect(method.broadcast!(context)).rejects.toThrow("expired");
   });
 
@@ -450,20 +457,21 @@ describe("this client", () => {
     expect(ledger.submitted).toHaveLength(0);
   });
 
-  // Expiries sit seconds clear of the refusal bound (one ledger pull, three push, at 4 s): the milliseconds the test takes never cross it.
   const expiringIn = (ms: number) => new Date(Date.now() + ms).toISOString();
 
   it("refuses in push mode, before signing, a challenge expiring within two ledgers", async () => {
+    freezeClock();
     const { ledger, http } = node();
-    await expect(ourBuyer(ourShop(http, {}, "1000000", expiringIn(6_000)).shop, { rpcUrl: http, mode: "push" })(URL_)).rejects.toThrow("[CHALLENGE_REJECTED]");
+    await expect(ourBuyer(ourShop(http, {}, "1000000", expiringIn(8_000)).shop, { rpcUrl: http, mode: "push" })(URL_)).rejects.toThrow("[CHALLENGE_REJECTED]");
     expect(ledger.submitted).toHaveLength(0);
   });
 
   it.each([
-    // Each 0.1 s short of the next ledger boundary its mode needs (above 4 s; push above 8 s), with room for the requests.
-    ["pull", 7_900],
-    ["push", 11_900],
+    // Just above what each mode needs: one ledger of 4 s, and two more to push.
+    ["pull", 4_001],
+    ["push", 8_001],
   ] as const)("pays in %s mode a challenge expiring in %i ms", async (mode, ms) => {
+    freezeClock();
     const { ledger, http } = node();
     expect((await ourBuyer(ourShop(http, {}, "1000000", expiringIn(ms)).shop, { rpcUrl: http, mode })(URL_)).status).toBe(200);
     expect(ledger.state.get(recipient)!.balance).toBe(51n * XRP);

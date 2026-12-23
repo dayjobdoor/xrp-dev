@@ -262,8 +262,9 @@ describe("W-K05 XRP amounts", () => {
     expect((await fails(encode(fee(v)))).reason).toBe(reason);
   });
   it("decode rejects a negative or oversized XRP amount", async () => {
-    await fails(decode("6000000000000001"));
-    await fails(decode("4163457D3C7B9400")); // > 1e17 drops
+    // Field Fee (0x68), then the amount.
+    expect((await fails(decode("680000000000000001"))).reason).toBe("out_of_range"); // -1
+    expect((await fails(decode("68416345785D8A0001"))).reason).toBe("out_of_range"); // 10^17 + 1
   });
 });
 

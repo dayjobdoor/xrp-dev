@@ -14,6 +14,7 @@ const server = Bun.serve({
     message(ws, raw) {
       const { id, command } = JSON.parse(String(raw)) as { id: number; command: string };
       if (command === "hangup") return ws.close();
+      if (command === "hold") return;
       ws.send(JSON.stringify({ id, status: "success", result: command === "big" ? { v: "x".repeat(500) } : { command } }));
     },
   },
@@ -29,6 +30,13 @@ describe("ws client against a real socket", () => {
     await expect(client.request("hangup")).rejects.toMatchObject({ reason: "closed" });
     expect(await client.request("b")).toEqual({ command: "b" });
     expect(connections - before).toBe(2);
+    await client.close();
+  });
+
+  it("fails every pending request when the connection drops", async () => {
+    const client = createWsClient({ url, timeoutMs: 2000 });
+    const dropped = expect.objectContaining({ status: "rejected", reason: expect.objectContaining({ reason: "closed" }) });
+    expect(await Promise.allSettled([client.request("hold"), client.request("hold"), client.request("hangup")])).toEqual([dropped, dropped, dropped]);
     await client.close();
   });
 

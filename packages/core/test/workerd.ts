@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -25,12 +24,6 @@ const node = `export default { fetch(r) {
  * behind for the next, such as a socket kept in module scope.
  */
 export const runInWorkerd = async (script: string, body: unknown, runs = 1): Promise<unknown> => {
-  const port = await new Promise<number>((ok) => {
-    const s = createServer().listen(0, "127.0.0.1", () => {
-      const p = (s.address() as { port: number }).port;
-      s.close(() => ok(p));
-    });
-  });
   const dir = mkdtempSync(join(tmpdir(), "workerd-"));
   writeFileSync(join(dir, "runner.js"), script);
   writeFileSync(join(dir, "node.js"), node);
@@ -41,29 +34,30 @@ const config :Workerd.Config = (
   services = [
     (name = "main", worker = (modules = [(name = "runner.js", esModule = embed "runner.js")], compatibilityDate = "2026-09-25", globalOutbound = "node")),
     (name = "node", worker = (modules = [(name = "node.js", esModule = embed "node.js")], compatibilityDate = "2026-09-25"))],
-  sockets = [(name = "http", address = "127.0.0.1:${port}", http = (), service = "main")]);`,
+  sockets = [(name = "http", address = "127.0.0.1:0", http = (), service = "main")]);`,
   );
-  const proc = spawn(workerdBin, ["serve", join(dir, "config.capnp")], { stdio: ["ignore", "ignore", "pipe"] });
+  // workerd binds a free port itself and names it on the control pipe once it listens.
+  const proc = spawn(workerdBin, ["serve", "--control-fd=3", join(dir, "config.capnp")], { stdio: ["ignore", "ignore", "pipe", "pipe"] });
   let err = "";
-  proc.stderr.on("data", (d) => (err += d));
-  let exited = false;
-  proc.on("exit", () => (exited = true));
+  proc.stderr!.on("data", (d) => (err += d));
   try {
-    for (let i = 0; ; i++) {
-      if (exited || i > 200) throw new Error(`workerd did not start: ${err}`);
-      let res: Response;
-      try {
-        res = await globalThis.fetch(`http://127.0.0.1:${port}/`, { method: "POST", body: JSON.stringify(body) });
-      } catch {
-        await new Promise((r) => setTimeout(r, 50));
-        continue;
-      }
-      for (let run = 1; run < runs; run++) {
-        await res.body?.cancel();
-        res = await globalThis.fetch(`http://127.0.0.1:${port}/`, { method: "POST", body: JSON.stringify(body) });
-      }
-      return await res.json();
+    const port = await new Promise<string>((ok, fail) => {
+      let control = "";
+      proc.stdio[3]!.on("data", (d) => {
+        control += d;
+        const port = /"port":\s*(\d+)/.exec(control)?.[1];
+        if (port !== undefined) ok(port);
+      });
+      proc.on("error", fail);
+      proc.on("exit", () => fail(new Error(`workerd did not start: ${err}`)));
+    });
+    const post = () => globalThis.fetch(`http://127.0.0.1:${port}/`, { method: "POST", body: JSON.stringify(body) });
+    let res = await post();
+    for (let run = 1; run < runs; run++) {
+      await res.body?.cancel();
+      res = await post();
     }
+    return await res.json();
   } finally {
     proc.kill();
     rmSync(dir, { recursive: true, force: true });

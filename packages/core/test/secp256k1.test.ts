@@ -64,7 +64,8 @@ describe("addScalars", () => {
 // rippled ecdsaCanonicality: strict DER, r and s in 1..n-1, plus the full-canonical (low-S) rule.
 describe("W-E03 rippled canonicality mutations", () => {
   const k = to32(0xc0ffeen);
-  const d = new Uint8Array(32).fill(0x42);
+  // This digest's r has its high bit set, so DER puts a zero byte before it: without the zero it reads as negative.
+  const d = new Uint8Array(32).fill(0x43);
   const mutate = async (f: (sig: Uint8Array) => Uint8Array | number[]) => {
     const pub = await run(getPublicKey(k));
     const sig = await run(sign(d, k));
@@ -73,6 +74,8 @@ describe("W-E03 rippled canonicality mutations", () => {
   const der = (r: number[], s: number[]) => [0x30, r.length + s.length + 4, 2, r.length, ...r, 2, s.length, ...s];
   const bytes = (v: bigint) => [...to32(v)];
   const one = [1];
+  const rOf = (sig: Uint8Array) => [...sig.subarray(4, 4 + sig[3]!)];
+  const sBodyOf = (sig: Uint8Array) => [...sig.subarray(6 + sig[3]!)];
 
   it("the unmodified signature verifies", async () => {
     expect(await mutate((s) => s)).toBe(true);
@@ -89,10 +92,10 @@ describe("W-E03 rippled canonicality mutations", () => {
     ["trailing byte with fixed outer length", (s: Uint8Array) => [s[0]!, s[1]! + 1, ...s.subarray(2), 0]],
     ["empty r", () => der([], one)],
     ["empty s", () => der(one, [])],
-    ["negative r", () => der([0x80, ...bytes(5n).slice(1)], one)],
+    ["negative r", (s: Uint8Array) => der(rOf(s).slice(1), sBodyOf(s))],
     ["negative s", () => der(one, [0x80, ...bytes(5n).slice(1)])],
-    ["padded r", () => der([0, 1], one)],
-    ["padded s", () => der(one, [0, 1])],
+    ["padded r", (s: Uint8Array) => der([0, ...rOf(s)], sBodyOf(s))],
+    ["padded s", (s: Uint8Array) => der(rOf(s), [0, ...sBodyOf(s)])],
     ["r = 0", () => der([0], one)],
     ["s = 0", () => der(one, [0])],
     ["r = n", () => der([0, ...bytes(n)], one)],
