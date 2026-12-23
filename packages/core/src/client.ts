@@ -98,18 +98,30 @@ export const createFailoverClient = (clients: readonly RpcClient[]): RpcClient =
 
 // Their `ledger_index` selects the history to search, not the state to read: pinning it would drop every other ledger.
 const HISTORY_METHODS = new Set(["account_tx", "nft_history", "mpt_history"]);
+// Their answer does not name the ledger it was read from, so the ledger is looked up before the first page.
+const UNNAMED_LEDGER_METHODS = new Set(["nft_buy_offers", "nft_sell_offers"]);
 
 /**
  * Every entry of a method that answers in pages (`account_lines`, `account_objects`, `ledger_data`, `account_tx`, ...):
  * `for await (const line of paginate(client, "account_lines", { account }, "lines"))`. `key` names the array in the
  * answer; an entry is what the node sent, so check it. The first page reads the validated ledger unless `params` name
  * one, and the others that same ledger, so entries are neither skipped nor repeated when a ledger closes in between.
- * Stop early with `break`. Throws `ClientError`: the request's, `no_result` for an answer without the array or with a
- * marker that does not advance, `bad_input` when a second page is needed of the open ledger (`"current"`).
+ * That does not hold for a history (`account_tx`, `nft_history`, `mpt_history`), which spans ledgers. `nft_buy_offers` and
+ * `nft_sell_offers` take one more request (`ledger`), since their answers do not name the ledger. Stop early with `break`.
+ * Throws `ClientError`: the request's, `no_result` for an answer without the array or with a marker that does not advance,
+ * `bad_input` when a second page is needed of the open ledger (`"current"`), for NFT offers already at the first.
  */
 export async function* paginate(client: RpcClient, method: string, params: Record<string, unknown>, key: string, options?: fx.RequestOptions): AsyncGenerator<unknown, void, undefined> {
-  const pins = !HISTORY_METHODS.has(method) && params.ledger_hash === undefined;
+  const notClosed = () => new ClientError({ reason: "bad_input", message: `${method}: only a closed ledger can be read in pages; pass ledger_index "validated"` });
+  let pins = !HISTORY_METHODS.has(method) && params.ledger_hash === undefined;
   let page = pins ? { ...params, ledger_index: params.ledger_index ?? "validated" } : params;
+  if (pins && UNNAMED_LEDGER_METHODS.has(method)) {
+    const { ledger_index, ...rest } = page;
+    const ledger = await client.request("ledger", { ledger_index }, options);
+    if (!isRecord(ledger) || typeof ledger.ledger_hash !== "string") throw notClosed();
+    page = { ...rest, ledger_hash: ledger.ledger_hash };
+    pins = false;
+  }
   for (;;) {
     const answer = await client.request(method, page, options);
     const entries = isRecord(answer) ? answer[key] : undefined;
@@ -126,7 +138,7 @@ export async function* paginate(client: RpcClient, method: string, params: Recor
     } else {
       const ledger = Number(answer.ledger_index); // `ledger_data` sends it as a string
       // `ledger_data` numbers the open ledger in `ledger_index` too; only `ledger_current_index` tells it apart.
-      if (answer.ledger_current_index !== undefined || !Number.isSafeInteger(ledger) || ledger <= 0) throw new ClientError({ reason: "bad_input", message: `${method}: only a closed ledger can be read in pages; pass ledger_index "validated"` });
+      if (answer.ledger_current_index !== undefined || !Number.isSafeInteger(ledger) || ledger <= 0) throw notClosed();
       // By hash where the node names one: two nodes may close different ledgers with the same index before one is validated.
       const { ledger_index: _named, ...rest } = page;
       page = { ...rest, ...(typeof answer.ledger_hash === "string" ? { ledger_hash: answer.ledger_hash } : { ledger_index: ledger }), marker };

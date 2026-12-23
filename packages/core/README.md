@@ -80,7 +80,7 @@ const blobs = [alice, bob].map((wallet) => wallet.sign(filled, { multisign: true
 await submitAndWait(client, combineSigners(blobs).tx_blob);
 ```
 
-`paginate` reads a method that answers in pages, every page from the same validated ledger; `createFailoverClient` tries the next node when one is unreachable (`timeout`, `http`, `closed`), overloaded or out of sync (`tooBusy`, `noNetwork`, ...):
+`paginate` reads a method that answers in pages, every page from the same validated ledger (a history such as `account_tx` spans ledgers, and goes on from where the page before ended); `createFailoverClient` tries the next node when one is unreachable (`timeout`, `http`, `closed`), overloaded or out of sync (`tooBusy`, `noNetwork`, ...):
 
 ```ts
 const client = createFailoverClient([createRpcClient({ url: "https://xrplcluster.com/" }), createRpcClient({ url: "https://s1.ripple.com:51234/" })]);

@@ -107,7 +107,7 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | W-R04 | WebSocket request matching | out-of-order replies are matched by id; a disconnect errors every pending request |
 | W-K20 | `toRippleTime` and `fromRippleTime` | match xrpl.js at both ends of the UInt32; anything outside is an error |
 | W-R05 | `autofill` | with a fake client: Fee from the node, Sequence from `account_info`, LastLedgerSequence from the current ledger; fields already set are kept; the fee per transaction type and signer count is rippled 3.5.0's |
-| W-R06 | `createFailoverClient`, `paginate` | with fake nodes: only an unreachable node is skipped; every page names the first page's ledger, except for history methods |
+| W-R06 | `createFailoverClient`, `paginate` | with fake nodes: a node that is unreachable or says it cannot serve (`tooBusy`, `amendmentBlocked`) is skipped, a refusal is an answer; every page names the first page's ledger, or for NFT offers the one looked up before it, except for history methods |
 
 ### W: wallet
 

@@ -459,6 +459,20 @@ describe("W-R06 paginate", () => {
     expect(asked.map((a) => a.params)).toEqual([{ ledger_index: "closed" }, { ledger_hash: "AB", marker: 1 }, { ledger_hash: "AB", marker: 2 }]);
   });
 
+  // rippled's nft_sell_offers answers { nft_id, offers, validated, marker }, without a ledger.
+  it("reads every page of an NFT's offers from one ledger, which their answers do not name", async () => {
+    const { client, asked } = node({ ledger: { ledger_hash: "AB", ledger_index: 77 }, nft_sell_offers: (n: number) => ({ offers: [n], validated: true, ...(n < 3 && { marker: `m${n}` }) }) });
+    expect(await all(paginate(client, "nft_sell_offers", { nft_id: "CD" }, "offers"))).toEqual([1, 2, 3]);
+    expect(asked).toEqual([
+      { method: "ledger", params: { ledger_index: "validated" } },
+      { method: "nft_sell_offers", params: { nft_id: "CD", ledger_hash: "AB" } },
+      { method: "nft_sell_offers", params: { nft_id: "CD", ledger_hash: "AB", marker: "m1" } },
+      { method: "nft_sell_offers", params: { nft_id: "CD", ledger_hash: "AB", marker: "m2" } },
+    ]);
+    const open = node({ ledger: { ledger_current_index: 78 } }).client;
+    await expect(all(paginate(open, "nft_sell_offers", { nft_id: "CD", ledger_index: "current" }, "offers"))).rejects.toMatchObject({ reason: "bad_input" });
+  });
+
   it("does not narrow account_tx to one ledger, and keeps a ledger_hash", async () => {
     const answer = (n: number) => ({ transactions: [n], state: [n], ledger_index: 5, ...(n === 1 && { marker: { ledger: 9, seq: 1 } }) });
     const { client, asked } = node({ account_tx: answer, ledger_data: answer });
