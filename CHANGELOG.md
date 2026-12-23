@@ -3,6 +3,7 @@
 ## 0.1.0-beta.7 (unreleased)
 
 - **Fixed (`xrp-dev/mpp/server`)**: a payment that may still settle is answered `500` (`internal-payment-error`), not `402` `[SUBMISSION_FAILED]`: a submitted blob not validated within `pollTimeout`, or a node whose answer lacks what the check needs. mppx's client answers that `402` by paying a fresh challenge, so a slow ledger could charge the payer twice. Code that matched `[SUBMISSION_FAILED]` for a timeout must look at the status; the same credential sent again settles the payment, as before.
+- **Fixed (`xrp-dev/x402`)**: when the invoice store's `consume` fails after the payment settled, the request is served and the invoice's claim is kept until it expires. It was answered `500` with the invoice open, so a second payment for it settled too. A store without `claim` still leaves the invoice open.
 - **Fixed (`xrp-dev/mpp/server`)**: a hash credential claims its transaction only after the ledger's record matched the challenge, so a stranger presenting a payer's public hash cannot have the payer refused with `[REPLAY_DETECTED]`.
 
 ## 0.1.0-beta.6 (2026-12-22)

@@ -245,7 +245,7 @@ type InvoiceStore = {
 
 A store shared by several processes **must implement `claim`**. It is an atomic test-and-set: the first caller for an id gets `true`, every other caller gets `false` until the claim is released or its TTL ends. With Redis that is `SET claim:<id> 1 NX EX <ttlSeconds>`. The gate passes the invoice's TTL (`invoiceTtlSeconds`) as `ttlSeconds`. It calls it for each paid request, in addition to its in-process lock, and answers `409 payment_in_progress` when it returns `false`. Without `claim`, two processes can both verify, produce and deliver the same payment.
 
-Implement `release` too (`DEL claim:<id>`): the gate calls it when the request ends, so a failed attempt can be retried at once instead of after the claim's TTL. A claim also ends with `consume`. After a settlement whose outcome is unknown the gate does not call `release`: the claim stays for the whole invoice TTL, so a different signed payment for the same invoice cannot settle again. A store without `claim` cannot hold it.
+Implement `release` too (`DEL claim:<id>`): the gate calls it when the request ends, so a failed attempt can be retried at once instead of after the claim's TTL. A claim also ends with `consume`. After a settlement whose outcome is unknown the gate does not call `release`: the claim stays for the whole invoice TTL, so a different signed payment for the same invoice cannot settle again. A store without `claim` cannot hold it. The same goes for a `consume` that fails after the payment settled: the request is served, and the claim keeps the invoice shut.
 
 ## MPP `xrpl` charge (`xrp-dev/mpp/server`, `xrp-dev/mpp/client`)
 

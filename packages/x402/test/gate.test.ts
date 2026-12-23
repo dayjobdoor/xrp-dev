@@ -362,6 +362,19 @@ describe("settling", () => {
     expect(calls).toEqual({ verify: 1, settle: 1 });
   });
 
+  it("serves a settled payment when the store fails to consume its invoice, and does not settle the invoice again", async () => {
+    const { facilitator, calls } = stub();
+    const { store } = sharedStore(true);
+    const app = new Hono<Env>();
+    app.use("/r", gateFor(facilitator, { invoiceStore: { ...store, consume: () => Promise.reject(new Error("store unavailable")) } }));
+    app.get("/r", (c) => c.text("ok"));
+    const header = await pay(app, "/r");
+    const paid = await app.request("/r", { headers: { [SIG]: header } });
+    expect([paid.status, await paid.text()]).toEqual([200, "ok"]);
+    expect((await app.request("/r", { headers: { [SIG]: header } })).status).toBe(409);
+    expect(calls.settle).toBe(1);
+  });
+
   it("settles once when the same gate is mounted twice on a route", async () => {
     const { facilitator, calls } = stub();
     const gate = gateFor(facilitator);

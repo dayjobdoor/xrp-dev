@@ -579,7 +579,13 @@ async function finishSettle<E extends GateEnv>(c: Context<E>, next: () => Promis
     keepClaim.add(c);
     return settlementUnknown(c);
   }
-  await cfg.invoices.consume(verified.invoiceId);
+  try {
+    await cfg.invoices.consume(verified.invoiceId);
+  } catch {
+    // The money moved, so the request is served all the same; the claim, kept until it expires, stands in for the
+    // consumed invoice. A store without `claim` leaves the invoice open.
+    keepClaim.add(c);
+  }
   const header =
     settlement.paymentResponseHeader ??
     base64Utf8(
