@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-beta.8 (unreleased)
+
+- **Changed (`xrp-dev/x402`, `xrp-dev/mpp/server`)**: an XRP price that is not a whole number of drops (`"0.5"`) is an error, since nobody could pay it: `requirePayment` throws at construction, an mppx route on its first request. Write 0.5 XRP as `"500000"`. Issued currencies still take decimals.
+- **Size** (minified, from `scripts/check-bundles.ts`): `x402` 16,732 B (+0.2 KB, the price check).
+
 ## 0.1.0-beta.7 (2026-12-23)
 
 - **Fixed (`xrp-dev/mpp/server`)**: a payment that may still settle is answered `500` (`internal-payment-error`), not `402` `[SUBMISSION_FAILED]`: a submitted blob not validated within `pollTimeout`, a hash the node does not know (was `[TX_NOT_FOUND]`), a hash for a challenge whose `expires` is beyond `maxChallengeLifetime` (was `[CHALLENGE_TOO_LONG]`), or a node whose answer lacks what the check needs. mppx's client answers that `402` by paying a fresh challenge, so a slow ledger, or a server's node that lacks a push client's payment, could charge the payer several times. Code that matched these codes must look at the status; the same credential sent again before the challenge's `expires` settles the payment.

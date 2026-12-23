@@ -178,7 +178,7 @@ app.get("/api/premium", (c) => c.json({ ok: true }));
 app.get("/api/report", (c) => chargeOnDelivery(c, gate, async () => ({ report: "..." })));
 ```
 
-`requirePayment` throws at construction when `network`, `payToAddress`, `price` or a facilitator is missing.
+`requirePayment` throws at construction when `network`, `payToAddress`, `price` or a facilitator is missing, or when an XRP price is not a whole number of drops.
 
 ### Cards and other MPP methods (`mpp`)
 

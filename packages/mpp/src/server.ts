@@ -199,7 +199,7 @@ const assertSecureUrl = (rpcUrl: string, allowInsecure: boolean): void => {
 /**
  * The `xrpl` method's `charge` for `Mppx.create({ methods: [...] })` of `mppx/server`. A route then charges with
  * `mppx.charge({ amount })` (drops for XRP) or `mppx["xrpl/charge"]`. Throws at construction on an invalid recipient,
- * currency or node URL.
+ * currency or node URL, and on a request to a route whose XRP amount is not a whole number of drops.
  */
 export const charge = (parameters: ChargeParameters) => {
   const {
@@ -503,11 +503,15 @@ export const charge = (parameters: ChargeParameters) => {
   // Spelled out: mppx cannot infer `defaults` from the options, and without it every route would have to repeat them.
   return Method.toServer<typeof method, { currency: string; recipient: string }>(method, {
     defaults: { currency, recipient },
-    request: ({ request }) => ({
-      ...request,
-      // `reference` keeps two challenges with the same content apart, as xrpl-mpp-sdk does: the id is the single-use key.
-      methodDetails: { ...request.methodDetails, reference: crypto.randomUUID(), network },
-    }),
+    request: ({ request }) => {
+      // The route's amount is not known before a request. A challenge for a fraction of a drop could never be paid.
+      if (request.currency === "XRP" && !/^\d+$/.test(request.amount)) throw new Error(`an XRP amount is a whole number of drops (1 XRP = 1000000); got ${JSON.stringify(request.amount)}`);
+      return {
+        ...request,
+        // `reference` keeps two challenges with the same content apart, as xrpl-mpp-sdk does: the id is the single-use key.
+        methodDetails: { ...request.methodDetails, reference: crypto.randomUUID(), network },
+      };
+    },
     async validate(context) {
       const { credential } = context;
       checked(context);

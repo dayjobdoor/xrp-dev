@@ -133,6 +133,12 @@ const keep = () => {};
 const paidWith = (shop: Shop, credential: string) => shop(new Request(URL_, { headers: { Authorization: credential } }));
 
 describe("this server, draft-xrpl-charge-00 section 9", () => {
+  it("refuses to challenge for a fraction of a drop, and takes a decimal amount of an issued currency", async () => {
+    const { http } = node();
+    await expect(ourShop(http, {}, "0.5").shop(new Request(URL_))).rejects.toThrow("whole number of drops");
+    expect((await ourShop(http, { currency: { currency: "USD", issuer } }, "0.5").shop(new Request(URL_))).status).toBe(402);
+  });
+
   it("pays once for a credential presented twice", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);

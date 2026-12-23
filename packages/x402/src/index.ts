@@ -432,6 +432,9 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
     maxTimeoutSeconds: params.maxTimeoutSeconds ?? 600,
     settled: new WeakSet<object>(),
   };
+  for (const { asset, amount } of requirementsFor(cfg)) {
+    if (asset === "XRP" && !/^\d+$/.test(amount)) throw new Error(`an XRP price is a whole number of drops (1 XRP = 1000000); got ${JSON.stringify(amount)}`);
+  }
   const { facilitator, invoices } = cfg;
   const verifiedByRequest = new WeakMap<object, Verified>();
 

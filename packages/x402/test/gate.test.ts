@@ -75,12 +75,18 @@ describe("requirePayment", () => {
     ["no price", { price: undefined }, /payToAddress and price/],
     ["a number price below one drop", { price: 1e-7 }, /safe integer/],
     ["a negative number price", { price: -1 }, /safe integer/],
+    ["an XRP price in XRP instead of drops", { price: "0.5" }, /whole number of drops/],
+    ["an XRP payment option in XRP instead of drops", { paymentOptions: [{ asset: "XRP", amount: "0.5" }] }, /whole number of drops/],
     ["the upto scheme", { scheme: "upto" }, /`upto` scheme is not supported/],
     ["another scheme", { scheme: "flat" }, /only "exact"/],
     ["the removed `path` option", { path: "/paid" }, /`path` option was removed/],
     ["the removed `settle` option", { settle: false }, /`settle` option was removed/],
   ])("refuses at construction, not on a request, %s", (_, over, reason) => {
     expect(() => gateFor(stub().facilitator, over)).toThrow(reason);
+  });
+
+  it("takes a decimal price for an issued currency", () => {
+    expect(() => gateFor(stub().facilitator, { price: "0.5", asset: "USD", issuer: "rIssuer" })).not.toThrow();
   });
 
   it("chargeOnDelivery never delivers when the gate skips verification (CORS preflight)", async () => {
