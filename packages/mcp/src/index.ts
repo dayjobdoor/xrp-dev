@@ -159,7 +159,7 @@ async function handleStateless<D extends Deps>(
   if (!STATELESS_VERSIONS.includes(requested))
     return { jsonrpc: "2.0", id, error: { code: -32022, message: "Unsupported protocol version", data: { supported: STATELESS_VERSIONS, requested } } };
   const capabilities = meta[CAPABILITIES_KEY];
-  if (typeof capabilities !== "object" || capabilities === null) return fail(id, -32602, `Invalid params: _meta["${CAPABILITIES_KEY}"] is required`);
+  if (typeof capabilities !== "object" || capabilities === null || Array.isArray(capabilities)) return fail(id, -32602, `Invalid params: _meta["${CAPABILITIES_KEY}"] is required`);
 
   const complete = (result: object) => ok(id, { ...result, resultType: "complete", _meta: { [`${META}serverInfo`]: serverInfo } });
   switch (method) {

@@ -261,6 +261,7 @@ describe("M06 MCP 2026-07-28: no handshake, the version in every request", () =>
   it.each([
     ["another version", "tools/list", { ...meta, [VERSION]: "1900-01-01" }, { code: -32022, data: { supported: ["2026-07-28"], requested: "1900-01-01" } }],
     ["no client capabilities", "tools/list", { [VERSION]: "2026-07-28" }, { code: -32602 }],
+    ["client capabilities that are not an object", "tools/list", { ...meta, "io.modelcontextprotocol/clientCapabilities": [] }, { code: -32602 }],
     ["a discover without a version", "server/discover", {}, { code: -32602 }],
     ["ping, which the version removed", "ping", meta, { code: -32601 }],
     ["initialize, which the version removed", "initialize", meta, { code: -32601 }],
