@@ -73,6 +73,7 @@ export const createLedger = (accounts: Record<string, Partial<Account> & { balan
 
   /** The `result` of one request, or `{ error, error_message }`. */
   const handle = (method: string, p: Record<string, unknown> = {}): Record<string, unknown> => {
+    if (load.halted && method === "submit") submitted.push(decode(String(p.tx_blob)));
     if (load.halted && (method === "ledger_current" || method === "submit" || method === "fee")) return error("noCurrent", "Current ledger is unavailable.");
     switch (method) {
       case "ping":

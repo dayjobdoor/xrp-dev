@@ -153,6 +153,8 @@ describe("plain Wallet: synchronous, throws WalletError", () => {
     it("signBatch refuses a Batch that needs no approval of this wallet, and any other transaction", () => {
       expect(reasonOf(() => wallet.signBatch(batch(inner(), inner({ Sequence: 2 }))))).toBe("bad_tx");
       expect(reasonOf(() => other.signBatch(batch(inner(), inner({ Sequence: 2 }))))).toBe("bad_tx");
+      const third = Wallet.fromEntropy(new Uint8Array(16).fill(3));
+      expect(reasonOf(() => third.signBatch(batch(inner(), inner({ Account: other.address }))))).toBe("bad_tx");
       expect(reasonOf(() => wallet.signBatch(payment(GENESIS)))).toBe("bad_tx");
     });
   });

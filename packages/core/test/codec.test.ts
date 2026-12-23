@@ -16,6 +16,7 @@ import {
   fromRippleTime,
   hashTransaction,
   makeDefinitions,
+  requiredBatchSigners,
   toRippleTime,
   verifyTransaction,
   xrpToDrops,
@@ -501,6 +502,21 @@ describe("W-K08 errors", () => {
     expect(await run(encode(payment({ Paths: [[{ ...hop, type: 1, type_hex: "0000000000000001" }]] })))).toBe(plain);
     expect((await fails(encode(payment({ Paths: [[{ type: 1 }]] })))).reason).toBe("bad_type");
     expect((await fails(encode(payment({ Paths: [[{ currency: "USD", mpt_issuance_id: "AB".repeat(24) }]] })))).reason).toBe("bad_type");
+  });
+
+  it("decode rejects a path hop with both a currency and an MPT", async () => {
+    const hop = await run(encode({ Paths: [[{ currency: "USD" }]] })); // field header, 0x10, the currency, 0x00
+    const both = `${hop.slice(0, 4)}50${hop.slice(6, 46)}${"AB".repeat(24)}00`;
+    expect(await fails(decode(both))).toMatchObject({ reason: "bad_type", message: expect.stringContaining("hop") });
+  });
+
+  it("requiredBatchSigners: the Delegate in place of its Account, the Counterparty, and a Sponsor that is to sign; never the Batch's own Account", async () => {
+    const [CAROL, DAN] = ["rLNaPoKeeBjZe2qs6x52yVPZpZ8td4dc6w", "r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7"];
+    const approvers = async (...inner: TxJson[]) => new Set(await run(requiredBatchSigners({ TransactionType: "Batch", Account: ALICE, RawTransactions: inner.map((RawTransaction) => ({ RawTransaction })) })));
+    expect(await approvers({ Account: BOB, Delegate: CAROL }, { Account: ALICE })).toEqual(new Set([CAROL]));
+    expect(await approvers({ Account: BOB, Delegate: ALICE })).toEqual(new Set());
+    expect(await approvers({ Account: ALICE, Counterparty: BOB })).toEqual(new Set([BOB]));
+    expect(await approvers({ Account: BOB, Sponsor: DAN, SponsorSignature: {} }, { Account: BOB, Sponsor: CAROL })).toEqual(new Set([BOB, DAN]));
   });
 
   it("skips defined-but-not-serialized fields like rippled", async () => {

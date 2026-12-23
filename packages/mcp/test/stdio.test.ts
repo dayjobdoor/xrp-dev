@@ -32,7 +32,8 @@ describe("stdio server", () => {
     expect(replies).toHaveLength(5);
     // Replies are written as each request finishes, so match by id, not by position.
     const byId = (id: number | null) => replies.find((r) => typeof r === "object" && r !== null && "id" in r && r.id === id);
-    expect(byId(1)).toMatchObject({ result: { serverInfo: { name: "xrp-dev-mcp", version: pkg.version } } });
+    // An older version it speaks is kept, not raised to the newest.
+    expect(byId(1)).toMatchObject({ result: { protocolVersion: "2025-06-18", serverInfo: { name: "xrp-dev-mcp", version: pkg.version } } });
     const tool = (name: string) => ({ result: { tools: expect.arrayContaining([expect.objectContaining({ name })]) } });
     expect(byId(2)).toMatchObject(tool("prepare_payment"));
     expect(byId(2)).not.toMatchObject(tool("submit"));
