@@ -99,16 +99,17 @@ const listTools = <D>(tools: readonly Tool<D>[]) => ({
   tools: tools.map(({ name, title, description, inputSchema, outputSchema, annotations }) => ({ name, title, description, inputSchema, outputSchema, annotations })),
 });
 
-async function callTool<D extends Deps>(tools: readonly Tool<D>[], deps: D, id: string | number, params: unknown): Promise<Reply> {
+/** `reply` wraps the tool's result, an error of the tool included, the way the client's protocol version wants it. */
+async function callTool<D extends Deps>(tools: readonly Tool<D>[], deps: D, id: string | number, params: unknown, reply: (result: object) => Reply): Promise<Reply> {
   const call = parse(ToolCall, params);
   const tool = call && tools.find((t) => t.name === call.name);
   if (!call || !tool) return fail(id, -32602, "Unknown tool");
   const checked = tool.validate(call.arguments);
   // A tool error, not -32602: clients show the model tool errors, and it can correct its arguments (SEP-1303).
-  if ("error" in checked) return ok(id, toolError(checked.error));
+  if ("error" in checked) return reply(toolError(checked.error));
   try {
     const result = await Effect.runPromise(Effect.result(tool.handler(checked.args, deps)));
-    return ok(id, Result.isFailure(result) ? toolError(result.failure.message) : toolResult(result.success));
+    return reply(Result.isFailure(result) ? toolError(result.failure.message) : toolResult(result.success));
   } catch (e) {
     console.error(`tool ${tool.name} crashed`, e);
     return fail(id, -32603, "Internal error");
@@ -140,7 +141,7 @@ async function handleMessage<D extends Deps>(
     case "tools/list":
       return ok(id, listTools(tools));
     case "tools/call":
-      return callTool(tools, deps, id, params);
+      return callTool(tools, deps, id, params, (result) => ok(id, result));
     default:
       return fail(id, -32601, `Method not found: ${method}`);
   }
@@ -167,10 +168,8 @@ async function handleStateless<D extends Deps>(
       return complete({ supportedVersions: STATELESS_VERSIONS, capabilities: { tools: {} }, ...options, ...CACHE });
     case "tools/list":
       return complete({ ...listTools(tools), ...CACHE });
-    case "tools/call": {
-      const reply = await callTool(tools, deps, id, params);
-      return "result" in reply ? complete(reply.result as object) : reply;
-    }
+    case "tools/call":
+      return callTool(tools, deps, id, params, complete);
     default:
       return fail(id, -32601, `Method not found: ${method}`);
   }
