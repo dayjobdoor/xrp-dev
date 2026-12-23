@@ -311,18 +311,17 @@ describe("ws client", () => {
   });
 
   it("recycling a dead socket fails the other requests waiting on it as closed", async () => {
-    const c = ws(30);
-    const sockPromises = [run(c.request("a")), run(c.request("b"))];
-    await new Promise((r) => setTimeout(r, 10));
-    const sock = FakeWS.last;
-    expect((await sockPromises[0]).reason).toBe("timeout");
-    expect((await sockPromises[1]).reason).toBe("timeout");
-    expect((await run(c.request("c"))).reason).toBe("timeout");
-    expect(sock.closed).toBe(true);
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const c = ws(600);
+    const silent = ["a", "b", "c"].map((method) => run(c.request(method)));
+    vi.advanceTimersByTime(300);
     const waiting = run(c.request("w"));
-    const w = FakeWS.last;
-    expect(w).not.toBe(sock);
-    await Effect.runPromise(c.close());
+    const sock = FakeWS.last;
+    vi.advanceTimersByTime(300);
+    expect((await Promise.all(silent)).map((e) => e.reason)).toEqual(["timeout", "timeout", "timeout"]);
+    expect(sock.closed).toBe(true);
+    // Half of its own time was left.
     expect((await waiting).reason).toBe("closed");
   });
 

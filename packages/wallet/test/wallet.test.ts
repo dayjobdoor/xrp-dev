@@ -170,10 +170,12 @@ describe("W-W07 / W-W08 secrets stay inside", () => {
     const shown = [JSON.stringify(wallet), String(wallet), JSON.stringify(Object.entries(wallet))].join("\n");
     expect(shown).not.toContain(seed);
     expect(shown.toUpperCase()).not.toContain(privateKey.toUpperCase());
-    wallet.destroy();
-    const err = await run(Effect.flip(wallet.sign(payment(wallet.address))));
-    expect(err).toMatchObject({ reason: "destroyed" });
-    expect(String(err.message)).not.toContain(privateKey);
+    // Errors raised while the secret is in hand: a mistyped seed, and a refused signature.
+    const mistyped = `${seed.slice(0, -1)}c`;
+    const bad = await run(Effect.flip(Wallet.fromSeed(mistyped)));
+    expect(`${bad.message} ${String(bad.cause)}`).not.toContain(mistyped);
+    const refused = await run(Effect.flip(wallet.sign(payment("rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe"))));
+    expect(`${refused.message} ${String(refused.cause)}`.toUpperCase()).not.toContain(privateKey.toUpperCase());
   });
   it("destroy() makes every later signature fail with `destroyed` (that the bytes are wiped is checked in zeroing.test.ts)", async () => {
     const wallet = await run(Wallet.fromSeed("snoPBrXtMeMyMHUVTgbuqAfg1SUTb"));

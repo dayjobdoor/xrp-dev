@@ -59,7 +59,17 @@ const payment = (account: string) =>
     LastLedgerSequence: 100,
   }) as SubmittableTransaction;
 
-describe("K02 unavailable environments", () => {
+describe("K02 availability", () => {
+  it("a browser that does not say whether it has PRF, or says it has → isAvailable true", async () => {
+    expect(await fakes(PRF).adapter.isAvailable()).toBe(true);
+    const globals = globalThis as { PublicKeyCredential?: unknown };
+    globals.PublicKeyCredential = { getClientCapabilities: async () => ({ "extension:prf": true }) };
+    try {
+      expect(await fakes(PRF).adapter.isAvailable()).toBe(true);
+    } finally {
+      delete globals.PublicKeyCredential;
+    }
+  });
   it("no WebAuthn → isAvailable false", async () => {
     const unused: RpcClient = { request: () => Effect.die(new Error("no request is expected")) };
     expect(await new PasskeyAdapter({ network, client: unused }).isAvailable()).toBe(false);

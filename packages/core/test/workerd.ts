@@ -42,6 +42,8 @@ const config :Workerd.Config = (
   proc.stderr!.on("data", (d) => (err += d));
   try {
     const port = await new Promise<string>((ok, fail) => {
+      // Before the test's own timeout, which would skip the `finally` below and leave the process behind.
+      setTimeout(() => fail(new Error(`workerd reported no port: ${err}`)), 30_000).unref();
       let control = "";
       proc.stdio[3]!.on("data", (d) => {
         control += d;

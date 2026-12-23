@@ -6,9 +6,9 @@ Which test proves which requirement, and the fixed vectors and oracles the tests
 
 | Layer | Proves | Files | Run |
 | --- | --- | --- | --- |
-| P | portability: no Node traces in a bundle, plain entries load no `effect`, the same results on workerd | `packages/{core,wallet,mcp,x402,mpp}/test/portability.test.ts` (runners in `portability/runner.ts`, and x402's `runner-mpp.ts`; the bundling helper `packages/core/test/bundle.ts` is shared by all five, the workerd helper `packages/core/test/workerd.ts` by core, wallet, x402 and mpp) | `vp test` |
+| P | portability: no Node traces in a bundle, plain entries load no `effect`, the same results on workerd | `packages/{core,wallet,mcp,x402,mpp}/test/portability.test.ts` (runners in `portability/runner.ts`, and x402's `runner-mpp.ts`; the bundling helper `packages/core/test/bundle.ts` is shared by all five, the workerd helper `packages/core/test/workerd.ts` by core, wallet, x402 and mpp) | `vp test`, and core's and wallet's under `bun test` |
 | W | library behavior: fixed vectors, differential tests against xrpl.js's libraries, property tests | `packages/core/test`, `packages/wallet/test/wallet.test.ts`, `wallet-plain.test.ts` | `vp test`, and the same files under `bun test` |
-| K | the passkey adapter | `packages/wallet/test/passkey.test.ts` | `vp test` |
+| K | the passkey adapter | `packages/wallet/test/passkey.test.ts` | `vp test` and `bun test` |
 | M | the MCP registry and stdio server | `packages/mcp/test/registry.test.ts`, `stdio.test.ts` | `vp test` |
 | S | the skills' frontmatter and code blocks | `test/skills.test.ts` | `bun test` |
 
@@ -117,14 +117,14 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | W-W04 | multi-signing | `SigningPubKey` empty, signature in `Signers`; same blob as xrpl.js's multisign |
 | W-W05 | Secret Numbers | fixed vectors, per-block checksums, the position of a wrong block in the error, round trip, differential against `@xrplf/secret-numbers` |
 | W-W06 | derivation from a PRF output | the same output gives the same address, a one-bit difference another, a different salt another; HKDF matches values derived with Node's `hkdfSync` |
-| W-W07 | secrets do not leak | `JSON.stringify(wallet)`, `String(wallet)` and error messages contain neither the seed nor the private key hex |
+| W-W07 | secrets do not leak | `JSON.stringify(wallet)` and `String(wallet)` contain neither the seed nor the private key hex, nor do the errors of a mistyped seed and a refused signature |
 | W-W08 | `destroy()` | `sign` fails with `destroyed`; that the private-key bytes are 0 is checked in `zeroing.test.ts` |
 
 ### K: passkey adapter
 
 | ID | Proves |
 | --- | --- |
-| K02 | `isAvailable()` is false when `navigator.credentials` is missing or the client reports no PRF; `connect` rejects when the authenticator returns no PRF result |
+| K02 | `isAvailable()` is true when the browser reports PRF or says nothing about it, and false when `navigator.credentials` is missing or the client reports no PRF; `connect` rejects when the authenticator returns no PRF result |
 | K03 | connect and sign; a fake `credentials.get` returns a fixed PRF output, the address matches W-W06 and the `tx_blob` verifies |
 | K04 | after `disconnect` the key is forgotten: `getAccount()` is null and `sign` fails |
 | K05 | the adapter runs under the real xrpl-connect `WalletManager` |
