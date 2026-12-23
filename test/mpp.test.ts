@@ -248,6 +248,18 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     expect((await problem(await presenting(shop, blob))).detail).toContain("[PAYMENT_TOO_OLD]");
   });
 
+  it.each([
+    ["40 hex digits for a code of 3 characters", "0000000000000000000000005553440000000000"],
+    ["3 characters that decode to hex", "<A>"],
+  ])("takes a payment in a currency configured as %s", async (_, currency) => {
+    for (const mode of ["pull", "push"] as const) {
+      const { ledger, http } = node({ [issuer]: { balance: 10n * XRP } });
+      const { shop } = ourShop(http, { currency: { currency, issuer } }, "1");
+      expect((await ourBuyer(shop, { rpcUrl: http, mode })(URL_)).status).toBe(200);
+      expect(ledger.submitted).toHaveLength(1);
+    }
+  });
+
   it("reads a node that answers in API version 2 (tx_json, DeliverMax)", async () => {
     const { ledger, http } = node();
     ledger.load.apiVersion = 2;

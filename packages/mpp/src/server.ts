@@ -4,6 +4,7 @@ import { Errors, Method, Receipt, type Store } from "mppx";
 import { isValidClassicAddress } from "xrp-dev/address";
 import { Client, ClientError, PUBLIC_RPC_URLS, submit, type Network } from "xrp-dev/client";
 import { decode, hashTransaction, verifyTransaction } from "xrp-dev/codec";
+import { bytesToHex } from "xrp-dev/crypto";
 import { addressFromDid, charge as method, compareDecimal, invoiceIdFor, isNetworkId, isRecord, LEDGER_INTERVAL_MS, parseCurrency, serializeCurrency, type Currency } from "./method.js";
 
 export { didFor, invoiceIdFor, type Currency, type IssuedCurrency, type MptCurrency } from "./method.js";
@@ -136,13 +137,14 @@ interface Terms {
 
 const sameHex = (a: unknown, b: string) => typeof a === "string" && a.toUpperCase() === b.toUpperCase();
 
+/** A currency code's 20 bytes as hex. A node, the codec and the configuration may each write the same code as 3 characters or as hex. */
+const currencyHex = (code: string) => (code.length === 40 ? code.toUpperCase() : `${"00".repeat(12)}${bytesToHex(new TextEncoder().encode(code))}${"00".repeat(5)}`);
+
 const delivers = (amount: unknown, asset: Currency, value: string): boolean => {
   if (asset === "XRP") return typeof amount === "string" && compareDecimal(amount, value) === 0;
   if (!isRecord(amount) || typeof amount.value !== "string" || compareDecimal(amount.value, value) !== 0) return false;
   if ("mpt_issuance_id" in asset) return sameHex(amount.mpt_issuance_id, asset.mpt_issuance_id);
-  // A 3-character code is case-sensitive on the ledger ("usd" is not "USD"); a 40-digit one is hex.
-  const sameCode = asset.currency.length === 40 ? sameHex(amount.currency, asset.currency) : amount.currency === asset.currency;
-  return sameCode && amount.issuer === asset.issuer;
+  return typeof amount.currency === "string" && currencyHex(amount.currency) === currencyHex(asset.currency) && amount.issuer === asset.issuer;
 };
 
 /** Section 9.3 and 9.4, against a decoded blob (no `delivered`) or the ledger's record of the transaction. */
