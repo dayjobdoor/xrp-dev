@@ -32,9 +32,7 @@
     "effect": "^4.2.0",
     "fast-check": "^5.0.1",
     "ripple-keypairs": "^4.0.0",
-    "vite": "catalog:",
     "vite-plus": "catalog:",
-    "workerd": "1.20261217.1",
     "xrpl": "^6.0.0",
     "xrpl-connect": "1.1.0"
   },

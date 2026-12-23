@@ -34,7 +34,6 @@
     "test": "vp test run"
   },
   "devDependencies": {
-    "vite": "catalog:",
     "vite-plus": "catalog:",
     "@modelcontextprotocol/sdk": "1.32.3",
     "@types/node": "26.6.12",

@@ -20,8 +20,6 @@
   },
   "devDependencies": {
     "mppx": "0.23.9",
-    "workerd": "1.20261217.1",
-    "vite": "catalog:",
     "vite-plus": "catalog:"
   },
   "scripts": {

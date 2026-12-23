@@ -63,7 +63,6 @@
     "ripple-address-codec": "^6.0.0",
     "ripple-binary-codec": "^3.0.0",
     "ripple-keypairs": "^4.0.0",
-    "vite": "catalog:",
     "vite-plus": "catalog:",
     "xrpl": "^6.0.0"
   },
