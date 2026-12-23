@@ -408,14 +408,14 @@ const feeCost = (tx: Record<string, unknown>, signers: number): { base: number; 
  * Fills only missing Fee, Sequence, LastLedgerSequence and, on a network whose id is above 1024 (Xahau), NetworkID. A
  * Fee above `maxFeeDrops` (default 100000 drops = 0.1 XRP, about 10,000x the reference fee) fails rather than clamps,
  * whether the caller or the node supplied it, so a hostile node can burn at most the cap.
- * With Xahau's `definitions` (hooks make the fee depend on the transaction) the fee is asked for this very transaction
- * (`fee` with `tx_blob`) and `base_fee` is used; `open_ledger_fee` only when the node omits it. Any other ledger's
- * `base_fee` ignores the load, so its fee is `open_ledger_fee`, with or without `definitions`, times what rippled charges
+ * The fee is the node's `open_ledger_fee`. With Xahau's `definitions` (hooks make the fee depend on the transaction) it is
+ * asked for this very transaction (`fee` with `tx_blob`). On any other ledger it is multiplied by what rippled charges
  * the transaction: more for `signersCount` signatures (set it before multisigning, since the fee is signed; count every
  * signature beside the account's own, so also `BatchSigners` yet to come and a `LoanSet`'s counterparty), an
- * `EscrowFinish` with a `Fulfillment`, a `Batch` (the `BatchSigners` it already has included). `AccountDelete` and
- * `AMMCreate` cost one owner reserve increment, read from `server_state`: more than the default `maxFeeDrops`, so they
- * fail with `fee_too_high` until the caller allows it.
+ * `EscrowFinish` with a `Fulfillment`, a `Batch` (the `BatchSigners` it already has included). `AccountDelete`,
+ * `AMMCreate` and `LedgerStateFix` cost one owner reserve increment, read from `server_state`: more than the default
+ * `maxFeeDrops`, so they fail with `fee_too_high` until the caller allows it. A full open ledger does not raise theirs:
+ * the node queues them for a later one.
  * Xahau's `definitions` without `networkId` (`NETWORK_PRESETS["xahau:mainnet"].networkId`) or a `NetworkID` on the
  * transaction fail with `bad_input` before any request, since Xahau refuses a transaction without one.
  */
@@ -449,7 +449,7 @@ export const autofill = (
       const fee = yield* rpc.request("fee", feeParams).pipe(Effect.flatMap(asObject("fee")));
       if (needFee) {
         const drops = isRecord(fee.drops) ? fee.drops : {};
-        const feeDrops = (hookDefinitions ? drops.base_fee : undefined) ?? drops.open_ledger_fee;
+        const feeDrops = drops.open_ledger_fee;
         if (typeof feeDrops !== "string" || !/^\d+$/.test(feeDrops)) return yield* Effect.fail(err("no_result", "fee: missing drops.open_ledger_fee"));
         // A hook ledger priced this very transaction, but unsigned: each signature is then counted at that whole price, never too little.
         const cost = hookDefinitions ? { base: 1 + signersCount, reserves: 0 } : feeCost(out, signersCount);
@@ -460,7 +460,8 @@ export const autofill = (
           const increment = isRecord(state.validated_ledger) ? state.validated_ledger.reserve_inc : undefined;
           if (!isPositiveInteger(increment)) return yield* Effect.fail(err("no_result", "server_state: missing or invalid validated_ledger.reserve_inc"));
           const reserves = BigInt(increment) * BigInt(cost.reserves);
-          // rippled scales every fee by its load, this one too; `open_ledger_fee` already has it.
+          // rippled refuses a fee below its server load. Not `load_factor`, which adds the open ledger's escalation: often
+          // 500 times, 100 XRP here, to skip a queue that takes the transaction without it.
           const { load_factor_server: load, load_base: normal } = state;
           total += isPositiveInteger(load) && isPositiveInteger(normal) && load > normal ? (reserves * BigInt(load) + BigInt(normal) - 1n) / BigInt(normal) : reserves;
         }

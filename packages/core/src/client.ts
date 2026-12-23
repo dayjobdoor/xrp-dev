@@ -47,8 +47,8 @@ export const createWsClient = (opts: Parameters<typeof fx.createWsClient>[0]): R
  * Fee above `maxFeeDrops` (default 100000 drops = 0.1 XRP) rejects with `ClientError` (`fee_too_high`) rather than clamps,
  * whether the caller or the node supplied it, so a hostile node can burn at most the cap. The fee is what rippled charges
  * the transaction: more for `signersCount` signatures (set it before multisigning, since the fee is signed), an
- * `EscrowFinish` with a `Fulfillment` or a `Batch`; `AccountDelete` and `AMMCreate` cost one owner reserve increment,
- * which needs a higher `maxFeeDrops`. With Xahau's `definitions` the fee is asked for this very transaction (`fee` with
+ * `EscrowFinish` with a `Fulfillment` or a `Batch`; `AccountDelete`, `AMMCreate` and `LedgerStateFix` cost one owner
+ * reserve increment, which needs a higher `maxFeeDrops`. With Xahau's `definitions` the fee is asked for this very transaction (`fee` with
  * `tx_blob`). It makes up to four requests; `timeoutMs` bounds all of them together.
  * Xahau's `definitions` without `networkId` (`NETWORK_PRESETS["xahau:mainnet"].networkId`) or a `NetworkID` on the
  * transaction reject with `bad_input` before any request, since Xahau refuses a transaction without one.

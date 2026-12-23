@@ -507,8 +507,8 @@ describe("autofill / submit", () => {
     expect((await Effect.runPromise(autofill(client, { Account: "rA", ...tx }, { signersCount, maxFeeDrops: 200_000n }))).Fee).toBe(fee);
   });
 
-  it("scales an owner reserve fee by the node's load, rounded up, as rippled does", async () => {
-    const { client } = stub({ ...h, server_state: { state: { load_base: 256, load_factor_server: 385, validated_ledger: { reserve_inc: 200_000 } } } });
+  it("scales an owner reserve fee by the node's server load, rounded up so it is never short, and not by a full open ledger", async () => {
+    const { client } = stub({ ...h, server_state: { state: { load_base: 256, load_factor: 130_533, load_factor_server: 385, validated_ledger: { reserve_inc: 200_000 } } } });
     expect((await Effect.runPromise(autofill(client, { Account: "rA", TransactionType: "AccountDelete" }, { maxFeeDrops: 10n ** 6n }))).Fee).toBe("300782"); // 200000 × 385 / 256 = 300781.25
   });
 

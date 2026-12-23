@@ -72,7 +72,7 @@ try {
 await client.disconnect();
 ```
 
-`autofill` fills the fee rippled charges the transaction, up to `maxFeeDrops` (default 100000 drops, 0.1 XRP). `AccountDelete` and `AMMCreate` cost one owner reserve increment (0.2 XRP), so pass a higher `maxFeeDrops` for them. For a multisigned transaction pass the number of signatures before anyone signs, then merge the blobs:
+`autofill` fills the fee rippled charges the transaction, up to `maxFeeDrops` (default 100000 drops, 0.1 XRP). `AccountDelete`, `AMMCreate` and `LedgerStateFix` cost one owner reserve increment (0.2 XRP), so pass a higher `maxFeeDrops` for them. For a multisigned transaction pass the number of signatures before anyone signs, then merge the blobs:
 
 ```ts
 const filled = await autofill(client, tx, { signersCount: 2 });

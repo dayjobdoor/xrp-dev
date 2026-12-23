@@ -65,7 +65,7 @@ describe("autofill", () => {
   });
 
   it("refuses Xahau's tables without a network id before asking the node, since Xahau refuses a transaction without NetworkID", async () => {
-    const { client, asked } = node({ base_fee: "34" });
+    const { client, asked } = node({ base_fee: "34", open_ledger_fee: "34" });
     await expect(run(autofill(client, payment, { definitions: XAHAU_DEFINITIONS }))).rejects.toMatchObject({ _tag: "ClientError", reason: "bad_input" });
     expect(asked).toEqual([]);
     expect((await run(autofill(client, { ...payment, NetworkID: 21337 }, { definitions: XAHAU_DEFINITIONS }))).NetworkID).toBe(21337);
@@ -74,15 +74,16 @@ describe("autofill", () => {
   });
 
   it("counts each signature of a multisigned Xahau transaction at its whole price", async () => {
-    const { client } = node({ base_fee: "34", open_ledger_fee: "10" });
+    const { client } = node({ base_fee: "34", open_ledger_fee: "34" });
     expect((await run(autofill(client, payment, { definitions: XAHAU_DEFINITIONS, networkId: 21337, signersCount: 2 }))).Fee).toBe("102");
   });
 
-  it("with Xahau's definitions asks for the fee of this transaction and uses base_fee", async () => {
-    const { client, asked } = node({ base_fee: "34", open_ledger_fee: "10" });
+  // xahaud's open_ledger_fee is its base_fee, hooks included, times the open ledger's load.
+  it("with Xahau's definitions asks for the open ledger's fee of this transaction", async () => {
+    const { client, asked } = node({ base_fee: "34", open_ledger_fee: "68" });
     const { Sequence: _omit, ...unsequenced } = payment;
     const out = await run(autofill(client, unsequenced, { definitions: XAHAU_DEFINITIONS, networkId: NETWORK_PRESETS["xahau:testnet"].networkId }));
-    expect(out.Fee).toBe("34");
+    expect(out.Fee).toBe("68");
     // xahaud rejects a probe without Sequence and Fee (invalidTransaction), so the blob must carry placeholders.
     const probe = await run(decode((asked[0]!.params as { tx_blob: string }).tx_blob, XAHAU_DEFINITIONS));
     expect(probe).toMatchObject({ Sequence: 0, Fee: "0", SigningPubKey: "" });
