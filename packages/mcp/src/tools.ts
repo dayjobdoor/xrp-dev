@@ -46,12 +46,13 @@ export const defineTool = <A, I, D = Deps>(def: {
   annotations?: Tool["annotations"];
   handler: (args: A, deps: D) => Effect.Effect<unknown, ToolFailure>;
 }): Tool<D> => {
-  const decodeArgs = S.decodeUnknownResult(def.schema);
+  // An unknown key is an error: dropped, a misspelt `destination_tag` would prepare a payment without its tag.
+  const decodeArgs = S.decodeUnknownResult(def.schema, { onExcessProperty: "error" });
   return {
     name: def.name,
     description: def.description,
     // The cast: Effect types the JSON Schema document loosely; it is a JSON object by construction.
-    inputSchema: S.toJsonSchemaDocument(def.schema).schema as Record<string, unknown>,
+    inputSchema: { ...(S.toJsonSchemaDocument(def.schema).schema as Record<string, unknown>), additionalProperties: false },
     annotations: def.annotations ?? { readOnlyHint: true },
     validate: (input) => {
       const r = decodeArgs(input ?? {});

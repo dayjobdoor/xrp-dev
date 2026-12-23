@@ -61,7 +61,7 @@ describe("registry", () => {
     for (const t of tools) expect(keysOf(t.inputSchema).filter((k) => /seed|secret|private|entropy|prf/i.test(k)), t.name).toEqual([]);
   });
 
-  it.each([[{}], [{ n: 1.5 }], [{ n: "1" }], [undefined]])("M05: the arguments %j are -32602 and the handler is not called", async (args) => {
+  it.each([[{}], [{ n: 1.5 }], [{ n: "1" }], [{ n: 1, N: 2 }], [undefined]])("M05: the arguments %j are -32602 and the handler is not called", async (args) => {
     let called = 0;
     const spy = defineTool({ name: "spy", description: "", schema: S.Struct({ n: S.Int }), handler: () => Effect.sync(() => ++called) });
     const reply = await handleJsonRpc([spy], fake().deps, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "spy", arguments: args } }, info);
