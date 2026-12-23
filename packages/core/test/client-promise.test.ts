@@ -403,6 +403,22 @@ describe("W-R06 createFailoverClient", () => {
     expect(b.calls).toEqual([]);
   });
 
+  it("stays with a node that answered with a refusal, instead of waiting for the dead one again", async () => {
+    const [a, b] = [node({ tx: down("timeout") }), node({ tx: notFound })];
+    const client = createFailoverClient([a.client, b.client]);
+    for (let i = 0; i < 2; i++) await expect(client.request("tx")).rejects.toBe(notFound);
+    expect([a.calls.length, b.calls.length]).toEqual([1, 2]);
+  });
+
+  it("hands the caller's signal to every node, also through paginate", async () => {
+    const { signal } = new AbortController();
+    const seen: unknown[] = [];
+    const a: RpcClient = { request: async (_m, _p, options) => (seen.push(options?.signal), Promise.reject(down("http"))) };
+    const b: RpcClient = { request: async (_m, _p, options) => (seen.push(options?.signal), { lines: [], ledger_index: 5 }) };
+    for await (const _ of paginate(createFailoverClient([a, b]), "account_lines", {}, "lines", { signal }));
+    expect(seen).toEqual([signal, signal]);
+  });
+
   it("asks each node once, then rejects with the last error; an empty list is refused", async () => {
     const [a, b] = [node({ ping: down("http") }), node({ ping: down("timeout") })];
     await expect(createFailoverClient([a.client, b.client]).request("ping")).rejects.toMatchObject({ reason: "timeout" });

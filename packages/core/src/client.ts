@@ -84,7 +84,12 @@ export const createFailoverClient = (clients: readonly RpcClient[]): RpcClient =
           preferred = index;
           return answer;
         } catch (e) {
-          if (i + 1 >= clients.length || options?.signal?.aborted || !cannotServe(e)) throw e;
+          if (!cannotServe(e)) {
+            // A refusal is an answer: the next request must not wait for the dead nodes before this one again.
+            if (e instanceof ClientError && e.reason === "rippled_error") preferred = index;
+            throw e;
+          }
+          if (i + 1 >= clients.length || options?.signal?.aborted) throw e;
         }
       }
     },
