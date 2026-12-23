@@ -32,8 +32,9 @@ export const createLedger = (accounts: Record<string, Partial<Account> & { balan
   const unseen = new Map<string, number>();
   /** The next this many `tx` lookups answer `tooBusy`; `provisional` replaces the next `submit`'s answer (still applied);
    * `rejected` is the next `submit`'s answer, with nothing applied (a `tem`); `apiVersion` is what a request without
-   * `api_version` gets; `autoClose` closes a ledger on every `ledger` request. */
-  const load: { busy: number; provisional?: string; rejected?: string; apiVersion: 1 | 2; networkId?: number; autoClose?: boolean } = { busy: 0, apiVersion: 1, networkId: 1 };
+   * `api_version` gets; `autoClose` closes a ledger on every `ledger` request; `halted` is a network that has validated
+   * nothing for two minutes, when rippled refuses what needs the open ledger. */
+  const load: { busy: number; provisional?: string; rejected?: string; apiVersion: 1 | 2; networkId?: number; autoClose?: boolean; halted?: boolean } = { busy: 0, apiVersion: 1, networkId: 1 };
 
   const error = (error: string, error_message: string) => ({ error, error_message });
 
@@ -72,6 +73,7 @@ export const createLedger = (accounts: Record<string, Partial<Account> & { balan
 
   /** The `result` of one request, or `{ error, error_message }`. */
   const handle = (method: string, p: Record<string, unknown> = {}): Record<string, unknown> => {
+    if (load.halted && (method === "ledger_current" || method === "submit" || method === "fee")) return error("noCurrent", "Current ledger is unavailable.");
     switch (method) {
       case "ping":
         return {};

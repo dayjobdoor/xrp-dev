@@ -501,6 +501,17 @@ describe("this server, against failures around settlement", () => {
     expect(ledger.state.get(recipient)!.balance).toBe(51n * XRP);
   });
 
+  it("sends no payment while the network validates nothing, and settles the same credential once it does again", async () => {
+    const { ledger, http } = node();
+    const { shop } = ourShop(http);
+    const credential = await answer(shop, http, keep);
+    ledger.load.halted = true;
+    expect((await paidWith(shop, credential)).status).toBe(500);
+    expect(ledger.submitted).toHaveLength(0);
+    ledger.load.halted = false;
+    expect((await paidWith(shop, credential)).status).toBe(200);
+  });
+
   it("refuses a blob without LastLedgerSequence before it is submitted", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);
