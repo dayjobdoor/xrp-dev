@@ -91,12 +91,12 @@ const transactionResult = (tx: Record<string, unknown>): string => {
   return isRecord(meta) && typeof meta.TransactionResult === "string" ? meta.TransactionResult : "unknown";
 };
 
-// rippled answers `txnNotFound` ("Transaction not found.") until the transaction is in a ledger; `ClientError` keeps the text.
-const notFoundYet = (e: unknown) => e instanceof ClientError && e.reason === "rippled_error" && /txnNotFound|not found/i.test(e.message);
-
+const answeredWith = (e: unknown, code: string) => e instanceof ClientError && e.reason === "rippled_error" && e.code === code;
+// rippled's answer until the transaction is in a ledger.
+const notFoundYet = (e: unknown) => answeredWith(e, "txnNotFound");
 // rippled's answers when the account or the Ticket is not in the ledger asked about.
-const accountMissing = (e: unknown) => e instanceof ClientError && e.reason === "rippled_error" && /actNotFound|Account not found/i.test(e.message);
-const entryMissing = (e: unknown) => e instanceof ClientError && e.reason === "rippled_error" && /entryNotFound|Entry not found/i.test(e.message);
+const accountMissing = (e: unknown) => answeredWith(e, "actNotFound");
+const entryMissing = (e: unknown) => answeredWith(e, "entryNotFound");
 
 // A node that was busy, a connection that dropped, an answer cut short: asking again may work. A caller's abort and a request
 // that is wrong in itself will not get better. Anything that is not a ClientError is a bug in a custom client and surfaces.
@@ -162,7 +162,8 @@ export const submitAndWait = async (client: RpcClient, txBlob: string, options: 
     signal?.addEventListener("abort", onAbort, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const clock = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => (reject(timedOut()), stop.abort()), left);
+      // A longer delay than 2^31 - 1 ms (`timeoutMs: Infinity`) would fire at once.
+      timer = setTimeout(() => (reject(timedOut()), stop.abort()), Math.min(left, 2 ** 31 - 1));
     });
     // `new Promise` turns a synchronous throw of a custom client into a rejection, so the cleanup below still runs.
     return Promise.race([new Promise<unknown>((resolve) => resolve(client.request(method, params, { signal: stop.signal }))), clock])
@@ -175,7 +176,8 @@ export const submitAndWait = async (client: RpcClient, txBlob: string, options: 
   const slotKind = typeof ticket === "number" ? "Ticket" : "Sequence";
   /**
    * Whether ledger `index` has used this transaction's Sequence or Ticket, by this transaction or another one; `undefined`
-   * when the account is not in that ledger (never funded, or deleted, perhaps by this very `AccountDelete`).
+   * when the account is not in that ledger (never funded, or deleted, perhaps by this very `AccountDelete`). A Ticket of
+   * such an account reads as used.
    */
   const usedAt = async (index: number): Promise<boolean | undefined> => {
     if (typeof ticket === "number") {

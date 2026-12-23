@@ -53,7 +53,7 @@ const node = (answers: Record<string, Answer>) => {
   };
   return { client, calls, asked };
 };
-const notFound = new ClientError({ reason: "rippled_error", message: "tx: Transaction not found." });
+const notFound = new ClientError({ reason: "rippled_error", message: "tx: Transaction not found.", code: "txnNotFound" });
 // What the account says about the Sequence 1 that `signedBlob` uses, and the account's history naming who used it.
 const ACCOUNT = publicKeyToAddress(publicKey);
 const sequenceUnused = { account_info: { account_data: { Account: ACCOUNT, Sequence: 1 } } };
@@ -89,6 +89,16 @@ describe("submitAndWait", () => {
     expect(r).toMatchObject({ hash: hashTransaction(blob), engine_result: "tesSUCCESS", transaction_result: "tesSUCCESS" });
     expect(calls.filter((c) => c === "submit")).toHaveLength(1);
     expect(calls.filter((c) => c === "tx")).toHaveLength(3);
+  });
+
+  it("waits with timeoutMs: Infinity instead of timing out at once", async () => {
+    const { client } = node({
+      submit: { engine_result: "tesSUCCESS", engine_result_message: "ok" },
+      ledger: { ledger_index: 1 },
+      tx: (n: number) => (n < 3 ? notFound : { validated: true, meta: { TransactionResult: "tesSUCCESS" } }),
+    });
+    const slow = { request: async (...args: Parameters<typeof client.request>) => (await new Promise((r) => setTimeout(r, 5)), client.request(...args)) };
+    expect((await submitAndWait(slow, signedBlob(), { intervalMs: 5, timeoutMs: Infinity })).transaction_result).toBe("tesSUCCESS");
   });
 
   it("decodes a Xahau-only transaction with `definitions`", async () => {
@@ -288,7 +298,7 @@ describe("submitAndWait", () => {
 
     it.each([
       ["tefPAST_SEQ", {}, { ...sequenceUsed, ...usedBy(OTHER_HASH) }],
-      ["tefNO_TICKET", { Sequence: 0, TicketSequence: 5 }, { ledger_entry: new ClientError({ reason: "rippled_error", message: "ledger_entry: Entry not found." }), ...usedBy(OTHER_HASH, { Sequence: 0, TicketSequence: 5 }) }],
+      ["tefNO_TICKET", { Sequence: 0, TicketSequence: 5 }, { ledger_entry: new ClientError({ reason: "rippled_error", message: "ledger_entry: Entry not found.", code: "entryNotFound" }), ...usedBy(OTHER_HASH, { Sequence: 0, TicketSequence: 5 }) }],
     ])("%s used by another transaction in a validated ledger is rejected, long before LastLedgerSequence", async (code, fields, account) => {
       // The node that refused the blob keeps it and answers it as not validated.
       const { client, calls } = node({ submit: { engine_result: code, engine_result_message: "spent" }, ledger: { ledger_index: 60 }, tx: { validated: false }, ...account });
@@ -348,7 +358,7 @@ describe("submitAndWait", () => {
         submit: { engine_result: "tesSUCCESS", engine_result_message: "ok" },
         ledger: { ledger_index: 101 },
         tx: notFound,
-        account_info: new ClientError({ reason: "rippled_error", message: "account_info: Account not found." }),
+        account_info: new ClientError({ reason: "rippled_error", message: "account_info: Account not found.", code: "actNotFound" }),
         ...usedBy(hashTransaction(blob)),
       });
       expect(await reasonOf(submitAndWait(client, blob, { intervalMs: 5, timeoutMs: 60 }))).toBe("timeout");
