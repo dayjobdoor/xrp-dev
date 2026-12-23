@@ -371,6 +371,8 @@ export const createWsClient = (opts: {
 // A ledger number the node may report: positive, exact, and low enough that LastLedgerSequence stays a UInt32.
 const isLedgerIndex = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0 && v + LAST_LEDGER_OFFSET <= MAX_UINT32;
 
+const isPositiveInteger = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+
 // An account's next Sequence: an existing account starts at 1, and the field is a UInt32 on the wire.
 const isAccountSequence = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 1 && v <= MAX_UINT32;
 
@@ -410,7 +412,8 @@ const feeCost = (tx: Record<string, unknown>, signers: number): { base: number; 
  * With Xahau's `definitions` (hooks make the fee depend on the transaction) the fee is asked for this very transaction
  * (`fee` with `tx_blob`) and `base_fee` is used; `open_ledger_fee` only when the node omits it. Any other ledger's
  * `base_fee` ignores the load, so its fee is `open_ledger_fee`, with or without `definitions`, times what rippled charges
- * the transaction: more for `signersCount` signatures (set it before multisigning, since the fee is signed), an
+ * the transaction: more for `signersCount` signatures (set it before multisigning, since the fee is signed; count every
+ * signature beside the account's own, so also `BatchSigners` yet to come and a `LoanSet`'s counterparty), an
  * `EscrowFinish` with a `Fulfillment`, a `Batch` (the `BatchSigners` it already has included). `AccountDelete` and
  * `AMMCreate` cost one owner reserve increment, read from `server_state`: more than the default `maxFeeDrops`, so they
  * fail with `fee_too_high` until the caller allows it.
@@ -453,11 +456,14 @@ export const autofill = (
         const cost = hookDefinitions ? { base: 1 + signersCount, reserves: 0 } : feeCost(out, signersCount);
         let total = BigInt(feeDrops) * BigInt(cost.base);
         if (cost.reserves > 0) {
-          const { state } = yield* rpc.request("server_state").pipe(Effect.flatMap(asObject("server_state")));
-          const increment = isRecord(state) && isRecord(state.validated_ledger) ? state.validated_ledger.reserve_inc : undefined;
-          if (typeof increment !== "number" || !Number.isSafeInteger(increment) || increment <= 0)
-            return yield* Effect.fail(err("no_result", "server_state: missing or invalid validated_ledger.reserve_inc"));
-          total += BigInt(increment) * BigInt(cost.reserves);
+          const answer = yield* rpc.request("server_state").pipe(Effect.flatMap(asObject("server_state")));
+          const state = isRecord(answer.state) ? answer.state : {};
+          const increment = isRecord(state.validated_ledger) ? state.validated_ledger.reserve_inc : undefined;
+          if (!isPositiveInteger(increment)) return yield* Effect.fail(err("no_result", "server_state: missing or invalid validated_ledger.reserve_inc"));
+          const reserves = BigInt(increment) * BigInt(cost.reserves);
+          // rippled scales every fee by its load, this one too; `open_ledger_fee` already has it.
+          const { load_factor_server: load, load_base: normal } = state;
+          total += isPositiveInteger(load) && isPositiveInteger(normal) && load > normal ? (reserves * BigInt(load) + BigInt(normal) - 1n) / BigInt(normal) : reserves;
         }
         out.Fee = String(total);
       }

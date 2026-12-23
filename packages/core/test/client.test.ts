@@ -506,6 +506,11 @@ describe("autofill / submit", () => {
     expect((await Effect.runPromise(autofill(client, { Account: "rA", ...tx }, { signersCount, maxFeeDrops: 200_000n }))).Fee).toBe(fee);
   });
 
+  it("scales an owner reserve fee by the node's load, rounded up, as rippled does", async () => {
+    const { client } = stub({ ...h, server_state: { state: { load_base: 256, load_factor_server: 385, validated_ledger: { reserve_inc: 200_000 } } } });
+    expect((await Effect.runPromise(autofill(client, { Account: "rA", TransactionType: "AccountDelete" }, { maxFeeDrops: 10n ** 6n }))).Fee).toBe("300782"); // 200000 × 385 / 256 = 300781.25
+  });
+
   it("does not spend an owner reserve on a fee unless the caller allows it, and refuses a node that does not name it", async () => {
     const tx = { Account: "rA", TransactionType: "AccountDelete" };
     const { client } = stub({ ...h, server_state: { state: { validated_ledger: { reserve_inc: 200_000 } } } });
