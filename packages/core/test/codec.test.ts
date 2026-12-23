@@ -6,8 +6,21 @@ import * as fc from "fast-check";
 import { decodeAccountID, encodeAccountID } from "ripple-address-codec";
 import * as oracle from "ripple-binary-codec";
 import { describe, expect, it } from "vite-plus/test";
-import { hashes, xrpToDrops as oracleXrpToDrops } from "xrpl";
-import { decode, dropsToXrp, encode, encodeForMultisigning, encodeForSigning, hashTransaction, makeDefinitions, verifyTransaction, xrpToDrops, type TxJson } from "../src/effect/codec.js";
+import { hashes, rippleTimeToUnixTime, unixTimeToRippleTime, xrpToDrops as oracleXrpToDrops } from "xrpl";
+import {
+  decode,
+  dropsToXrp,
+  encode,
+  encodeForMultisigning,
+  encodeForSigning,
+  fromRippleTime,
+  hashTransaction,
+  makeDefinitions,
+  toRippleTime,
+  verifyTransaction,
+  xrpToDrops,
+  type TxJson,
+} from "../src/effect/codec.js";
 import definitions from "../src/codec/definitions.json";
 import type { RawDefinitions } from "../src/codec/definitions.js";
 import { bytesToHex } from "../src/crypto/hex.js";
@@ -101,7 +114,10 @@ const numberString = (exponent: fc.Arbitrary<number>) =>
     .map(([sign, int, frac, exp]) => `${sign}${int}${frac === undefined ? "" : `.${frac}`}${exp === undefined ? "" : `${exp[0]}${exp[1] >= 0 && exp[1] % 2 ? "+" : ""}${exp[1]}`}`);
 const number = numberString(fc.integer({ min: -300, max: 300 })); // always normalises, so transactions built from it encode
 const wideNumber = numberString(fc.integer({ min: -40000, max: 40000 })); // reaches the exponent limits, so some are rejected
-const hop = fc.record({ account, currency, issuer: account }, { requiredKeys: [] }).filter((h) => Object.keys(h).length > 0);
+const hop = fc.oneof(
+  fc.record({ account, currency, issuer: account }, { requiredKeys: [] }).filter((h) => Object.keys(h).length > 0),
+  fc.record({ account, mpt_issuance_id: mptId }, { requiredKeys: ["mpt_issuance_id"] }),
+);
 const memo = fc
   .record({ MemoType: hex(0, 10), MemoData: hex(0, 300), MemoFormat: hex(0, 10) }, { requiredKeys: [] })
   .filter((m) => Object.keys(m).length > 0)
@@ -484,6 +500,7 @@ describe("W-K08 errors", () => {
     const plain = await run(encode(payment({ Paths: [[hop]] })));
     expect(await run(encode(payment({ Paths: [[{ ...hop, type: 1, type_hex: "0000000000000001" }]] })))).toBe(plain);
     expect((await fails(encode(payment({ Paths: [[{ type: 1 }]] })))).reason).toBe("bad_type");
+    expect((await fails(encode(payment({ Paths: [[{ currency: "USD", mpt_issuance_id: "AB".repeat(24) }]] })))).reason).toBe("bad_type");
   });
 
   it("skips defined-but-not-serialized fields like rippled", async () => {
@@ -535,6 +552,20 @@ describe("W-K11 hashTransaction", () => {
 
   it("rejects non-hex input", async () => {
     expect((await fails(hashTransaction("xyz"))).reason).toBe("bad_type");
+  });
+});
+
+describe("W-K20 ledger time", () => {
+  it.each([0, 1, 851_348_882, 0xffff_ffff])("%s converts both ways as xrpl.js does", async (seconds) => {
+    const date = await run(fromRippleTime(seconds));
+    expect(date.getTime()).toBe(rippleTimeToUnixTime(seconds));
+    expect(await run(toRippleTime(date))).toBe(seconds);
+    expect(await run(toRippleTime(date.getTime() + 999))).toBe(unixTimeToRippleTime(date.getTime()));
+  });
+
+  it("refuses what a UInt32 of seconds since 2000 cannot hold", async () => {
+    for (const bad of [new Date("1999-12-31T23:59:59Z"), new Date("2137-01-01"), new Date("nonsense"), NaN]) expect((await fails(toRippleTime(bad))).reason).toBe("out_of_range");
+    for (const bad of [-1, 1.5, 2 ** 32, NaN]) expect((await fails(fromRippleTime(bad))).reason).toBe("out_of_range");
   });
 });
 

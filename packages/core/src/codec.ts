@@ -37,6 +37,22 @@ export const encodeForMultisigning = (json: TxJson, signerAccount: string, defs:
   return concatBytes(MULTISIGN, body, accountBytes(signerAccount, "signerAccount"));
 };
 
+// 2000-01-01T00:00:00Z in Unix seconds, where the ledger's clock starts.
+const RIPPLE_EPOCH = 946_684_800;
+
+/** A date (or Unix milliseconds) in the ledger's seconds, for `Expiration`, `CancelAfter`, `FinishAfter`; a part of a second is dropped. Throws `CodecError` (`out_of_range`) for a time a UInt32 cannot hold: before 2000 or after 2136. */
+export const toRippleTime = (date: Date | number): number => {
+  const seconds = Math.floor(Number(date) / 1000) - RIPPLE_EPOCH;
+  if (!(seconds >= 0 && seconds <= 0xffff_ffff)) throw new CodecError({ reason: "out_of_range", message: "the ledger's clock runs from 2000 to 2136" });
+  return seconds;
+};
+
+/** The date of a ledger time (`close_time`, `Expiration`, ...). Throws `CodecError` (`out_of_range`) for anything but a UInt32. */
+export const fromRippleTime = (seconds: number): Date => {
+  if (!Number.isInteger(seconds) || seconds < 0 || seconds > 0xffff_ffff) throw new CodecError({ reason: "out_of_range", message: "a ledger time is a UInt32 of seconds since 2000-01-01" });
+  return new Date((seconds + RIPPLE_EPOCH) * 1000);
+};
+
 const DROPS_PER_XRP = 1_000_000n;
 
 /** `"12.5"` → `"12500000"`, exactly. Throws `CodecError`: `bad_type` for anything but a plain decimal string (no exponent), `out_of_range` for a part of a drop (more than 6 decimals that are not 0). */

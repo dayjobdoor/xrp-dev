@@ -105,6 +105,7 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | W-R02 | errors inside a 200 response | `result.status = "error"` is `rippled_error` with rippled's `error` as `code`; a missing result is `no_result` |
 | W-R03 | deadline and body size | no response errors at `timeoutMs`; a body over the cap errors before it is read in full |
 | W-R04 | WebSocket request matching | out-of-order replies are matched by id; a disconnect errors every pending request |
+| W-K20 | `toRippleTime` and `fromRippleTime` | match xrpl.js at both ends of the UInt32; anything outside is an error |
 | W-R05 | `autofill` | with a fake client: Fee from the node, Sequence from `account_info`, LastLedgerSequence from the current ledger; fields already set are kept |
 
 ### W: wallet

@@ -78,10 +78,12 @@ const pathSet = (r: Reader, field: string): unknown[][] => {
       path = [];
       continue;
     }
-    if (type & ~0x31) return throwCodec("bad_type", `invalid path hop type 0x${type.toString(16)}`, field);
+    // Currency (0x10) and MPT (0x40) exclude each other.
+    if (type & ~0x71 || (type & 0x50) === 0x50) return throwCodec("bad_type", `invalid path hop type 0x${type.toString(16)}`, field);
     const hop: Record<string, string> = {};
     if (type & 0x01) hop.account = accountString(take(r, 20, field), field);
     if (type & 0x10) hop.currency = currencyToJson(take(r, 20, field));
+    if (type & 0x40) hop.mpt_issuance_id = bytesToHex(take(r, 24, field));
     if (type & 0x20) hop.issuer = accountString(take(r, 20, field), field);
     path.push(hop);
   }

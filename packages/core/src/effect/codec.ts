@@ -14,6 +14,10 @@ export const decode = /* @__PURE__ */ fails(plain.decode);
 export const encodeForSigning = /* @__PURE__ */ fails(plain.encodeForSigning);
 /** `SMT\0` + signing fields with SigningPubKey emptied + the signer's AccountID. */
 export const encodeForMultisigning = /* @__PURE__ */ fails(plain.encodeForMultisigning);
+/** A date (or Unix milliseconds) in the ledger's seconds since 2000-01-01; fails with `CodecError` outside a UInt32. */
+export const toRippleTime = /* @__PURE__ */ fails(plain.toRippleTime);
+/** The date of a ledger time; fails with `CodecError` for anything but a UInt32. */
+export const fromRippleTime = /* @__PURE__ */ fails(plain.fromRippleTime);
 /** `"12.5"` → `"12500000"`, exactly; fails with `CodecError` for a non-decimal string or a part of a drop. */
 export const xrpToDrops = /* @__PURE__ */ fails(plain.xrpToDrops);
 /** `"12500000"` or `12500000n` → `"12.5"`, exactly; fails with `CodecError` for a string that is not an integer. */

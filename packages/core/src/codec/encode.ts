@@ -54,6 +54,7 @@ const xchainBridge = (value: unknown, field: string): Uint8Array => {
 const HOP_KEYS = [
   ["account", 0x01],
   ["currency", 0x10],
+  ["mpt_issuance_id", 0x40],
   ["issuer", 0x20],
 ] as const;
 
@@ -61,13 +62,15 @@ const hop = (value: unknown, field: string): Uint8Array => {
   // rippled adds `type`/`type_hex` to hops; they are derived from the other keys, so they are ignored.
   const keys = isRecord(value) ? Object.keys(value).filter((k) => k !== "type" && k !== "type_hex" && value[k] !== undefined) : [];
   if (!isRecord(value) || keys.length === 0 || keys.some((k) => !HOP_KEYS.some(([n]) => n === k)))
-    return throwCodec("bad_type", "a path hop has account, currency and/or issuer", field);
+    return throwCodec("bad_type", "a path hop has account, currency or mpt_issuance_id, and/or issuer", field);
+  if (value.currency !== undefined && value.mpt_issuance_id !== undefined) return throwCodec("bad_type", "a path hop has currency or mpt_issuance_id, not both", field);
   let type = 0;
   const parts: Uint8Array[] = [];
   for (const [name, bit] of HOP_KEYS) {
     if (value[name] === undefined) continue;
     type |= bit;
-    parts.push((name === "currency" ? currencyBytes : accountBytes)(value[name], field));
+    if (name === "mpt_issuance_id") parts.push(hexBytes(value[name], field, 24));
+    else parts.push((name === "currency" ? currencyBytes : accountBytes)(value[name], field));
   }
   return concatBytes(Uint8Array.of(type), ...parts);
 };

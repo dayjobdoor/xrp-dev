@@ -5,6 +5,8 @@
 - **Security, breaking (`xrp-dev/mpp/server`)**: a route cannot set `methodDetails.invoiceId`: it is a type error, and an error on the route's first request, before anyone pays. Shared by several challenges, it let a stranger who read a payment's hash off the ledger present it before the payer, who was then refused. Remove it: each payment is bound to its own challenge. To name an order, set `externalId`, which the receipt repeats, or a `destinationTag` of its own. The client still pays challenges of other servers that carry one.
 - **Changed (`xrp-dev/x402`, `xrp-dev/mpp/server`)**: an XRP price that is not a whole number of drops (`"0.5"`) is an error, since nobody could pay it: `requirePayment` throws at construction, an mppx route on its first request. Write 0.5 XRP as `"500000"`. Issued currencies still take decimals.
 - **Fixed (`xrp-dev/client`)**: `autofill` with `definitions` other than Xahau's fills `Fee` from `open_ledger_fee`, as without `definitions`. It took `base_fee`, which ignores the load, so the transaction could wait or fail on a busy ledger.
+- **Added (`xrp-dev/codec`)**: `toRippleTime` and `fromRippleTime` convert the ledger's seconds since 2000.
+- **Added (`xrp-dev/codec`)**: path steps through an MPT (`{ mpt_issuance_id }` in `Paths`), which the `MPTokensV2` amendment will allow; it is not enabled on mainnet.
 - **Updated (`xrp-dev/xahau`)**: tables from xahaud 2026.12.7 (`LastTxnTime`, `Time`, `JsonTxDelta`). The XRPL's tables already match xrpld 3.5.0.
 - **Size** (minified, from `scripts/check-bundles.ts`): `x402` 16,732 B (+0.2 KB, the price check).
 
