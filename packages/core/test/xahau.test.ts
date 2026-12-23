@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import { autofill, NETWORK_PRESETS, type RpcClient } from "../src/effect/client.js";
 import { decode, encode } from "../src/effect/codec.js";
+import { XRPL_DEFINITIONS } from "../src/codec.js";
 import { type Import, type Invoke, XAHAU_DEFINITIONS } from "../src/xahau.js";
 
 const run = Effect.runPromise;
@@ -72,7 +73,7 @@ describe("autofill", () => {
     expect((await run(autofill(client, payment, { definitions: XAHAU_DEFINITIONS, networkId: 0 }))).NetworkID).toBeUndefined();
   });
 
-  it("with definitions asks for the fee of this transaction and uses base_fee", async () => {
+  it("with Xahau's definitions asks for the fee of this transaction and uses base_fee", async () => {
     const { client, asked } = node({ base_fee: "34", open_ledger_fee: "10" });
     const { Sequence: _omit, ...unsequenced } = payment;
     const out = await run(autofill(client, unsequenced, { definitions: XAHAU_DEFINITIONS, networkId: NETWORK_PRESETS["xahau:testnet"].networkId }));
@@ -82,8 +83,8 @@ describe("autofill", () => {
     expect(probe).toMatchObject({ Sequence: 0, Fee: "0", SigningPubKey: "" });
   });
 
-  it("without definitions keeps using open_ledger_fee", async () => {
-    const { client } = node({ base_fee: "34", open_ledger_fee: "10" });
-    expect((await run(autofill(client, payment))).Fee).toBe("10");
+  it.each([["without definitions", {}], ["with XRPL's definitions", { definitions: XRPL_DEFINITIONS }]])("%s pays the open ledger's fee, which follows the load", async (_, opts) => {
+    const { client } = node({ base_fee: "10", open_ledger_fee: "5000" });
+    expect((await run(autofill(client, payment, opts))).Fee).toBe("5000");
   });
 });

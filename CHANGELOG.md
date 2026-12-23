@@ -3,6 +3,7 @@
 ## 0.1.0-beta.8 (unreleased)
 
 - **Changed (`xrp-dev/x402`, `xrp-dev/mpp/server`)**: an XRP price that is not a whole number of drops (`"0.5"`) is an error, since nobody could pay it: `requirePayment` throws at construction, an mppx route on its first request. Write 0.5 XRP as `"500000"`. Issued currencies still take decimals.
+- **Fixed (`xrp-dev/client`)**: `autofill` with `definitions` other than Xahau's fills `Fee` from `open_ledger_fee`, as without `definitions`. It took `base_fee`, which ignores the load, so the transaction could wait or fail on a busy ledger.
 - **Size** (minified, from `scripts/check-bundles.ts`): `x402` 16,732 B (+0.2 KB, the price check).
 
 ## 0.1.0-beta.7 (2026-12-23)

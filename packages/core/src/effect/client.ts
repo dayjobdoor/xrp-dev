@@ -382,8 +382,9 @@ const asObject = (method: string) => (v: unknown): Effect.Effect<Record<string, 
  * Fills only missing Fee, Sequence, LastLedgerSequence and, on a network whose id is above 1024 (Xahau), NetworkID. A
  * Fee above `maxFeeDrops` (default 100000 drops = 0.1 XRP, about 10,000x the reference fee) fails rather than clamps,
  * whether the caller or the node supplied it, so a hostile node can burn at most the cap.
- * With `definitions` (a ledger whose fee depends on the transaction, e.g. Xahau hooks) the fee is asked for this very
- * transaction (`fee` with `tx_blob`) and `base_fee` is used; `open_ledger_fee` only when the node omits it.
+ * With Xahau's `definitions` (hooks make the fee depend on the transaction) the fee is asked for this very transaction
+ * (`fee` with `tx_blob`) and `base_fee` is used; `open_ledger_fee` only when the node omits it. Any other ledger's
+ * `base_fee` ignores the load, so its fee is `open_ledger_fee`, with or without `definitions`.
  * Xahau's `definitions` without `networkId` (`NETWORK_PRESETS["xahau:mainnet"].networkId`) or a `NetworkID` on the
  * transaction fail with `bad_input` before any request, since Xahau refuses a transaction without one.
  */
@@ -396,9 +397,10 @@ export const autofill = (
     const rpc = toEffectClient(client);
     const maxFeeDrops = opts.maxFeeDrops ?? DEFAULT_MAX_FEE_DROPS;
     const out: TxJson = { ...tx };
+    const hookDefinitions = opts.definitions?.fieldByName.has("Hooks") ? opts.definitions : undefined;
     // Not read from the node (`server_info`'s network_id): NetworkID is what stops a signature from being replayed on
     // another network, so it comes from the caller, never from the node it is sent to.
-    if (opts.networkId === undefined && out.NetworkID === undefined && opts.definitions?.fieldByName.has("Hooks"))
+    if (opts.networkId === undefined && out.NetworkID === undefined && hookDefinitions)
       return yield* Effect.fail(err("bad_input", "autofill: `definitions` are Xahau's but no `networkId` is set; pass the network's id (`NETWORK_PRESETS[key].networkId`)"));
     if (opts.networkId !== undefined && opts.networkId > NETWORK_ID_REQUIRED_ABOVE && out.NetworkID === undefined) out.NetworkID = opts.networkId;
     const needFee = out.Fee === undefined;
@@ -406,14 +408,14 @@ export const autofill = (
     let ledgerIndex: unknown;
     if (needFee || needLastLedger) {
       const feeParams =
-        needFee && opts.definitions
+        needFee && hookDefinitions
           ? // xahaud answers invalidTransaction to a probe without Sequence and Fee; their values do not change the answer.
-            { tx_blob: yield* encode({ ...out, Sequence: out.Sequence ?? 0, Fee: out.Fee ?? "0", SigningPubKey: "" }, opts.definitions).pipe(Effect.mapError((e) => err("bad_input", `fee: ${e.message}`))) }
+            { tx_blob: yield* encode({ ...out, Sequence: out.Sequence ?? 0, Fee: out.Fee ?? "0", SigningPubKey: "" }, hookDefinitions).pipe(Effect.mapError((e) => err("bad_input", `fee: ${e.message}`))) }
           : undefined;
       const fee = yield* rpc.request("fee", feeParams).pipe(Effect.flatMap(asObject("fee")));
       if (needFee) {
         const drops = isRecord(fee.drops) ? fee.drops : {};
-        const feeDrops = (opts.definitions ? drops.base_fee : undefined) ?? drops.open_ledger_fee;
+        const feeDrops = (hookDefinitions ? drops.base_fee : undefined) ?? drops.open_ledger_fee;
         if (typeof feeDrops !== "string" || !/^\d+$/.test(feeDrops)) return yield* Effect.fail(err("no_result", "fee: missing drops.open_ledger_fee"));
         out.Fee = feeDrops;
       }
