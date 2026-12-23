@@ -120,7 +120,7 @@ Browsers need a secure context (HTTPS or localhost) and an authenticator with th
 
 ## WalletError reasons
 
-`bad_seed`, `bad_entropy` (not 16 bytes), `bad_secret_numbers` (not 48 digits in 8 groups of 6), `bad_checksum` (with a 1-based `position`), `bad_prf` (under 32 bytes), `bad_message` (hash prefix), `bad_tx` (`Signers` already present, or a foreign `Account`), `refused` (a refusal above), `destroyed`, and `bad_key` (the curve code rejected a key; no valid input reaches it).
+`bad_seed`, `bad_entropy` (not 16 bytes), `bad_secret_numbers` (not 48 digits in 8 groups of 6), `bad_checksum` (with a 1-based `position`), `bad_prf` (under 32 bytes), `bad_message` (hash prefix), `bad_tx` (`Signers` already present, the transaction's `Delegate` or else its `Account` is not this wallet, or `signBatch` of a transaction that needs no approval of this wallet), `refused` (a refusal above), `destroyed`, and `bad_key` (the curve code rejected a key; no valid input reaches it). A transaction the codec cannot serialize, or a Batch to approve without a `Sequence` or `TicketSequence`, throws `CodecError` instead.
 
 ## Security notes
 

@@ -17,7 +17,7 @@ import { isRecord } from "./record.js";
 import { fromSecretNumbers } from "./secretNumbers.js";
 import { derivationLabel } from "./prf.js";
 
-// Plain functions: values come back, failures throw `WalletError` (`sign` also `CodecError`). Every copy of key material
+// Plain functions: values come back, failures throw `WalletError` (`sign` and `signBatch` also `CodecError`). Every copy of key material
 // this file makes is zeroed in a `finally`, however the call ends. `xrp-dev/effect/wallet` is the same code as Effects.
 
 export { WalletError } from "./errors.js";
@@ -231,7 +231,8 @@ export class Wallet {
    * Approves a `Batch` that another account submits and that holds a transaction of this wallet's account. Returns the
    * transaction with this wallet's entry in `BatchSigners`, beside the entries of the other accounts; its `Account` then
    * signs it with `sign`. The signature covers the Batch's Account, Sequence, Flags and every inner transaction, so set
-   * those first. Throws `WalletError`: `refused` as `sign` does, `bad_tx` when the Batch needs no approval of this wallet.
+   * those first. Throws `WalletError`: `refused` as `sign` does, `bad_tx` when the Batch needs no approval of this wallet;
+   * or `CodecError` for a transaction the codec cannot serialize and a Batch without a Sequence or Ticket.
    */
   signBatch(tx: TxJson, opts: { definitions?: Definitions } = {}): TxJson {
     return this.#withKey((privateKey) => {
