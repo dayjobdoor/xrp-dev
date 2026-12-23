@@ -154,10 +154,16 @@ describe("MPP beside x402", () => {
     expect(res.headers.get("WWW-Authenticate")).toMatch(/^Payment /);
   });
 
-  it("chargeOnDelivery offers x402 alone and never charges a card before producing", async () => {
-    const { app, counts } = setup();
-    const offer = await app.request("http://shop.test/report");
-    // A credential mppx's client signs for the middleware's offer, caught before it reaches the server.
+  it("serves the service worker of mppx's card page, without which the page cannot pay", async () => {
+    const { app, counts } = setup(true);
+    const res = await app.request("http://shop.test/r?__mppx_worker");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toMatch(/javascript/);
+    expect(counts()).toMatchObject({ handled: 0, intents: 0 });
+  });
+
+  /** A credential mppx's client signs for the middleware's offer, caught before it reaches the server. */
+  const cardCredential = async (app: Hono<Env>) => {
     let credential = "";
     await Fetch.from({
       fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -168,6 +174,32 @@ describe("MPP beside x402", () => {
       methods: [...stripeClient({ createToken: async () => "spt_test", paymentMethod: "pm_card_visa" })],
     })("http://shop.test/r");
     expect(credential).toMatch(/^Payment /);
+    return credential;
+  };
+
+  it("delivers what a card paid for when the credential follows another Authorization scheme", async () => {
+    const { app, counts } = setup();
+    const res = await app.request("http://shop.test/r", { headers: { Authorization: `Bearer abc, ${await cardCredential(app)}` } });
+    expect([res.status, await res.json()]).toEqual([200, { data: "paid" }]);
+    expect(counts()).toMatchObject({ handled: 1, intents: 1 });
+  });
+
+  it("does not run the paid handler when a management action fails", async () => {
+    const facilitator: Facilitator = { verify: async () => ({ isValid: true }), settle: async () => ({ success: true, transaction: "TX" }) };
+    const mpp = async () => ({ status: 200, withReceipt: () => { throw new Error("channel store unavailable"); } });
+    let handled = 0;
+    const app = new Hono<Env>();
+    app.use("/r", requirePayment({ price: "1", payToAddress: "rPay", network: "xrpl:1", facilitator, mpp }));
+    app.get("/r", (c) => (handled++, c.text("paid content")));
+    app.onError((_, c) => c.text("failed", 500));
+    expect((await app.request("http://shop.test/r", { headers: { Authorization: "Payment credential" } })).status).toBe(500);
+    expect(handled).toBe(0);
+  });
+
+  it("chargeOnDelivery offers x402 alone and never charges a card before producing", async () => {
+    const { app, counts } = setup();
+    const offer = await app.request("http://shop.test/report");
+    const credential = await cardCredential(app);
     const paid = await app.request("http://shop.test/report", { headers: { Authorization: credential } });
     expect([offer.status, paid.status]).toEqual([402, 402]);
     expect(offer.headers.get("WWW-Authenticate")).toBeNull();

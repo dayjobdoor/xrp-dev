@@ -163,7 +163,10 @@ const keepClaim = new WeakSet<object>();
 /** Per-request timeout for each facilitator call. */
 const FACILITATOR_TIMEOUT_MS = 30_000;
 
-const MPP_CREDENTIAL = /^Payment\s/i;
+// Anywhere in the list: mppx also reads a credential that follows another scheme (`Bearer ..., Payment ...`).
+const MPP_CREDENTIAL = /(?:^|,)\s*Payment\s/i;
+// The message of mppx's MissingReceiptResponseError, which it does not export.
+const MISSING_RESPONSE = "withReceipt() requires a response argument";
 
 /**
  * What an mppx route answers; `rejection` (an identity refusal) is ignored, the x402 offer stands. A route with
@@ -191,8 +194,10 @@ function mppResultOf(value: unknown): MppResult {
         try {
           const answer: unknown = await withReceipt.call(value);
           return answer instanceof Response ? answer : undefined;
-        } catch {
-          return undefined;
+        } catch (e) {
+          // Any other failure is a management action's own: taken for "none", the handler would run without a payment for it.
+          if (e instanceof Error && e.message === MISSING_RESPONSE) return undefined;
+          throw e;
         }
       },
     };
@@ -450,8 +455,12 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
 
       const signature = c.req.header(HEADER_PAYMENT_SIGNATURE);
       if (!signature) {
-        if (mpp && MPP_CREDENTIAL.test(c.req.header("Authorization") ?? "")) return payWithMpp(c, next, cfg, mpp);
-        return challenge(c, cfg, { mpp });
+        const answer = mpp && mppResultOf(await mpp(c.req.raw.clone()));
+        // mppx decides whether the request carries a credential, and has charged it by now: its 200 is never dropped.
+        if (answer?.status === 200) return serveMpp(c, next, cfg, answer);
+        // `ok`: the service worker script of mppx's payment page, which it serves on the route's own URL.
+        if (answer && (answer.challenge.ok || MPP_CREDENTIAL.test(c.req.header("Authorization") ?? ""))) return answer.challenge;
+        return challenge(c, cfg, { mppChallenge: answer?.challenge });
       }
 
       const cached = verifiedByRequest.get(c);
@@ -620,9 +629,7 @@ async function finishSettle<E extends GateEnv>(c: Context<E>, next: () => Promis
  * mppx verifies and charges in one call, so the handler runs only after the money moved, like the x402 middleware; a
  * route with `settle: "after-handler"` charges in `withReceipt`, once the handler answered.
  */
-async function payWithMpp<E extends GateEnv>(c: Context<E>, next: () => Promise<void>, cfg: GateConfig, mpp: NonNullable<RequirePaymentOptions["mpp"]>): Promise<Response | void> {
-  const result = mppResultOf(await mpp(c.req.raw.clone()));
-  if (result.status === 402) return result.challenge;
+async function serveMpp<E extends GateEnv>(c: Context<E>, next: () => Promise<void>, cfg: GateConfig, result: MppResult & { status: 200 }): Promise<Response | void> {
   const management = await result.management();
   if (management) {
     c.res = management;
@@ -694,11 +701,11 @@ function unstamp(stamped: PaymentRequirements[]): { rows: PaymentRequirements[];
   return { rows, ...(fingerprints.size === 1 && typeof only === "string" && only ? { fingerprint: only } : {}) };
 }
 
-/** `existing`: re-offer an issued invoice instead of issuing a new one. `mpp`: offer it beside x402. */
+/** `existing`: re-offer an issued invoice instead of issuing a new one. `mppChallenge`: mppx's 402, offered beside x402. */
 async function challenge<E extends GateEnv>(
   c: Context<E>,
   cfg: GateConfig,
-  { existing, error = `${HEADER_PAYMENT_SIGNATURE} header is required`, mpp }: { existing?: PaymentRequirements[]; error?: string; mpp?: RequirePaymentOptions["mpp"] } = {},
+  { existing, error = `${HEADER_PAYMENT_SIGNATURE} header is required`, mppChallenge }: { existing?: PaymentRequirements[]; error?: string; mppChallenge?: Response | undefined } = {},
 ): Promise<Response> {
   const { params, facilitator, invoices } = cfg;
   const invoiceId = existing ? invoiceIdOf(existing[0]) : (params.invoiceIdFactory ?? defaultInvoiceId)();
@@ -737,9 +744,7 @@ async function challenge<E extends GateEnv>(
     extensions,
   };
   c.header(HEADER_PAYMENT_REQUIRED, base64Utf8(canonical(body)));
-  const offered = mpp ? mppResultOf(await mpp(c.req.raw.clone())) : undefined;
-  if (offered?.status === 402) {
-    const mppChallenge = offered.challenge;
+  if (mppChallenge) {
     const authenticate = mppChallenge.headers.get("WWW-Authenticate");
     if (authenticate) c.header("WWW-Authenticate", authenticate);
     // mppx answers a browser with its payment page (the `html` option of `stripe.spt`); x402 clients read the header.
