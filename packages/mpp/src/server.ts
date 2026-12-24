@@ -434,7 +434,13 @@ export const charge = (parameters: ChargeParameters) => {
     const owner = crypto.randomUUID();
     const challengeKey = keys.challenge(challenge.id);
     const txKey = keys.tx(hash);
+    // Every key this verification tried to claim, noted before the store answers: a claim whose answer was lost may be
+    // written all the same, and would keep a paid hash out. `release` deletes only what `owner` wrote.
     const held: string[] = [];
+    const claimHeld = (key: string, value: Record<string, unknown>) => {
+      held.push(key);
+      return claim(key, value, retentionMs, owner);
+    };
     const node = new Client(rpcUrl);
     let submitted = false;
     // Until when the payment may at the latest have been made: its challenge's expiry, or for a blob its first submission.
@@ -443,14 +449,12 @@ export const charge = (parameters: ChargeParameters) => {
     // `invalid-challenge`, on which mppx's client does not pay again.
     const alreadyAnswered = () => new Errors.CredentialReplayedError({ reason: "[REPLAY_DETECTED] this challenge was already answered" });
     const claimTransaction = async () => {
-      if (!(await claim(txKey, { status: "pending", startedAt: Date.now() }, retentionMs, owner))) throw alreadyPaid();
-      held.push(txKey);
+      if (!(await claimHeld(txKey, { status: "pending", startedAt: Date.now() }))) throw alreadyPaid();
     };
     try {
       await nodeOnNetwork(node);
       const usedAt = new Date();
-      if (await claim(challengeKey, { usedAt: usedAt.toISOString(), hash }, retentionMs, owner)) {
-        held.push(challengeKey);
+      if (await claimHeld(challengeKey, { usedAt: usedAt.toISOString(), hash })) {
         // A transaction already used leaves the challenge itself unspent, so that is no `invalid-challenge`.
         if (pull) {
           await claimTransaction();

@@ -489,6 +489,26 @@ describe("this server, against failures around settlement", () => {
     expect(ledger.submitted).toHaveLength(1);
   });
 
+  it.each([":challenge:", ":tx:"])("takes a paid hash again after the store wrote its %s claim but lost the answer", async (lost) => {
+    const { ledger, http } = node();
+    const memory = Store.memory();
+    let down = true;
+    const store: Store.AtomicStore = {
+      ...memory,
+      update: async (key, change) => {
+        const result = await memory.update(key, change);
+        if (!down || !key.includes(lost)) return result;
+        down = false;
+        throw new Error("store answer lost");
+      },
+    };
+    const { shop } = ourShop(http, { store });
+    const credential = await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 }));
+    expect((await paidWith(shop, credential)).status).toBe(500);
+    expect((await paidWith(shop, credential)).status).toBe(200);
+    expect((await paidWith(shop, credential)).status).toBe(402);
+  });
+
   it("records the submission before the broadcast: a store failing there sends nothing, and the credential is sent again", async () => {
     const { ledger, http } = node();
     const memory = Store.memory();
