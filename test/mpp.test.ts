@@ -143,6 +143,9 @@ const answer = async (shop: Shop, http: string, shape: (tx: Record<string, unkno
 };
 
 const keep = () => {};
+const blobOf = (credential: string) => (Credential.deserialize(credential).payload as { blob: string }).blob;
+/** For `hashCredential`: the payer's own payment, bound to the challenge and validated `age` ledgers ago. */
+const bound = (age = 0) => (challengeId: string) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(challengeId) }, age });
 const paidWith = (shop: Shop, credential: string) => shop(new Request(URL_, { headers: { Authorization: credential } }));
 
 describe("this server, draft-xrpl-charge-00 section 9", () => {
@@ -168,18 +171,17 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     expect(Receipt.fromResponse(await paidWith(shop, await answer(shop, http, keep)))).toMatchObject({ externalId: "order-1" });
   });
 
-  it("throws at setup for a recipient that is not an address", () => {
-    expect(() => ourShop("https://rpc.example/", { recipient: "rNope" })).toThrow("not a classic address");
-  });
-
-  it("throws at setup for a node reached without TLS", () => {
-    expect(() => ourShop("http://rpc.example/")).toThrow("allowInsecureTransport");
+  it.each([
+    ["a recipient that is not an address", "https://rpc.example/", { recipient: "rNope" }, "not a classic address"],
+    ["a node reached without TLS", "http://rpc.example/", {}, "allowInsecureTransport"],
+  ])("throws at setup for %s", (_, rpcUrl, options, reason) => {
+    expect(() => ourShop(rpcUrl, options)).toThrow(reason);
   });
 
   it("pays once for a credential presented twice", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);
-    const credential = await answer(shop, http, () => {});
+    const credential = await answer(shop, http, keep);
     expect((await paidWith(shop, credential)).status).toBe(200);
     const again = await paidWith(shop, credential);
     expect(again.status).toBe(402);
@@ -254,7 +256,7 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);
     const credential = await answer(shop, http, keep);
-    await createRpcClient({ url: http }).request("submit", { tx_blob: (Credential.deserialize(credential).payload as { blob: string }).blob });
+    await createRpcClient({ url: http }).request("submit", { tx_blob: blobOf(credential) });
     expect((await paidWith(shop, credential)).status).toBe(200);
     expect(ledger.state.get(recipient)!.balance).toBe(51n * XRP);
   });
@@ -290,7 +292,7 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);
     const credential = await answer(shop, http, keep);
-    const blob = (Credential.deserialize(credential).payload as { blob: string }).blob;
+    const blob = blobOf(credential);
     // The ledger moves past LastLedgerSequence (autofill's 20 ahead) while the node's lookup cannot find the validated payment.
     ledger.load.autoClose = true;
     ledger.unseen.set(hashTransaction(blob), 40);
@@ -380,7 +382,7 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
   it("refuses a blob whose signature does not verify, before it is submitted", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);
-    const signed = Credential.deserialize(await answer(shop, http, () => {}));
+    const signed = Credential.deserialize(await answer(shop, http, keep));
     const payload = signed.payload as { type: "transaction"; blob: string };
     const tampered = encode({ ...decode(payload.blob), Amount: "2000000" });
     const res = await paidWith(shop, Credential.serialize({ ...signed, payload: { type: "transaction", blob: tampered } }));
@@ -392,7 +394,7 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
   it("keeps asking a busy node about a blob it submitted, and settles", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);
-    const credential = await answer(shop, http, () => {});
+    const credential = await answer(shop, http, keep);
     ledger.load.busy = 3;
     expect((await paidWith(shop, credential)).status).toBe(200);
     expect(ledger.state.get(recipient)!.balance).toBe(51n * XRP);
@@ -414,13 +416,13 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
   // A challenge expiring in 60 s was issued 240 s ago (maxChallengeLifetime 300 s): 60 ledgers, at 4 s a ledger.
   const lateExpiry = () => new Date(Date.now() + 60_000).toISOString();
   it.each([
-    ["the payer's own payment bound to the challenge", {}, undefined, (id: string) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 }), paidBody],
-    ["a payment validated after an older challenge was issued", {}, lateExpiry, (id: string) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 50 }), paidBody],
+    ["the payer's own payment bound to the challenge", {}, undefined, bound(), paidBody],
+    ["a payment validated after an older challenge was issued", {}, lateExpiry, bound(50), paidBody],
     ["an unbound payment with allowUnboundPushMode", { allowUnboundPushMode: true }, undefined, () => ({ tx: { Account: payer.address }, age: 0 }), paidBody],
     ["a third party's payment", {}, undefined, (id: string) => ({ tx: { Account: stranger.address, InvoiceID: invoiceIdFor(id) }, age: 0 }), refused("[SOURCE_MISMATCH]")],
     ["a payment with no InvoiceID", {}, undefined, () => ({ tx: { Account: payer.address }, age: 0 }), refused("[UNBOUND_PAYMENT]")],
-    ["a payment validated before the challenge", {}, undefined, (id: string) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 500 }), refused("[PAYMENT_TOO_OLD]")],
-    ["a payment validated before an older challenge", {}, lateExpiry, (id: string) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 80 }), refused("[PAYMENT_TOO_OLD]")],
+    ["a payment validated before the challenge", {}, undefined, bound(500), refused("[PAYMENT_TOO_OLD]")],
+    ["a payment validated before an older challenge", {}, lateExpiry, bound(80), refused("[PAYMENT_TOO_OLD]")],
   ])("answers a hash credential for %s", async (_, options, expires, payment, body) => {
     const { ledger, http } = node();
     const { shop } = ourShop(http, options, "1000000", expires?.());
@@ -438,8 +440,8 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
   it("refuses one transaction presented for a second challenge", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);
-    expect((await paidWith(shop, await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 })))).status).toBe(200);
-    const second = await paidWith(shop, await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 })));
+    expect((await paidWith(shop, await hashCredential(shop, ledger, bound()))).status).toBe(200);
+    const second = await paidWith(shop, await hashCredential(shop, ledger, bound()));
     const { type, detail } = await problem(second);
     expect(type).toBe("https://paymentauth.org/problems/verification-failed");
     expect(detail).toContain("[REPLAY_DETECTED]");
@@ -473,8 +475,8 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
   it("takes the payer's hash while a stranger presents the same hash for another challenge", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);
-    const strangers = Credential.deserialize(await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 })));
-    const payers = await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 }));
+    const strangers = Credential.deserialize(await hashCredential(shop, ledger, bound()));
+    const payers = await hashCredential(shop, ledger, bound());
     // The stranger's verification is still asking the node when the payer's starts.
     ledger.load.busy = 1;
     const [strange, paid] = await Promise.all([paidWith(shop, Credential.serialize(strangers)), paidWith(shop, payers)]);
@@ -493,37 +495,38 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     expect(payers.ledger.submitted).toHaveLength(1);
   });
 
-  it("names the payment when a push client loses the node's answer to its submit, and not when the node refused it", async () => {
+  it("names the payment when a push client loses the node's answer to its submit", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);
-    let refuses = false;
     const flaky = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       fetch: async (request) => {
-        const isSubmit = ((await request.clone().json()) as { method: string }).method === "submit";
-        if (isSubmit && refuses) return Response.json({ result: { status: "error", error: "invalidTransaction" } });
+        const { method } = (await request.clone().json()) as { method: string };
         const response = await ledger.jsonRpc(request);
-        return isSubmit ? new Response("bad gateway", { status: 502 }) : response;
+        return method === "submit" ? new Response("bad gateway", { status: 502 }) : response;
       },
     });
     stops.push(() => flaky.stop(true));
-    const pay = () => ourBuyer(shop, { rpcUrl: `http://127.0.0.1:${flaky.port}/`, mode: "push" })(URL_).then(() => undefined, (e: unknown) => e);
-    const lost = await pay();
-    if (!(lost instanceof PaymentPendingError)) throw new Error(`not a PaymentPendingError: ${String(lost)}`);
-    expect(ledger.txs.has(lost.hash)).toBe(true);
-    expect(lost.message).toContain(lost.hash);
-    refuses = true;
-    const refusal = await pay();
+    const lost = await ourBuyer(shop, { rpcUrl: `http://127.0.0.1:${flaky.port}/`, mode: "push" })(URL_).catch((e: unknown) => e);
+    expect(lost).toBeInstanceOf(PaymentPendingError);
+    const [hash] = [...ledger.txs.keys()];
+    expect(lost).toMatchObject({ hash, message: expect.stringContaining(hash!) });
+  });
+
+  it("does not call a push payment pending when the node refused its submit", async () => {
+    const { ledger, http } = node();
+    ledger.load.refused = "invalidTransaction";
+    const refusal = await ourBuyer(ourShop(http).shop, { rpcUrl: http, mode: "push" })(URL_).catch((e: unknown) => e);
     expect(refusal).toBeInstanceOf(Error);
     expect(refusal).not.toBeInstanceOf(PaymentPendingError);
-    expect(ledger.txs.size).toBe(1);
+    expect(ledger.txs.size).toBe(0);
   });
 
   it("asks again about a hash the node does not know yet, gives up after three misses, and takes it once the node has it", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);
-    const credential = await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 }));
+    const credential = await hashCredential(shop, ledger, bound());
     ledger.unseen.set("AB".repeat(32), 3);
     expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
     ledger.unseen.set("AB".repeat(32), 2);
@@ -551,7 +554,7 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     const { ledger, http } = node();
     const expires = Date.now() + 60_000;
     const { shop, method } = ourShop(http, {}, "1000000", new Date(expires).toISOString());
-    const credential = Credential.deserialize(await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 })));
+    const credential = Credential.deserialize(await hashCredential(shop, ledger, bound()));
     const context = { credential: credential as never, request: credential.challenge.request as never };
     await method.validate!(context);
     setSystemTime(expires + 1);
@@ -562,7 +565,7 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http, { minLedgerConfirmations: 3, pollTimeout: 30 });
     // One ledger ago: the second confirmation of three.
-    const credential = await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 1 }));
+    const credential = await hashCredential(shop, ledger, bound(1));
     expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
     ledger.load.autoClose = true;
     freezeClock();
@@ -572,7 +575,7 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
   it("takes a payment at its last required confirmation without waiting for another ledger", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http, { minLedgerConfirmations: 3, pollTimeout: 30 });
-    const credential = await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 2 }));
+    const credential = await hashCredential(shop, ledger, bound(2));
     expect((await paidWith(shop, credential)).status).toBe(200);
   });
 
@@ -632,7 +635,7 @@ describe("this server, against failures around settlement", () => {
       },
     };
     const { shop } = ourShop(http, { store });
-    const credential = await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 }));
+    const credential = await hashCredential(shop, ledger, bound());
     expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
     expect((await paidWith(shop, credential)).status).toBe(200);
     expect((await paidWith(shop, credential)).status).toBe(402);
@@ -658,7 +661,7 @@ describe("this server, against failures around settlement", () => {
     };
     const { shop } = ourShop(http, { store });
     const credential =
-      mode === "pull" ? await answer(shop, http, keep) : await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 }));
+      mode === "pull" ? await answer(shop, http, keep) : await hashCredential(shop, ledger, bound());
     expect((await paidWith(shop, credential)).status).toBe(200);
     expect((await paidWith(shop, credential)).status).toBe(402);
   });
@@ -678,8 +681,7 @@ describe("this server, against failures around settlement", () => {
     };
     const { shop } = ourShop(http, { store, pollTimeout: 30 });
     const credential = await answer(shop, http, keep);
-    const { blob } = Credential.deserialize(credential).payload as { blob: string };
-    ledger.unseen.set(hashTransaction(blob), 1_000);
+    ledger.unseen.set(hashTransaction(blobOf(credential)), 1_000);
     expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
     ledger.unseen.clear();
     // Both wait for the ledger's answer to the one submitted blob; only one of them may serve it.
@@ -740,7 +742,7 @@ describe("this server, against failures around settlement", () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http, { pollTimeout: 30 });
     const credential = await answer(shop, http, keep);
-    const blob = (Credential.deserialize(credential).payload as { blob: string }).blob;
+    const blob = blobOf(credential);
     ledger.unseen.set(hashTransaction(blob), 1_000);
     expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
     ledger.unseen.clear();
@@ -835,19 +837,14 @@ describe("this client", () => {
     expect(ledger.submitted[0]!.SendMax).toBeUndefined();
   });
 
-  it("rounds an issued currency's SendMax up to the 16 digits an amount holds", async () => {
+  it.each([
+    ["10", "10.02"],
+    // Exactly 1.237037025903702912: rounded up to the 16 digits an amount holds.
+    ["1.234567890123456", "1.237037025903703"],
+  ])("covers an issued currency's 0.2 %% transfer fee on %s with a SendMax of %s", async (value, sendMax) => {
     const { ledger, http } = node({ [issuer]: { balance: 10n * XRP, transferRate: 1_002_000_000 } });
     const usd = { currency: "USD", issuer };
-    // 1.234567890123456 × 1.002 = 1.237037025903702912
-    await ourBuyer(ourShop(http, { currency: usd }, "1.234567890123456").shop, { rpcUrl: http })(URL_);
-    expect(ledger.submitted[0]).toMatchObject({ SendMax: { ...usd, value: "1.237037025903703" } });
-  });
-
-  it("covers the issuer's transfer fee with SendMax for an issued currency", async () => {
-    const { ledger, http } = node({ [issuer]: { balance: 10n * XRP, transferRate: 1_002_000_000 } });
-    const usd = { currency: "USD", issuer };
-    const res = await ourBuyer(ourShop(http, { currency: usd }, "10").shop, { rpcUrl: http })(URL_);
-    expect(res.status).toBe(200);
-    expect(ledger.submitted[0]).toMatchObject({ Amount: { ...usd, value: "10" }, SendMax: { ...usd, value: "10.02" } });
+    expect((await ourBuyer(ourShop(http, { currency: usd }, value).shop, { rpcUrl: http })(URL_)).status).toBe(200);
+    expect(ledger.submitted[0]).toMatchObject({ Amount: { ...usd, value }, SendMax: { ...usd, value: sendMax } });
   });
 });
