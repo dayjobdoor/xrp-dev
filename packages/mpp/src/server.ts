@@ -89,10 +89,11 @@ const RESULTS: Record<string, [code: string, detail: string]> = {
 const fail = (code: string, detail: string) => new Errors.VerificationFailedError({ reason: `[${code}] ${detail}` });
 
 /**
- * The node's answers do not settle whether the payment was made: a 500 whose `cause` says why. Not a 402, which mppx's
- * client answers by paying a fresh challenge.
+ * The payment may have been made, and only the same credential may be sent again. mppx answers a 500 up to 0.24.0, and
+ * after it a 402 `payment-outcome-unknown` without a challenge, on which its client sends that credential by itself. Not a
+ * `PaymentError` of ours: a 402 with a challenge would have the client pay again.
  */
-const outcomeUnknown = (detail: string) => new Errors.InternalPaymentError({ cause: new Error(detail) });
+const outcomeUnknown = (hash: string, cause: unknown) => new Errors.BroadcastOutcomeUnknownError({ transactionHash: `0x${hash}`, cause });
 
 /** The Payment fields verification compares, read from a decoded blob or a node's answer. */
 interface Payment {
@@ -235,7 +236,7 @@ export const charge = (parameters: ChargeParameters) => {
   const ledgerIndex = async (node: Client, which: "current" | "validated"): Promise<number> => {
     const r = which === "current" ? await node.request("ledger_current") : await node.request("ledger", { ledger_index: "validated" });
     const index = isRecord(r) ? (which === "current" ? r.ledger_current_index : r.ledger_index) : undefined;
-    if (typeof index !== "number") throw outcomeUnknown(`the node reported no ${which} ledger index`);
+    if (typeof index !== "number") throw new Error(`the node reported no ${which} ledger index`);
     return index;
   };
 
@@ -273,7 +274,7 @@ export const charge = (parameters: ChargeParameters) => {
       throw e;
     });
     const next = isRecord(info) && isRecord(info.account_data) ? info.account_data.Sequence : undefined;
-    if (info !== null && typeof next !== "number") throw outcomeUnknown("the node reported no Sequence for the payer");
+    if (info !== null && typeof next !== "number") throw new Error("the node reported no Sequence for the payer");
     return typeof next === "number" && typeof tx.Sequence === "number" && next > tx.Sequence;
   };
 
@@ -288,14 +289,14 @@ export const charge = (parameters: ChargeParameters) => {
         const found = await node.request("tx", { transaction: hash }).catch((e: unknown) => {
           if (!answeredWith(e, "txnNotFound")) throw e;
           // A submitted blob can lag behind in a node's database: only its LastLedgerSequence ends the wait.
-          if (!sent && ++misses > PUSH_NOT_FOUND_RETRIES) throw outcomeUnknown(`the node does not know transaction ${hash}`);
+          if (!sent && ++misses > PUSH_NOT_FOUND_RETRIES) throw new Error(`the node does not know transaction ${hash}`);
           return undefined;
         });
         if (isRecord(found) && found.validated === true) {
           const meta = isRecord(found.meta) ? found.meta : isRecord(found.metaData) ? found.metaData : {};
           const tx = isRecord(found.tx_json) ? found.tx_json : found;
           if (meta.TransactionResult !== "tesSUCCESS") throw ledgerFailure(meta.TransactionResult, readPayment(tx));
-          if (typeof found.ledger_index !== "number") throw outcomeUnknown("the node reported a validated transaction without its ledger index");
+          if (typeof found.ledger_index !== "number") throw new Error("the node reported a validated transaction without its ledger index");
           if (minLedgerConfirmations <= 1 || (await ledgerIndex(node, "validated")) - found.ledger_index + 1 >= minLedgerConfirmations) {
             return { tx: readPayment(tx), delivered: meta.delivered_amount, ledgerIndex: found.ledger_index };
           }
@@ -306,7 +307,7 @@ export const charge = (parameters: ChargeParameters) => {
       } catch (e) {
         if (!retryable(e)) throw e;
       }
-      if (Date.now() + pollInterval > deadline) throw outcomeUnknown(`transaction ${hash} was not validated within ${pollTimeout} ms; it may still settle`);
+      if (Date.now() + pollInterval > deadline) throw new Error(`transaction ${hash} was not validated within ${pollTimeout} ms; it may still settle`);
       await sleep(pollInterval);
     }
   };
@@ -320,7 +321,7 @@ export const charge = (parameters: ChargeParameters) => {
     const expiresMs = challenge.expires === undefined ? Number.NaN : Date.parse(challenge.expires);
     if (!(expiresMs > Date.now())) throw new Errors.InvalidChallengeError({ id: challenge.id, reason: "the challenge has no expires or has expired" });
     // How old a hash may be is measured from `expires - maxChallengeLifetime`, which says nothing for a longer window.
-    if (payload.type === "hash" && expiresMs - Date.now() > maxChallengeLifetime) throw outcomeUnknown("the challenge's expires is beyond maxChallengeLifetime, so a hash cannot be dated against it");
+    if (payload.type === "hash" && expiresMs - Date.now() > maxChallengeLifetime) throw outcomeUnknown(payload.hash.toUpperCase(), new Error("the challenge's expires is beyond maxChallengeLifetime, so a hash cannot be dated against it"));
     return expiresMs;
   };
 
@@ -512,7 +513,8 @@ export const charge = (parameters: ChargeParameters) => {
       // Nothing was sent, or the payment is the client's own on the ledger: the claims go, so the credential can be
       // presented again. A submitted blob keeps them, since it may still settle.
       if (!submitted) await Promise.all(held.map((key) => release(key, owner)));
-      throw e;
+      // A `PaymentError` is a verdict. Anything else, from the node or the store, leaves a payment that was made undecided.
+      throw e instanceof Errors.PaymentError || (pull && !submitted) ? e : outcomeUnknown(hash, e);
     } finally {
       await node.disconnect();
     }

@@ -18,6 +18,7 @@
 - **Fixed (`xrp-dev/client`)**: `autofill` with Xahau's `definitions` and `signersCount` asks the node for the fee with the signers included. It multiplied the unsigned fee, so a multisigned `AccountDelete` overpaid several times.
 - **Fixed (`xrp-dev/passkey`)**: a transaction with a `Delegate`, and a message `signMessage` refuses (one that starts with an XRPL hash prefix), are refused before the passkey prompt, not after it.
 - **Fixed (`xrp-dev/mpp/client`)**: in push mode, when the node's answer to the submit is lost, the error is a `PaymentPendingError` (exported) that names the payment and carries its `hash`: it may still be applied, so look it up before paying again.
+- **Changed (`xrp-dev/mpp/server`)**: a payment that may still settle is reported to mppx as its `BroadcastOutcomeUnknownError`, with the hash, also when the node or the store fails after the payment was made. It is still a `500`; after 0.24.0 mppx makes it a `402` `payment-outcome-unknown` without a challenge, and its client sends the same credential again by itself. If your `payment.failed` handler looks for `error.status === 500`, look for `error.name === "PaymentOutcomeUnknownError"` too.
 - **Dependencies, breaking**: the optional `mppx` peer is `^0.23.5` (was `^0.22.14 || ^0.23.0`). The client of earlier versions pays a fresh challenge when its credential is answered `payment-expired`, so a payment that settles late could be made twice. Update `mppx`.
 - **Security (`xrp-dev/mpp/server`)**: a blob refused with `[PAYMENT_TOO_OLD]` is refused again when the same credential is sent twice; the second one bought a receipt. It took a challenge with an explicit `invoiceId`, which this server does not issue.
 - **Fixed (`xrp-dev/codec`)**: `verifyTransaction` is `false` for a `Batch` that lacks the valid approval of every account in it. It looked only at the outer signature.
@@ -27,7 +28,7 @@
 - **Added (`xrp-dev/codec`)**: `toRippleTime` and `fromRippleTime` convert the ledger's seconds since 2000.
 - **Added (`xrp-dev/codec`)**: path steps through an MPT (`{ mpt_issuance_id }` in `Paths`), which the `MPTokensV2` amendment will allow; it is not enabled on mainnet.
 - **Updated (`xrp-dev/xahau`)**: tables from xahaud 2026.12.7 (`LastTxnTime`, `Time`, `JsonTxDelta`). The XRPL's tables already match xrpld 3.5.0.
-- **Size** (minified, from `scripts/check-bundles.ts`): `xrp-dev` 201,495 B, `client` 127,506 B, `codec` 141,427 B, `wallet` 146,118 B, `mpp/server` 223,923 B, `mpp/client` 167,932 B (the functions above), `x402` 17,028 B (+0.5 KB, the price check and the fixes).
+- **Size** (minified, from `scripts/check-bundles.ts`): `xrp-dev` 201,495 B, `client` 127,506 B, `codec` 141,427 B, `wallet` 146,118 B, `mpp/server` 224,156 B, `mpp/client` 167,932 B (the functions above), `x402` 17,028 B (+0.5 KB, the price check and the fixes).
 
 ## 0.1.0-beta.7 (2026-12-23)
 

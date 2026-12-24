@@ -534,6 +534,42 @@ describe("this server, against failures around settlement", () => {
     expect((await paidWith(shop, credential)).status).toBe(402);
   });
 
+  it("does not take another request's record of the payment for its own when the store loses its answer", async () => {
+    const { ledger, http } = node();
+    const memory = Store.memory();
+    let txWrites = 0;
+    const store: Store.AtomicStore = {
+      ...memory,
+      // The claim, then the two confirmations below: the first is written, the second finds it and its answer is lost.
+      update: async (key, change) => {
+        const result = await memory.update(key, change);
+        if (key.includes(":tx:") && ++txWrites === 3) throw new Error("store answer lost");
+        return result;
+      },
+    };
+    const { shop } = ourShop(http, { store, pollTimeout: 30 });
+    const credential = await answer(shop, http, keep);
+    const { blob } = Credential.deserialize(credential).payload as { blob: string };
+    ledger.unseen.set(hashTransaction(blob), 1_000);
+    expect((await paidWith(shop, credential)).status).toBe(500);
+    ledger.unseen.clear();
+    // Both wait for the ledger's answer to the one submitted blob; only one of them may serve it.
+    const answers = await Promise.all([paidWith(shop, credential), paidWith(shop, credential)]);
+    expect(answers.map((r) => r.status).sort()).toEqual([200, 500]);
+  });
+
+  it("tells mppx which payment is undecided, so its client can send the same credential again", async () => {
+    const { ledger, http } = node();
+    const { method, shop } = ourShop(http, { pollTimeout: 30 });
+    const credential = Credential.deserialize(await answer(shop, http, keep));
+    const hash = hashTransaction((credential.payload as { blob: string }).blob);
+    ledger.unseen.set(hash, 1_000);
+    await expect(method.broadcast!({ credential: credential as never, request: credential.challenge.request as never })).rejects.toMatchObject({
+      name: "BroadcastOutcomeUnknownError",
+      transactionHash: `0x${hash}`,
+    });
+  });
+
   it("records the submission before the broadcast: a store failing there sends nothing, and the credential is sent again", async () => {
     const { ledger, http } = node();
     const memory = Store.memory();
