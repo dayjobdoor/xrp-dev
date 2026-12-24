@@ -86,20 +86,24 @@ describe("requirePayment", () => {
     expect(() => gateFor(stub().facilitator, over)).toThrow(reason);
   });
 
-  it("offers a decimal price for an issued currency in its 402", async () => {
+  it("offers a decimal price for an issued currency, naming its issuer, in its 402", async () => {
     const app = new Hono<Env>();
     app.use("/r", gateFor(stub().facilitator, { price: "0.5", asset: "USD", issuer: "rIssuer" }));
     const res = await app.request("/r");
-    expect(((await res.json()) as { accepts: PaymentRequirements[] }).accepts[0]).toMatchObject({ amount: "0.5", asset: "USD" });
+    expect(((await res.json()) as { accepts: PaymentRequirements[] }).accepts[0]).toMatchObject({ amount: "0.5", asset: "USD", extra: { issuer: "rIssuer" } });
   });
 
-  it("chargeOnDelivery never delivers when the gate skips verification (CORS preflight)", async () => {
+  // A browser's preflight never carries PAYMENT-SIGNATURE; the row with one takes the path that verifies.
+  it.each([
+    ["without", {}],
+    ["with", { "PAYMENT-SIGNATURE": "x" }],
+  ])("chargeOnDelivery never delivers on a CORS preflight %s a PAYMENT-SIGNATURE", async (_, signature) => {
     const { facilitator, calls } = stub();
     const gate = gateFor(facilitator);
     let produced = 0;
     const app = new Hono<Env>();
     app.all("/r", (c) => chargeOnDelivery(c, gate, async () => ({ produced: ++produced })));
-    const preflight = { "PAYMENT-SIGNATURE": "x", Origin: "https://a.example", "Access-Control-Request-Method": "GET" };
+    const preflight = { ...signature, Origin: "https://a.example", "Access-Control-Request-Method": "GET" };
     const options = await app.request("/r", { method: "OPTIONS", headers: preflight });
     expect(options.status).toBe(402);
     expect({ produced, ...calls }).toEqual({ produced: 0, verify: 0, settle: 0 });
@@ -119,13 +123,16 @@ describe("requirePayment", () => {
   it("with a secure policy, settles only when verify returned a decisionToken, and hands that token to settle", async () => {
     let token: string | undefined;
     const settledWith: unknown[] = [];
-    const { facilitator } = stub({
-      createX402SecureRequirements: async () => ({ x402Secure: { policy: "p" } }),
-      verify: async () => ({ isValid: true, ...(token ? { extensions: { x402Secure: { decisionToken: token } } } : {}) }),
-      settle: async ({ extensions }) => (settledWith.push(extensions), { success: true, transaction: "TX" }),
-    });
+    // Through the HTTP facilitator: the token has to survive its wire format both ways.
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation((async (url: string, init: RequestInit) => {
+      if (url.endsWith("/verifiable-intent/requirements")) return Response.json({ x402Secure: { policy: "p" } });
+      if (url.endsWith("/verify")) return Response.json({ isValid: true, ...(token ? { extensions: { x402Secure: { decisionToken: token } } } : {}) });
+      settledWith.push((JSON.parse(String(init.body)) as { extensions?: unknown }).extensions);
+      return Response.json({ success: true, transaction: "TX" });
+    }) as unknown as typeof globalThis.fetch);
+    onTestFinished(() => fetch.mockRestore());
     const app = new Hono<Env>();
-    app.use("/r", requirePayment({ price: "1", network: NET, payToAddress: "rPay", facilitator, x402SecurePolicyId: "p" }));
+    app.use("/r", requirePayment({ price: "1", network: NET, payToAddress: "rPay", facilitatorUrl: "https://f.example", x402SecurePolicyId: "p" }));
     app.get("/r", (c) => c.text("ok"));
     const header = await pay(app, "/r", { x402Secure: {} });
     const refused = await app.request("/r", { headers: { "PAYMENT-SIGNATURE": header } });
@@ -176,23 +183,30 @@ describe("requirePayment", () => {
   });
 
   type Gate = ReturnType<typeof gateFor>;
+  type Produce = () => Promise<{ n: number }>;
   it.each([
-    ["the default store, through chargeOnDelivery", {}, (app: Hono<Env>, gate: Gate, produce: () => { n: number }) => app.get("/r", (c) => chargeOnDelivery(c, gate, async () => produce()))],
-    ["a store without claim, as middleware", { invoiceStore: sharedStore().store }, (app: Hono<Env>, gate: Gate, produce: () => { n: number }) => app.use("/r", gate).get("/r", (c) => c.json(produce()))],
+    ["the default store, through chargeOnDelivery", {}, (app: Hono<Env>, gate: Gate, produce: Produce) => app.get("/r", (c) => chargeOnDelivery(c, gate, produce))],
+    ["a store without claim, as middleware", { invoiceStore: sharedStore().store }, (app: Hono<Env>, gate: Gate, produce: Produce) => app.use("/r", gate).get("/r", async (c) => c.json(await produce()))],
   ])("answers a duplicate in-flight payment with 409 and produces once, with %s", async (_, over, mount) => {
     let release!: () => void;
-    const gateOpen = new Promise<void>((r) => (release = r));
-    const { facilitator, calls } = stub({
-      verify: async () => {
-        await gateOpen;
-        return { isValid: true };
-      },
-    });
+    const delivering = new Promise<void>((r) => (release = r));
+    let entered!: () => void;
+    const firstInProduce = new Promise<void>((r) => (entered = r));
+    const { facilitator, calls } = stub();
     let produced = 0;
     const app = new Hono<Env>();
-    mount(app, gateFor(facilitator, over), () => ({ n: ++produced }));
+    mount(app, gateFor(facilitator, over), async () => {
+      // Only the first delivery waits: a second one, had the gate let it in, must not hang the test.
+      if (++produced === 1) {
+        entered();
+        await delivering;
+      }
+      return { n: produced };
+    });
     const header = await pay(app, "/r");
     const first = app.request("/r", { headers: { "PAYMENT-SIGNATURE": header } });
+    // Past verify: a claim held only around verify no longer stops the duplicate here.
+    await firstInProduce;
     const second = await app.request("/r", { headers: { "PAYMENT-SIGNATURE": header } });
     expect(second.status).toBe(409);
     release();
@@ -201,12 +215,15 @@ describe("requirePayment", () => {
   });
 
   // On the store itself: 10,000 requests through a gate take seconds, and time out on a busy machine.
-  it("the default store holds 10,000 invoices, and one more evicts only the oldest", () => {
+  it("the default store holds 10,000 invoices, and one more evicts only the oldest invoice, never a live claim", () => {
     const store = new MemoryInvoices();
     for (let i = 0; i < 10_000; i++) store.put(`INV${i}`, [], { ttlSeconds: 600 });
     expect(store.get("INV0")).toEqual([]);
+    // A kept claim (settlement outcome unknown) is all that stops a second settlement of its invoice.
+    expect(store.claim("INV5", { ttlSeconds: 600 })).toBe(true);
     store.put("INV10000", [], { ttlSeconds: 600 });
     expect(["INV0", "INV1", "INV10000"].map((id) => store.get(id))).toEqual([undefined, [], []]);
+    expect(store.claim("INV5", { ttlSeconds: 600 }), "the claim after the eviction").toBe(false);
   });
 
   // Only `Date.now`: the store sets no timers.
@@ -251,7 +268,7 @@ describe("requirePayment", () => {
     expect([res.status, await res.text()]).toEqual([500, expect.stringMatching(/invoiceIdFactory/)]);
   });
 
-  it("forwards the client's __proto__ key to an HTTP facilitator unchanged", async () => {
+  it("forwards the client's payload to an HTTP facilitator unchanged, an array and a __proto__ key included", async () => {
     const bodies: string[] = [];
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (_url: string, init: RequestInit) => {
@@ -264,9 +281,10 @@ describe("requirePayment", () => {
       const res = await app.request("/r");
       const accepted = ((await res.json()) as { accepts: PaymentRequirements[] }).accepts[0]!;
       const invoiceId = (accepted.extra as { invoiceId: string }).invoiceId;
-      const header = btoa(`{"x402Version":2,"accepted":${JSON.stringify(accepted)},"payload":{"invoiceId":"${invoiceId}","__proto__":{"x":1}}}`);
+      const header = btoa(`{"x402Version":2,"accepted":${JSON.stringify(accepted)},"payload":{"invoiceId":"${invoiceId}","memos":[{"m":1}],"__proto__":{"x":1}}}`);
       await app.request("/r", { headers: { [SIG]: header } });
       const sent = JSON.parse(bodies[0]!) as { paymentPayload: { payload: Record<string, unknown> } };
+      expect(sent.paymentPayload.payload.memos).toEqual([{ m: 1 }]);
       expect(Object.hasOwn(sent.paymentPayload.payload, "__proto__")).toBe(true);
       expect(sent.paymentPayload.payload["__proto__"]).toEqual({ x: 1 });
     } finally {
@@ -277,9 +295,9 @@ describe("requirePayment", () => {
   it("offers exactly the configured terms, never a default network and never the gate's fingerprint", async () => {
     const { facilitator } = stub();
     const app = new Hono<Env>();
-    app.use("/r", gateFor(facilitator, { network: "xrpl:0", price: 10, invoiceIdFactory: () => "INV" }));
+    app.use("/r", gateFor(facilitator, { scheme: "exact", network: "xrpl:0", price: 10, extra: { memo: "order-1" }, invoiceIdFactory: () => "INV" }));
     const res = await app.request("/r");
-    const accepts = [{ scheme: "exact", network: "xrpl:0", amount: "10", asset: "XRP", payTo: "rPay", maxTimeoutSeconds: 600, extra: { invoiceId: "INV" } }];
+    const accepts = [{ scheme: "exact", network: "xrpl:0", amount: "10", asset: "XRP", payTo: "rPay", maxTimeoutSeconds: 600, extra: { memo: "order-1", invoiceId: "INV" } }];
     expect(((await res.json()) as { accepts: unknown }).accepts).toEqual(accepts);
     expect((JSON.parse(atob(res.headers.get("PAYMENT-REQUIRED")!)) as { accepts: unknown }).accepts).toEqual(accepts);
   });
@@ -349,6 +367,24 @@ describe("invoice binding", () => {
     app.get("/r", (c) => c.text("ok"));
     const res = await app.request("/r", { headers: { [SIG]: b64(fractional(JSON.parse(atob(await pay(app, "/r"))))) } });
     expect(res.status).toBe(400);
+    expect(calls.verify).toBe(0);
+  });
+
+  it.each([
+    ["scheme", { scheme: "flat" }],
+    ["network", { network: "xrpl:0" }],
+    ["amount", { amount: "0" }],
+    ["asset", { asset: "USD" }],
+    ["payTo", { payTo: "rOther" }],
+    ["maxTimeoutSeconds", { maxTimeoutSeconds: 601 }],
+  ])("refuses a payment whose accepted %s differs from the offer, before verify", async (_, change) => {
+    const { facilitator, calls } = stub();
+    const app = new Hono<Env>();
+    app.use("/r", gateFor(facilitator));
+    app.get("/r", (c) => c.text("ok"));
+    const paid = JSON.parse(atob(await pay(app, "/r")));
+    const res = await app.request("/r", { headers: { [SIG]: b64({ ...paid, accepted: { ...paid.accepted, ...change } }) } });
+    expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([402, "payment_requirements_mismatch"]);
     expect(calls.verify).toBe(0);
   });
 
@@ -543,6 +579,7 @@ describe("settlement result", () => {
   it.each<[string, () => Response, () => Response, number, string]>([
     ["verify with an HTTP 500, whatever its body says", () => Response.json(VALID, { status: 500 }), () => Response.json(SETTLED), 502, "verify_http_error:facilitator_http_error:500"],
     ['verify with isValid as the text "false"', () => Response.json({ isValid: "false" }), () => Response.json(SETTLED), 502, "verify_http_error:invalid_verify_response"],
+    ["verify with isValid false", () => Response.json({ isValid: false, invalidReason: "bad_signature" }), () => Response.json(SETTLED), 402, "verify_failed:bad_signature"],
     ["settle with success but no transaction", () => Response.json(VALID), () => Response.json({ success: true }), 409, "settlement_status_unknown"],
     ['settle with success as the text "false"', () => Response.json(VALID), () => Response.json({ ...SETTLED, success: "false" }), 409, "settlement_status_unknown"],
     ["settle with an HTTP 500, whatever its body says", () => Response.json(VALID), () => Response.json(SETTLED, { status: 500 }), 502, "settle_http_error:facilitator_http_error:500"],
@@ -575,6 +612,7 @@ describe("settlement result", () => {
     ["the settlement attempted", { retryable: true, phase: "settle", settlementAttempted: true }, 409],
     ["another phase", { retryable: true, phase: "verify", settlementAttempted: false }, 502],
     ["no retry", { retryable: false, phase: "settle", settlementAttempted: false }, 502],
+    ["nothing it can read (an HTML error page)", undefined, 502],
   ])("keeps the claim when a settle error names %s, so no second payment settles the invoice", async (_, body, status) => {
     const { facilitator } = stub({ settle: async () => Promise.reject(new FacilitatorHttpError(503, body, new Headers())) });
     const { store, claims } = sharedStore(true);
@@ -587,15 +625,58 @@ describe("settlement result", () => {
     expect(claims.size).toBe(1);
   });
 
-  it("answers a refused settlement with a 402 offering the same invoice again", async () => {
-    const { facilitator } = stub({ settle: async () => ({ success: false, errorReason: "insufficient_funds" }) });
+  it.each([
+    [{ success: false, errorReason: "insufficient_funds" } as const, "settle_failed:insufficient_funds"],
+    [{ success: false } as const, "settle_failed:"],
+  ])("answers a refused settlement %j with a 402 offering the same invoice again", async (refusal, error) => {
+    const { facilitator } = stub({ settle: async () => refusal });
     const app = new Hono<Env>();
     app.use("/r", gateFor(facilitator));
     app.get("/r", (c) => c.text("ok"));
     const header = await pay(app, "/r");
     const res = await app.request("/r", { headers: { [SIG]: header } });
     const body = (await res.json()) as { error: string; accepts: PaymentRequirements[] };
-    expect([res.status, body.error, body.accepts[0]!.extra!.invoiceId]).toEqual([402, "settle_failed:insufficient_funds", JSON.parse(atob(header)).payload.invoiceId]);
+    expect([res.status, body.error, body.accepts[0]!.extra!.invoiceId]).toEqual([402, error, JSON.parse(atob(header)).payload.invoiceId]);
+  });
+
+  it("sends an HTTP facilitator its headers and the payment on every call", async () => {
+    const sent: unknown[] = [];
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation((async (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname;
+      sent.push({ path, authorization: new Headers(init.headers).get("Authorization"), body: JSON.parse(String(init.body)) });
+      if (path === "/verifiable-intent/requirements") return Response.json({ x402Secure: {} });
+      return Response.json(path === "/verify" ? { isValid: true, extensions: { x402Secure: { decisionToken: "T" } } } : { success: true, transaction: "TX" });
+    }) as unknown as typeof globalThis.fetch);
+    onTestFinished(() => fetch.mockRestore());
+    const app = new Hono<Env>();
+    app.use("/r", requirePayment({ price: "1", payToAddress: "rPay", network: NET, facilitatorUrl: "https://f.example", facilitatorHeaders: { Authorization: "Bearer k" }, x402SecurePolicyId: "p", invoiceIdFactory: () => "INV" }));
+    app.get("/r", (c) => c.text("ok"));
+    const res = await app.request("/r", { headers: { [SIG]: await pay(app, "/r", { x402Secure: {} }) } });
+    expect(res.status).toBe(200);
+    const row = { scheme: "exact", network: NET, amount: "1", asset: "XRP", payTo: "rPay", maxTimeoutSeconds: 600, extra: { invoiceId: "INV" } };
+    const paymentPayload = { x402Version: 2, accepted: row, payload: { invoiceId: "INV" }, extensions: { x402Secure: {} } };
+    expect(sent).toEqual([
+      {
+        path: "/verifiable-intent/requirements",
+        authorization: "Bearer k",
+        body: { resource: { url: "http://localhost/r", description: "", mimeType: "application/json" }, paymentRequirements: [row], merchant: {}, requestedPolicyId: "p" },
+      },
+      { path: "/verify", authorization: "Bearer k", body: { paymentPayload, paymentRequirements: row } },
+      { path: "/settle", authorization: "Bearer k", body: { paymentPayload, paymentRequirements: row, extensions: { x402Secure: { decisionToken: "T" } } } },
+    ]);
+  });
+
+  it("hands an HTTP facilitator's settlement to the handler in c.get(\"x402\") and to the client in PAYMENT-RESPONSE", async () => {
+    const settlement = { success: true, transaction: "TX", network: NET, payer: "rPayer", extensions: { receipt: "R" } };
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation((async (url: string) => Response.json(url.endsWith("/verify") ? { isValid: true } : settlement)) as unknown as typeof globalThis.fetch);
+    onTestFinished(() => fetch.mockRestore());
+    const app = new Hono<Env>();
+    app.use("/r", requirePayment({ price: "1", payToAddress: "rPay", network: NET, facilitatorUrl: "https://f.example", invoiceIdFactory: () => "INV" }));
+    app.get("/r", (c) => c.json(c.get("x402")));
+    const res = await app.request("/r", { headers: { [SIG]: await pay(app, "/r") } });
+    const paymentRequirements = { scheme: "exact", network: NET, amount: "1", asset: "XRP", payTo: "rPay", maxTimeoutSeconds: 600, extra: { invoiceId: "INV" } };
+    expect(await res.json()).toEqual({ invoiceId: "INV", paymentRequirements, settlement, payer: "rPayer" });
+    expect(JSON.parse(atob(res.headers.get("PAYMENT-RESPONSE")!))).toEqual(settlement);
   });
 
   it("matches the accepted option by issuer, not by asset alone", async () => {
@@ -730,6 +811,12 @@ describe("caching headers", () => {
     app.get("/json", (c) => c.json({ ok: 1 }));
     app.get("/raw", () => new Response("raw", { headers: { "Cache-Control": "public, max-age=60", Vary: "Accept-Encoding" } }));
     app.get("/redirect", () => Response.redirect("https://example.com/", 302));
+    // workerd's fetch() answers with immutable headers; bun does not enforce that guard, so this Response does.
+    app.get("/fetched", () => {
+      const res = new Response("raw", { headers: { "Cache-Control": "public, max-age=60", Vary: "Accept-Encoding" } });
+      for (const method of ["set", "append", "delete"]) Object.defineProperty(res.headers, method, { value: () => { throw new TypeError("immutable headers"); } });
+      return res;
+    });
     return app;
   }
 
@@ -745,6 +832,7 @@ describe("caching headers", () => {
     ["/json", 200, "payment-signature"],
     ["/raw", 200, "accept-encoding, payment-signature"],
     ["/redirect", 302, "payment-signature"],
+    ["/fetched", 200, "accept-encoding, payment-signature"],
   ])("marks the paid answer of %s no-store and Vary: PAYMENT-SIGNATURE, keeping its own Vary", async (path, status, varies) => {
     const app = cachingApp();
     const res = await app.request(path, { headers: { [SIG]: await pay(app, path) } });

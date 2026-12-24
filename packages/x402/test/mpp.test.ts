@@ -37,7 +37,7 @@ function setup(html = false, requiresAuth = false) {
   app.use("/raw", gate);
   app.get("/raw", () => (handled++, new Response("paid", { headers: { "Cache-Control": "public, max-age=600" } })));
   const counts = () => ({ handled, intents: intents.length, ...x402 });
-  return { app, intents, counts };
+  return { app, gate, intents, counts };
 }
 
 /** A card buyer: mppx's client answers the 402 with an SPT and retries. */
@@ -66,8 +66,19 @@ describe("MPP beside x402", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ data: "paid" });
     expect(res.headers.get("Payment-Receipt")).toBeTruthy();
+    expect(res.headers.get("PAYMENT-RESPONSE")).toBeNull();
     expect(intents).toMatchObject([{ amount: 100, currency: "usd", shared_payment_granted_token: "spt_test" }]);
     expect(counts()).toEqual({ handled: 1, intents: 1, verify: 0, settle: 0 });
+  });
+
+  it("charges a card once when the same gate is mounted twice on a route", async () => {
+    const { gate, counts } = setup();
+    const app = new Hono<Env>();
+    app.use("*", gate);
+    app.use("/r", gate);
+    app.get("/r", (c) => c.json({ data: "paid" }));
+    const res = await cardBuyer(app)("http://shop.test/r");
+    expect([res.status, counts().intents]).toEqual([200, 1]);
   });
 
   it("a handler's own Response asking for public caching still comes out no-store, varying on both payment headers", async () => {
@@ -178,6 +189,7 @@ describe("MPP beside x402", () => {
     const { app, counts } = setup(false, requiresAuth);
     const res = await app.request("http://shop.test/r", { headers: { [header]: "Payment eyJmb3JnZWQiOnRydWV9" } });
     expect(res.status).toBe(402);
+    expect(res.headers.get("PAYMENT-REQUIRED")).toBeNull();
     expect(res.headers.get("Payment-Receipt")).toBeNull();
     expect(counts()).toEqual({ handled: 0, intents: 0, verify: 0, settle: 0 });
   });

@@ -14,8 +14,13 @@ it.each([
   expect(compareDecimal(a, b)).toBe(order);
 });
 
-it.each(["XRP", "xrp"])("parseCurrency refuses %s as an issued currency's code", (code) => {
-  expect(() => parseCurrency(JSON.stringify({ currency: code, issuer: ADDRESS }))).toThrow("not an XRPL currency");
+it.each([
+  ["XRP as an issued currency's code", { currency: "XRP", issuer: ADDRESS }],
+  ["xrp as an issued currency's code", { currency: "xrp", issuer: ADDRESS }],
+  // Another implementation may read it as the MPT: the two sides would mean different assets.
+  ["an issued currency and an MPT at once", { currency: "USD", issuer: ADDRESS, mpt_issuance_id: "0".repeat(48) }],
+])("parseCurrency refuses %s", (_, currency) => {
+  expect(() => parseCurrency(JSON.stringify(currency))).toThrow("not an XRPL currency");
 });
 
 it.each([
