@@ -239,6 +239,17 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     expect(ledger.state.get(recipient)!.balance).toBe(50n * XRP);
   });
 
+  it("fails the payment when the node refuses the submit request, and takes the same credential afterwards", async () => {
+    const { ledger, http } = node();
+    const { shop } = ourShop(http);
+    const credential = await answer(shop, http, keep);
+    ledger.load.refused = "invalidTransaction";
+    const res = await paidWith(shop, credential);
+    expect(res.status).toBe(402);
+    expect((await problem(res)).detail).toContain("the node refused the blob");
+    expect((await paidWith(shop, credential)).status).toBe(200);
+  });
+
   it("settles a blob the payer had already submitted itself (tefALREADY) instead of having it pay again", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);

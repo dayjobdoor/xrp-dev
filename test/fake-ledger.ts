@@ -38,10 +38,11 @@ export const createLedger = (accounts: Record<string, Partial<Account> & { balan
   /** When set, the next lookups of these hashes answer `txnNotFound` (a node that has not seen them yet). */
   const unseen = new Map<string, number>();
   /** The next this many `tx` lookups answer `tooBusy`; `provisional` replaces the next `submit`'s answer (still applied);
-   * `rejected` is the next `submit`'s answer, with nothing applied (a `tem`); `apiVersion` is what a request without
+   * `rejected` is the next `submit`'s answer, with nothing applied (a `tem`); `refused` is the RPC error the next `submit`
+   * gets instead of an answer, with nothing applied; `apiVersion` is what a request without
    * `api_version` gets; `autoClose` closes a ledger on every `ledger` request; `halted` is a network that has validated
    * nothing for two minutes, when rippled refuses what needs the open ledger. */
-  const load: { busy: number; provisional?: string; rejected?: string; apiVersion: 1 | 2; networkId?: number; autoClose?: boolean; halted?: boolean } = { busy: 0, apiVersion: 1, networkId: 1 };
+  const load: { busy: number; provisional?: string; rejected?: string; refused?: string; apiVersion: 1 | 2; networkId?: number; autoClose?: boolean; halted?: boolean } = { busy: 0, apiVersion: 1, networkId: 1 };
 
   const error = (error: string, error_message: string) => ({ error, error_message });
 
@@ -134,6 +135,11 @@ export const createLedger = (accounts: Record<string, Partial<Account> & { balan
           return error("invalidTransaction", "fails local checks: Invalid serialized transaction.");
         }
         submitted.push(tx);
+        if (load.refused !== undefined) {
+          const refused = load.refused;
+          load.refused = undefined;
+          return error(refused, "refused by the node");
+        }
         if (!verifyTransaction(String(p.tx_blob))) return error("invalidTransaction", "fails local checks: Invalid signature.");
         const hash = hashTransaction(String(p.tx_blob));
         // A key that is not the account's (its master key: regular keys are not modelled) applies nothing. Multisigned blobs carry no key.
