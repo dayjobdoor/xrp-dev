@@ -100,9 +100,26 @@ describe("MPP beside x402", () => {
     expect(res.headers.get("Cache-Control")).toBe("no-store");
   });
 
-  it("a failed after-handler settlement answers mppx's 402 without the unpaid handler's headers", async () => {
+  it("keeps mppx's receipt when the handler sets a header of the same name", async () => {
     const facilitator: Facilitator = { verify: async () => ({ isValid: true }), settle: async () => ({ success: true, transaction: "TX" }) };
-    const challenge = new Response("pay again", { status: 402, headers: { "WWW-Authenticate": 'Payment id="c"' } });
+    // As mppx's respondReceipt does: the handler's headers, then the receipt.
+    const withReceipt = (handled?: Response) => {
+      if (!handled) throw new Error("withReceipt() requires a response argument");
+      const headers = new Headers(handled.headers);
+      headers.set("Payment-Receipt", "mppx's");
+      return new Response(handled.body, { headers });
+    };
+    const app = new Hono<Env>();
+    app.use("/r", requirePayment({ price: "1", payToAddress: "rPay", network: "xrpl:1", facilitator, mpp: async () => ({ status: 200, withReceipt }) }));
+    app.get("/r", (c) => c.text("paid", 200, { "Payment-Receipt": "the handler's", "X-Handler": "kept" }));
+    const res = await app.request("http://shop.test/r", { headers: { Authorization: "Payment credential" } });
+    expect([res.headers.get("Payment-Receipt"), res.headers.get("X-Handler")]).toEqual(["mppx's", "kept"]);
+  });
+
+  // 500: mppx could not learn whether the charge went through.
+  it.each([402, 500])("a failed after-handler settlement answers mppx's %i without the unpaid handler's headers", async (status) => {
+    const facilitator: Facilitator = { verify: async () => ({ isValid: true }), settle: async () => ({ success: true, transaction: "TX" }) };
+    const challenge = new Response("pay again", { status, headers: { "WWW-Authenticate": 'Payment id="c"' } });
     const mpp = async () => ({
       status: 200,
       withReceipt: (handled?: Response) => {
@@ -118,7 +135,7 @@ describe("MPP beside x402", () => {
       return c.text("handled");
     });
     const res = await app.request("http://shop.test/r", { headers: { Authorization: "Payment credential" } });
-    expect(res.status).toBe(402);
+    expect(res.status).toBe(status);
     expect(res.headers.get("Set-Cookie")).toBeNull();
     expect(res.headers.get("WWW-Authenticate")).toBe('Payment id="c"');
   });

@@ -640,9 +640,9 @@ async function serveMpp<E extends GateEnv>(c: Context<E>, next: () => Promise<vo
   await next();
   if (!c.finalized) return;
   const receipted = await result.withReceipt(c.res);
-  // Hono's setter copies the old response's headers onto the new one: an unpaid handler's Set-Cookie would ride on
-  // mppx's 402, and its WWW-Authenticate would replace the challenge.
-  if (receipted.status === 402) c.res = undefined;
+  // Hono's setter copies the old response's headers onto the new one: an unpaid handler's Set-Cookie would ride on mppx's
+  // 402 or 500, and its own Payment-Receipt would replace mppx's. A receipted response already has the handler's headers.
+  c.res = undefined;
   c.res = receipted;
   finalizeHeaders(c, [HEADER_PAYMENT_SIGNATURE, "Authorization"]);
 }
