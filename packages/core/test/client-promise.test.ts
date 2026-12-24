@@ -181,7 +181,7 @@ describe("submitAndWait", () => {
   it("any other error from the node is not mistaken for 'not found yet': it is retried, and named when the deadline comes", async () => {
     const boom = new ClientError({ reason: "rippled_error", message: "tx: Internal error" });
     const { client, calls } = node({ submit: { engine_result: "tesSUCCESS", engine_result_message: "ok" }, ledger: { ledger_index: 1 }, tx: boom });
-    const e = (await submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 60 }).then(() => undefined, (x: unknown) => x)) as ClientError;
+    const e = (await within(60, () => submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 60 }))) as ClientError;
     expect(e.reason).toBe("timeout");
     expect(e.cause).toBe(boom);
     expect(calls.filter((c) => c === "tx").length).toBeGreaterThan(1);
