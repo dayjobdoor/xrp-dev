@@ -2,7 +2,8 @@
 // sequences, a submitted transaction is validated by the next `tx` lookup (which closes the ledger it is in), and answers come in
 // API version 1 (fields on the result) or 2 (`tx_json`, `DeliverMax`), as the request asks. Web Standard only, so the
 // workerd runner (packages/mpp/test/portability) bundles it too; `jsonRpc` is the HTTP face, `answer` serves a WebSocket.
-import { decode, hashTransaction, verifyTransaction } from "xrp-dev/codec";
+// `account_info` and the ticket `ledger_entry` at a numeric `ledger_index` answer for that ledger, as rippled's history does.
+import { decode, hashTransaction, signerMatchesAccount, verifyTransaction } from "xrp-dev/codec";
 
 type Tx = Record<string, unknown>;
 interface Account {
@@ -10,6 +11,8 @@ interface Account {
   sequence: number;
   flags?: number;
   transferRate?: number;
+  /** Ticket sequences the account holds, as if a TicketCreate set them aside before the test. */
+  tickets?: number[];
 }
 interface Record_ {
   tx: Tx;
@@ -23,6 +26,10 @@ const RESERVE = 1_000_000n;
 export const createLedger = (accounts: Record<string, Partial<Account> & { balance: bigint }>) => {
   const state = new Map<string, Account>(Object.entries(accounts).map(([address, a]) => [address, { sequence: 1, ...a }]));
   const txs = new Map<string, Record_>();
+  /** Each account's next Sequence from a ledger on, so a lookup at an older ledger does not see a later spend. */
+  const sequences = new Map<string, [ledger: number, next: number][]>([...state].map(([address, a]) => [address, [[-Infinity, a.sequence]]]));
+  /** The ledger each `account:ticket` was spent in. */
+  const spentTickets = new Map<string, number>();
   /** MPT issuances by id, as `ledger_entry` answers them. */
   const issuances = new Map<string, { Issuer: string; TransferFee?: number }>();
   /** Every blob `submit` received, in order, applied or not. */
@@ -42,11 +49,22 @@ export const createLedger = (accounts: Record<string, Partial<Account> & { balan
     const from = state.get(String(tx.Account));
     if (!from) return "terNO_ACCOUNT";
     if (txs.has(hash)) return "tefALREADY";
-    if (typeof tx.Sequence !== "number" || tx.Sequence < from.sequence) return "tefPAST_SEQ";
-    if (tx.Sequence > from.sequence) return "terPRE_SEQ";
+    const ticket = tx.TicketSequence;
+    if (typeof ticket === "number") {
+      if (!from.tickets?.includes(ticket)) return ticket < from.sequence ? "tefNO_TICKET" : "terPRE_TICKET";
+    } else {
+      if (typeof tx.Sequence !== "number" || tx.Sequence < from.sequence) return "tefPAST_SEQ";
+      if (tx.Sequence > from.sequence) return "terPRE_SEQ";
+    }
     if (typeof tx.LastLedgerSequence === "number" && tx.LastLedgerSequence <= validated) return "tefMAX_LEDGER";
     const fee = BigInt(String(tx.Fee));
-    from.sequence += 1;
+    if (typeof ticket === "number") {
+      from.tickets = from.tickets!.filter((t) => t !== ticket);
+      spentTickets.set(`${String(tx.Account)}:${ticket}`, validated + 1);
+    } else {
+      from.sequence += 1;
+      sequences.get(String(tx.Account))!.push([validated + 1, from.sequence]);
+    }
     from.balance -= fee;
     let result = "tesSUCCESS";
     const amount = tx.Amount;
@@ -92,10 +110,17 @@ export const createLedger = (accounts: Record<string, Partial<Account> & { balan
       case "account_info": {
         const a = state.get(String(p.account));
         if (!a) return error("actNotFound", "Account not found.");
-        const data = { Account: p.account, Balance: String(a.balance), Sequence: a.sequence, Flags: a.flags ?? 0, OwnerCount: 0, ...(a.transferRate ? { TransferRate: a.transferRate } : {}) };
+        const sequence = typeof p.ledger_index === "number" ? (sequences.get(String(p.account))!.filter(([at]) => at <= Number(p.ledger_index)).pop()?.[1] ?? a.sequence) : a.sequence;
+        const data = { Account: p.account, Balance: String(a.balance), Sequence: sequence, Flags: a.flags ?? 0, OwnerCount: 0, ...(a.transferRate ? { TransferRate: a.transferRate } : {}) };
         return { account_data: data, ledger_current_index: validated + 1, validated: false };
       }
       case "ledger_entry": {
+        if (typeof p.ticket === "object" && p.ticket !== null) {
+          const { account, ticket_seq } = p.ticket as { account?: unknown; ticket_seq?: unknown };
+          const at = typeof p.ledger_index === "number" ? p.ledger_index : Infinity;
+          const held = state.get(String(account))?.tickets?.includes(Number(ticket_seq)) || (spentTickets.get(`${String(account)}:${String(ticket_seq)}`) ?? -Infinity) > at;
+          return held ? { node: { LedgerEntryType: "Ticket", Account: account, TicketSequence: ticket_seq }, validated: true } : error("entryNotFound", "Entry not found.");
+        }
         const issuance = typeof p.mpt_issuance === "string" ? issuances.get(p.mpt_issuance) : undefined;
         return issuance ? { node: { LedgerEntryType: "MPTokenIssuance", ...issuance }, validated: true } : error("entryNotFound", "Entry not found.");
       }
@@ -111,9 +136,11 @@ export const createLedger = (accounts: Record<string, Partial<Account> & { balan
         submitted.push(tx);
         if (!verifyTransaction(String(p.tx_blob))) return error("invalidTransaction", "fails local checks: Invalid signature.");
         const hash = hashTransaction(String(p.tx_blob));
-        if (load.rejected !== undefined) {
-          const engine_result = load.rejected;
-          load.rejected = undefined;
+        // A key that is not the account's (its master key: regular keys are not modelled) applies nothing. Multisigned blobs carry no key.
+        const badAuth = tx.SigningPubKey !== "" && !signerMatchesAccount(String(p.tx_blob));
+        if (load.rejected !== undefined || badAuth) {
+          const engine_result = badAuth ? "tefBAD_AUTH" : load.rejected!;
+          if (!badAuth) load.rejected = undefined;
           return { engine_result, engine_result_message: engine_result, tx_blob: p.tx_blob, tx_json: { ...tx, hash }, accepted: false, applied: false };
         }
         const applied = apply(tx, hash);

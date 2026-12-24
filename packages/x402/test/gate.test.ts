@@ -102,11 +102,13 @@ describe("requirePayment", () => {
     expect({ produced, ...calls }).toEqual({ produced: 0, verify: 0, settle: 0 });
   });
 
-  it("with a secure policy, settles only when verify returned a decisionToken", async () => {
+  it("with a secure policy, settles only when verify returned a decisionToken, and hands that token to settle", async () => {
     let token: string | undefined;
-    const { facilitator, calls } = stub({
+    const settledWith: unknown[] = [];
+    const { facilitator } = stub({
       createX402SecureRequirements: async () => ({ x402Secure: { policy: "p" } }),
       verify: async () => ({ isValid: true, ...(token ? { extensions: { x402Secure: { decisionToken: token } } } : {}) }),
+      settle: async ({ extensions }) => (settledWith.push(extensions), { success: true, transaction: "TX" }),
     });
     const app = new Hono<Env>();
     app.use("/r", requirePayment({ price: "1", network: NET, payToAddress: "rPay", facilitator, x402SecurePolicyId: "p" }));
@@ -115,11 +117,11 @@ describe("requirePayment", () => {
     const refused = await app.request("/r", { headers: { "PAYMENT-SIGNATURE": header } });
     expect(refused.status).toBe(402);
     expect(((await refused.json()) as { error: string }).error).toBe("x402_secure_decision_token_missing");
-    expect(calls.settle).toBe(0);
+    expect(settledWith).toEqual([]);
     token = "T";
     const paid = await app.request("/r", { headers: { "PAYMENT-SIGNATURE": header } });
     expect(paid.status).toBe(200);
-    expect(calls.settle).toBe(1);
+    expect(settledWith).toEqual([{ x402Secure: { decisionToken: "T" } }]);
   });
 
   type Gate = ReturnType<typeof gateFor>;
@@ -159,6 +161,16 @@ describe("requirePayment", () => {
     expect((await app.request("/r", { headers: { "PAYMENT-SIGNATURE": second } })).status).toBe(200);
     const res = await app.request("/r", { headers: { "PAYMENT-SIGNATURE": first } });
     expect(((await res.json()) as { error: string }).error).toBe("unknown_invoice_id");
+  });
+
+  it("the default store forgets an invoice once invoiceTtlSeconds has passed", async () => {
+    const { facilitator, calls } = stub();
+    const app = new Hono<Env>();
+    app.use("/r", gateFor(facilitator, { invoiceTtlSeconds: 0 }));
+    app.get("/r", (c) => c.text("ok"));
+    const res = await app.request("/r", { headers: { [SIG]: await pay(app, "/r") } });
+    expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([400, "unknown_invoice_id"]);
+    expect(calls).toEqual({ verify: 0, settle: 0 });
   });
 
   it("throws instead of answering an unpayable 402 when invoiceIdFactory returns an empty id", async () => {
@@ -454,17 +466,28 @@ describe("settlement result", () => {
     }
   });
 
-  it("answers 503 with Retry-After for a settle the facilitator did not attempt, and releases the claim", async () => {
-    const refusal = new FacilitatorHttpError(503, { retryable: true, phase: "settle", settlementAttempted: false, reason: "busy" }, new Headers({ "Retry-After": "7" }));
-    const { facilitator } = stub({ settle: async () => Promise.reject(refusal) });
+  it.each(["verify", "settle"] as const)("answers 503 with Retry-After for a %s the facilitator did not attempt, and releases the claim", async (phase) => {
+    const refusal = new FacilitatorHttpError(503, { retryable: true, phase, settlementAttempted: false, reason: "busy" }, new Headers({ "Retry-After": "7" }));
+    const { facilitator } = stub({ [phase]: async () => Promise.reject(refusal) });
     const { store, claims } = sharedStore(true);
     const app = new Hono<Env>();
     app.use("/r", gateFor(facilitator, { invoiceStore: store }));
     app.get("/r", (c) => c.text("ok"));
     const res = await app.request("/r", { headers: { [SIG]: await pay(app, "/r") } });
     expect([res.status, res.headers.get("Retry-After")]).toEqual([503, "7"]);
-    expect(await res.json()).toMatchObject({ phase: "settle", retryable: true, settlementAttempted: false });
+    expect(await res.json()).toMatchObject({ phase, retryable: true, settlementAttempted: false });
     expect(claims.size).toBe(0);
+  });
+
+  it("answers a refused settlement with a 402 offering the same invoice again", async () => {
+    const { facilitator } = stub({ settle: async () => ({ success: false, errorReason: "insufficient_funds" }) });
+    const app = new Hono<Env>();
+    app.use("/r", gateFor(facilitator));
+    app.get("/r", (c) => c.text("ok"));
+    const header = await pay(app, "/r");
+    const res = await app.request("/r", { headers: { [SIG]: header } });
+    const body = (await res.json()) as { error: string; accepts: PaymentRequirements[] };
+    expect([res.status, body.error, body.accepts[0]!.extra!.invoiceId]).toEqual([402, "settle_failed:insufficient_funds", JSON.parse(atob(header)).payload.invoiceId]);
   });
 
   it("matches the accepted option by issuer, not by asset alone", async () => {
@@ -557,8 +580,9 @@ describe("claim", () => {
 
 describe("unknown settlement outcome", () => {
   it.each([
-    ["a success without a transaction", { success: true, transaction: "" }],
-    ["a submit that timed out", { success: false, errorReason: "submit_failed:timeout" }],
+    ["a success without a transaction", async () => ({ success: true, transaction: "" })],
+    ["a submit that timed out", async () => ({ success: false, errorReason: "submit_failed:timeout" })],
+    ["a facilitator error naming the settlement attempted", () => Promise.reject(new FacilitatorHttpError(500, { settlementAttempted: true }, new Headers()))],
   ])("after %s, keeps the invoice claimed for its whole lifetime, so a second signed payment cannot settle it", async (_, settlement) => {
     let nowMs = 0;
     const rows = new Map<string, { reqs: PaymentRequirements[]; until: number }>();
@@ -575,7 +599,7 @@ describe("unknown settlement outcome", () => {
       release: (id) => void claims.delete(id),
     };
     let settles = 0;
-    const { facilitator } = stub({ settle: async () => (settles++, settlement as never) });
+    const { facilitator } = stub({ settle: () => (settles++, settlement() as never) });
     const app = new Hono<Env>();
     app.use("/r", gateFor(facilitator, { invoiceStore: store, invoiceTtlSeconds: 900 }));
     app.get("/r", (c) => c.text("ok"));

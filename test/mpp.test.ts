@@ -8,7 +8,8 @@ import { Challenge, Credential, Receipt } from "mppx";
 import { Fetch } from "mppx/client";
 import { Mppx, Store } from "mppx/server";
 import { autofill, createRpcClient } from "xrp-dev/client";
-import { decode, encode, hashTransaction } from "xrp-dev/codec";
+import { decode, encode, encodeForSigning, hashTransaction } from "xrp-dev/codec";
+import { bytesToHex, secp256k1, sha512Half } from "xrp-dev/crypto";
 import { charge as clientCharge, PaymentPendingError, type ChargeParameters as ClientParameters } from "xrp-dev/mpp/client";
 import { charge as serverCharge, didFor, invoiceIdFor, type ChargeParameters as ServerParameters } from "xrp-dev/mpp/server";
 import { entropyToSeed, Wallet } from "xrp-dev/wallet";
@@ -133,7 +134,7 @@ const hashCredential = async (shop: Shop, ledger: FakeLedger, payment: (challeng
 };
 
 /** A challenge from `shop`, answered with a Payment the test shapes, signed by `signer`. */
-const answer = async (shop: Shop, http: string, shape: (tx: Record<string, unknown>, challenge: Challenge.Challenge) => void, signer = payer, filled: (tx: Record<string, unknown>) => Record<string, unknown> = (tx) => tx) => {
+const answer = async (shop: Shop, http: string, shape: (tx: Record<string, unknown>, challenge: Challenge.Challenge) => void, signer: Pick<Wallet, "address" | "sign"> = payer, filled: (tx: Record<string, unknown>) => Record<string, unknown> = (tx) => tx) => {
   const challenge = Challenge.fromResponse(await shop(new Request(URL_)));
   const tx: Record<string, unknown> = { TransactionType: "Payment", Account: signer.address, Destination: recipient, Amount: "1000000", InvoiceID: invoiceIdFor(challenge.id) };
   shape(tx, challenge);
@@ -221,11 +222,29 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     expect(ledger.state.get(recipient)!.balance).toBe(51n * XRP);
   });
 
-  it("fails a blob past its LastLedgerSequence once the payer's Sequence is still unused", async () => {
+  /** Signs for the payer's account with a key that is not the account's. */
+  const foreignKey = new Uint8Array(32).fill(5);
+  const foreignSigner = {
+    address: payer.address,
+    sign: (tx: Record<string, unknown>) => {
+      const unsigned = { ...tx, SigningPubKey: bytesToHex(secp256k1.getPublicKey(foreignKey)) };
+      return { tx_blob: encode({ ...unsigned, TxnSignature: bytesToHex(secp256k1.sign(sha512Half(encodeForSigning(unsigned)), foreignKey)) }), hash: "" };
+    },
+  };
+  it.each([
+    // The node holds it (terPRE_SEQ) and never applies it.
+    ["a Sequence ahead of the account's", () => {}, payer, (tx: Record<string, unknown>) => ({ ...tx, Sequence: 5 })],
+    // The node drops it; the Ticket stays unused.
+    ["an unused Ticket", (ledger: FakeLedger) => void ((ledger.state.get(payer.address)!.tickets = [7]), (ledger.load.rejected = "telINSUF_FEE_P")), payer, (tx: Record<string, unknown>) => ({ ...tx, Sequence: 0, TicketSequence: 7 })],
+    // Spent in the open ledger only: the validated ledger past LastLedgerSequence still has it unused.
+    ["a Sequence spent only in the open ledger", (ledger: FakeLedger) => void ((ledger.state.get(payer.address)!.sequence += 1), (ledger.load.rejected = "telINSUF_FEE_P")), payer, (tx: Record<string, unknown>) => tx],
+    ["a key that is not the account's (tefBAD_AUTH)", () => {}, foreignSigner, (tx: Record<string, unknown>) => tx],
+  ])("fails a blob past its LastLedgerSequence with %s", async (_, setUp, signer, filled) => {
     const { http, ledger } = node();
-    const { shop } = ourShop(http);
-    // A Sequence ahead of the account's: the node holds it (terPRE_SEQ) and never applies it.
-    const credential = await answer(shop, http, keep, payer, (tx) => ({ ...tx, Sequence: 5 }));
+    // Under the test's own timeout: a server that took the blob for spent would wait for it this long.
+    const { shop } = ourShop(http, { pollTimeout: 30_000 });
+    const credential = await answer(shop, http, keep, signer, filled);
+    setUp(ledger);
     ledger.load.autoClose = true;
     expect((await problem(await paidWith(shop, credential))).detail).toContain("passed the transaction's LastLedgerSequence");
   });
@@ -437,14 +456,20 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     expect((await paidWith(shop, credential)).status).toBe(200);
   });
 
-  it("refuses a challenge issued for a cheaper route when broadcast is called directly", async () => {
+  it.each([
+    ["a dearer one", { amount: "1000000" }, "[AMOUNT_MISMATCH]"],
+    ["one paying another recipient", { amount: "1", recipient: stranger.address }, "recipient is not this route's"],
+    ["one charging another currency", { amount: "1", currency: JSON.stringify({ currency: "USD", issuer }) }, "currency is not this route's"],
+    ["one asking for a DestinationTag", { amount: "1", methodDetails: { destinationTag: 7 } }, "destinationTag is not this route's"],
+    ["one asking for a SourceTag", { amount: "1", methodDetails: { sourceTag: 7 } }, "sourceTag is not this route's"],
+  ])("refuses a challenge issued for a cheaper route when broadcast is called directly for %s", async (_, route, reason) => {
     const { ledger, http } = node();
     const cheap = ourShop(http, {}, "1");
     const credential = Credential.deserialize(await answer(cheap.shop, http, (tx) => (tx.Amount = "1")));
     // Called the way a script would, outside mppx's HTTP flow and its types: that is the path this check guards. The
     // same credential validated for the cheaper route first must not carry that answer over.
     await cheap.method.validate!({ credential: credential as never, request: { amount: "1" } as never });
-    await expect(cheap.method.broadcast!({ credential: credential as never, request: { amount: "1000000" } as never })).rejects.toThrow("[AMOUNT_MISMATCH]");
+    await expect(cheap.method.broadcast!({ credential: credential as never, request: route as never })).rejects.toThrow(reason);
     expect(ledger.submitted).toHaveLength(0);
   });
 
@@ -457,6 +482,16 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     await method.validate!(context);
     setSystemTime(expires + 1);
     await expect(method.broadcast!(context)).rejects.toThrow("expired");
+  });
+
+  it("waits until the payment is buried under minLedgerConfirmations validated ledgers", async () => {
+    const { ledger, http } = node();
+    const { shop } = ourShop(http, { minLedgerConfirmations: 3, pollTimeout: 30 });
+    const credential = await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 }));
+    expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
+    ledger.load.autoClose = true;
+    freezeClock();
+    expect((await paidWith(shop, credential)).status).toBe(200);
   });
 
   it("reports a ledger failure in the draft's words, never the raw result", async () => {
@@ -681,6 +716,18 @@ describe("this client", () => {
     const { ledger, http } = node();
     expect((await ourBuyer(ourShop(http, {}, "1000000", expiringIn(ms)).shop, { rpcUrl: http, mode })(URL_)).status).toBe(200);
     expect(ledger.state.get(recipient)!.balance).toBe(51n * XRP);
+  });
+
+  it("carries the challenge's DestinationTag and SourceTag into the payment", async () => {
+    const { ledger, http } = node();
+    expect((await ourBuyer(ourShop(http, {}, "1000000", undefined, { destinationTag: 7, sourceTag: 9 }).shop, { rpcUrl: http })(URL_)).status).toBe(200);
+    expect(ledger.submitted[0]).toMatchObject({ DestinationTag: 7, SourceTag: 9 });
+  });
+
+  it("does not present a push payment the ledger did not apply", async () => {
+    const { ledger, http } = node({ [payer.address]: { balance: XRP + XRP / 2n } });
+    await expect(ourBuyer(ourShop(http).shop, { rpcUrl: http, mode: "push" })(URL_)).rejects.toThrow("failed on the ledger");
+    expect(ledger.submitted).toHaveLength(1);
   });
 
   it("pays an MPT challenge with the MPT amount", async () => {
