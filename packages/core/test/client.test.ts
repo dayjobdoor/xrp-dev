@@ -59,19 +59,21 @@ describe("rpc client", () => {
 
   it("timeout starts when the effect runs, and interruption aborts the fetch", async () => {
     const signals: AbortSignal[] = [];
-    const f = ((_u: string, init: RequestInit) => (signals.push(init.signal!), Promise.resolve(json({ result: { status: "success" } })))) as unknown as typeof globalThis.fetch;
+    const abortedWhenFetched: boolean[] = [];
+    const f = ((_u: string, init: RequestInit) => (abortedWhenFetched.push(init.signal!.aborted), Promise.resolve(json({ result: { status: "success" } })))) as unknown as typeof globalThis.fetch;
     const c = createRpcClient({ url: "http://x/", fetch: f, timeoutMs: 40 });
     const eff = c.request("m");
     // A 40 ms signal made with `eff` fires before this longer one made after it.
     await new Promise((r) => AbortSignal.timeout(50).addEventListener("abort", r));
-    expect(await Effect.runPromise(eff)).toEqual({ status: "success" });
-    expect(signals[0]!.aborted).toBe(false);
+    // Not the outcome: on a busy machine the request's own 40 ms may pass before its answer is read.
+    await Effect.runPromiseExit(eff);
+    expect(abortedWhenFetched).toEqual([false]);
 
     const hang = ((_u: string, init: RequestInit) => new Promise((_, rej) => init.signal!.addEventListener("abort", () => rej(new Error("x"))))) as unknown as typeof globalThis.fetch;
     const fiber = Effect.runFork(createRpcClient({ url: "http://x/", fetch: (u, i) => ((signals.push(i!.signal!), hang(u as string, i!))) as never, timeoutMs: 5000 }).request("m"));
     await tick();
     await Effect.runPromise(Fiber.interrupt(fiber));
-    expect(signals[1]!.aborted).toBe(true);
+    expect(signals[0]!.aborted).toBe(true);
   });
 
   it("never follows a redirect with a signed request", async () => {

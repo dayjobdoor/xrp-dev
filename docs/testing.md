@@ -83,7 +83,7 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | W-A02 | X-address round trip | the fixed vectors; with and without tag, both networks; differential against ripple-address-codec |
 | W-A03 | invalid addresses are rejected | wrong length, characters outside the alphabet, checksum mismatch, a seed given as an address |
 | W-K01 | serialization matches xrpl.js byte for byte | every transaction and ledger entry of `codec-fixtures.json`: encode and decode round trip |
-| W-K02 | random transactions match | fast-check generators against ripple-binary-codec, 3000 runs |
+| W-K02 | random transactions match | fast-check generators against ripple-binary-codec, 3000 runs in ten batches |
 | W-K03 | field order | reordering input keys does not change the output |
 | W-K04 | variable-length prefix boundaries | 192, 193, 12,480, 12,481, 918,744 give 1, 2, 2, 3, 3 bytes; 918,745 is an error |
 | W-K05 | XRP amounts | limits at 10^17 drops; negatives and decimals are errors |

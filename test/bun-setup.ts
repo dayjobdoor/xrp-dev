@@ -1,10 +1,9 @@
 // Preloaded by every bunfig.toml (Bun reads only the bunfig.toml of the directory it runs in, so each package has one).
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { jest } from "bun:test";
 
-// The per-test timeout CI passes (`bun test --timeout 60000`), so a plain `bun test` behaves the same. bunfig.toml has no timeout key.
-jest.setTimeout(60_000);
+// No `jest.setTimeout` here: in a preload it holds for the first test file only. `bun run test:bun` passes `--timeout 60000`; a
+// plain `bun test` keeps Bun's 5 s, which the property and bundle tests exceed on a loaded machine.
 
 // Tests and snippets reach `xrp-dev/*` through packages/core/dist. Missing pieces make a run fail for a reason that is not the
 // change (`Cannot find module xrp-dev/wallet`); an old dist makes it test old code. The root `bun run build` makes all five.

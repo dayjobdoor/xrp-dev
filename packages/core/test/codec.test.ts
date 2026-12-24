@@ -212,7 +212,8 @@ const txs = fc.oneof(
 );
 
 describe("W-K02 random transactions agree with ripple-binary-codec", () => {
-  it("encode equals the oracle and decode equals the oracle's decode (3000 runs)", async () => {
+  // Ten batches of 300, each with its own random seed: one test of 3000 outlasts any timeout on a loaded machine.
+  it.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])("encode equals the oracle and decode equals the oracle's decode (batch %i of 300 runs)", async () => {
     await fc.assert(
       fc.property(txs, async (generated) => {
         const json = JSON.parse(JSON.stringify(generated)) as TxJson; // fc.record makes null-prototype objects the oracle cannot stringify
@@ -222,9 +223,9 @@ describe("W-K02 random transactions agree with ripple-binary-codec", () => {
         expect(decoded).toEqual(oracle.decode(mine));
         expect(await run(encode(decoded))).toBe(mine); // what verifyTransaction relies on
       }),
-      { numRuns: 3000 },
+      { numRuns: 300 },
     );
-  }, 180_000);
+  });
 });
 
 describe("W-K03 key order", () => {
