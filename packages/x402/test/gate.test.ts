@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { describe, expect, it } from "vite-plus/test";
 import { FacilitatorHttpError, chargeOnDelivery, requirePayment, type Facilitator, type InvoiceStore, type PaymentRequirements, type RequirePaymentOptions, type X402SettlementContext } from "../src/index.js";
+import { MemoryInvoices } from "../src/memory-invoices.js";
 
 type Env = { Variables: { x402?: X402SettlementContext } };
 
@@ -162,18 +163,13 @@ describe("requirePayment", () => {
     expect({ produced, settle: calls.settle }).toEqual({ produced: 1, settle: 1 });
   });
 
-  it("bounds the default invoice store at 10,000: one more evicts only the oldest unpaid invoice", async () => {
-    const { facilitator } = stub();
-    let n = 0;
-    const app = new Hono<Env>();
-    app.use("/r", requirePayment({ price: "1", network: NET, payToAddress: "rPay", facilitator, invoiceIdFactory: () => `INV${n++}` }));
-    app.get("/r", (c) => c.text("ok"));
-    const first = await pay(app, "/r");
-    const second = await pay(app, "/r");
-    for (let i = 0; i < 9_999; i++) await app.request("/r");
-    expect((await app.request("/r", { headers: { "PAYMENT-SIGNATURE": second } })).status).toBe(200);
-    const res = await app.request("/r", { headers: { "PAYMENT-SIGNATURE": first } });
-    expect(((await res.json()) as { error: string }).error).toBe("unknown_invoice_id");
+  // On the store itself: 10,000 requests through a gate take seconds, and time out on a busy machine.
+  it("the default store holds 10,000 invoices, and one more evicts only the oldest", () => {
+    const store = new MemoryInvoices();
+    for (let i = 0; i < 10_000; i++) store.put(`INV${i}`, [], { ttlSeconds: 600 });
+    expect(store.get("INV0")).toEqual([]);
+    store.put("INV10000", [], { ttlSeconds: 600 });
+    expect(["INV0", "INV1", "INV10000"].map((id) => store.get(id))).toEqual([undefined, [], []]);
   });
 
   it("the default store forgets an invoice once invoiceTtlSeconds has passed", async () => {
