@@ -206,7 +206,7 @@ const verifyRoleSignatures = (tx: TxJson, defs: Definitions): boolean =>
   ROLE_SIGNATURES.every(({ field, sign, multisign }) => {
     const s = tx[field];
     if (s === undefined) return true;
-    if (!isRecord(s)) return false;
+    if (!isRecord(s) || s.SigningPubKey === "") return false; // as for a BatchSigner below
     const body = encodeObject(tx, true, defs);
     // No owner: rippled lets any account stand in these `Signers`.
     return verifySigned(s, undefined, () => concatBytes(sign, body), (signer) => concatBytes(multisign, body, accountBytes(signer, "Signers")));
@@ -241,17 +241,18 @@ const verifyBatchSigners = (tx: TxJson, defs: Definitions): boolean => {
  * `SigningPubKey` and `TxnSignature`, no `Signers`. Multisigned: empty `SigningPubKey`, no `TxnSignature`, 1 to 32
  * `Signers` (rippled's limit) strictly ascending by AccountID (so unique), none of them the account they sign for (the
  * `Delegate`, or else the `Account`), and each entry verifies against its own key. A `CounterpartySignature` or
- * `SponsorSignature` must verify in the same two ways; that one is missing is not noticed. A `Batch` also needs the
- * approval of every account in `requiredBatchSigners`, and no other. Anything else is false, except a blob that does not
- * decode, which throws `CodecError`.
+ * `SponsorSignature` must verify in the same two ways, but without a `SigningPubKey` beside its `Signers`; that one is
+ * missing is not noticed. A `Batch` also needs the approval of every account in `requiredBatchSigners`, and no other.
+ * Anything else is false, except a blob that does not decode, which throws `CodecError`.
  * It does not check that the key is authorised for `Account` (see `signerMatchesAccount`).
  */
 export const verifyTransaction = (blob: string, defs: Definitions = XRPL_DEFINITIONS): boolean => {
   const tx = decode(blob, defs);
   // The signature is checked over the re-encoding, so a non-canonical blob would verify bytes other than the ones submitted.
   if (encode(tx, defs).toLowerCase() !== blob.toLowerCase()) return false;
+  if (tx.SigningPubKey === undefined) return false; // rippled requires the field, empty when multisigned
   const signed = verifySigned(tx, tx.Delegate ?? tx.Account, () => encodeForSigning(tx, defs), (signer) => encodeForMultisigning(tx, signer, defs));
-  return signed && verifyRoleSignatures(tx, defs) && (tx.TransactionType !== "Batch" || verifyBatchSigners(tx, defs));
+  return signed && verifyRoleSignatures(tx, defs) && (tx.TransactionType === "Batch" ? verifyBatchSigners(tx, defs) : tx.BatchSigners === undefined);
 };
 
 /** True when a single-signed blob's `SigningPubKey` is the master key of its `Account`. Throws `CodecError` if the blob does not decode. */

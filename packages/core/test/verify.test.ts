@@ -1,10 +1,11 @@
 import { Effect } from "effect";
 import { decodeAccountID } from "ripple-address-codec";
+import * as oracle from "ripple-binary-codec";
 import { sign } from "ripple-keypairs";
 import { describe, expect, it } from "vite-plus/test";
 import { ECDSA, Wallet as XrplWallet, multisign } from "xrpl";
 import { publicKeyToAddress } from "../src/effect/address.js";
-import { decode, encode, encodeForSigning, signerMatchesAccount, verifyTransaction, type TxJson } from "../src/effect/codec.js";
+import { decode, encode, signerMatchesAccount, verifyTransaction, type TxJson } from "../src/effect/codec.js";
 import { bytesToHex } from "../src/crypto.js";
 
 const run = Effect.runPromise;
@@ -52,12 +53,14 @@ describe("verifyTransaction / signerMatchesAccount", () => {
     ["SponsorSignature", "SPN\0", "SPM\0"],
   ])("a %s must verify under its role's prefix, with a key or with Signers", async (field, single, multi) => {
     const outer = (await run(decode(a!.sign(tx(a!.address) as never).tx_blob))) as TxJson;
-    const fields = bytesToHex((await run(encodeForSigning(outer))).slice(4));
+    const fields = oracle.encodeForSigning(outer).slice(8); // without its own prefix, STX\0
     const signed = (prefix: string, suffix = "") => ({ SigningPubKey: b!.publicKey, TxnSignature: sign(bytesToHex(new TextEncoder().encode(prefix)) + fields + suffix, b!.privateKey) });
-    const signers = (prefix: string) => ({ SigningPubKey: "", Signers: [{ Signer: { Account: b!.address, ...signed(prefix, bytesToHex(decodeAccountID(b!.address))) } }] });
+    const signers = (prefix: string) => ({ Signers: [{ Signer: { Account: b!.address, ...signed(prefix, bytesToHex(decodeAccountID(b!.address))) } }] });
     const verifies = async (signature: object) => run(verifyTransaction(await run(encode({ ...outer, [field]: signature }))));
     expect([await verifies(signed(single)), await verifies(signers(multi))]).toEqual([true, true]);
     expect([await verifies(signed("STX\0")), await verifies(signers("SMT\0")), await verifies({ SigningPubKey: "" })]).toEqual([false, false, false]);
+    // Refused once fixCleanup3_5_0 is enabled.
+    expect(await verifies({ ...signers(multi), SigningPubKey: "" })).toBe(false);
   });
 
   describe("is false once the blob is tampered with or malformed", () => {
@@ -83,6 +86,14 @@ describe("verifyTransaction / signerMatchesAccount", () => {
 
     it.each(["AB", ""])("multisigned: TxnSignature %j together with Signers", async (TxnSignature) => {
       expect(await run(verifyTransaction(await run(encode({ ...(await multi()), TxnSignature }))))).toBe(false);
+    });
+
+    // A multisignature covers neither: its signers sign an empty SigningPubKey, and BatchSigners are not signed.
+    it.each([
+      ["no SigningPubKey", { SigningPubKey: undefined }],
+      ["BatchSigners on another type than Batch", { BatchSigners: [{ BatchSigner: { Account: THIRD, SigningPubKey: a!.publicKey, TxnSignature: "00" } }] }],
+    ])("multisigned: %s", async (_, change) => {
+      expect(await run(verifyTransaction(await run(encode({ ...(await multi()), ...change }))))).toBe(false);
     });
 
     it("multisigned: one signature that does not match its key", async () => {
