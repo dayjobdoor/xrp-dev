@@ -138,6 +138,43 @@ describe("requirePayment", () => {
     expect(settledWith).toEqual([{ x402Secure: { decisionToken: "T" } }]);
   });
 
+  it("with a secure policy, offers the facilitator's requirements and refuses a payment that does not answer them, before verify", async () => {
+    const asked: unknown[] = [];
+    const { facilitator, calls } = stub({ createX402SecureRequirements: async ({ merchant, requestedPolicyId }) => (asked.push({ merchant, requestedPolicyId }), { x402Secure: { nonce: "N" } }) });
+    const app = new Hono<Env>();
+    app.use("/r", gateFor(facilitator, { x402SecurePolicyId: "p", merchantId: "m", origin: "https://shop.example", routeId: "r1" }));
+    app.get("/r", (c) => c.text("ok"));
+    const offer = (await (await app.request("/r")).json()) as { extensions: unknown };
+    expect(offer.extensions).toEqual({ x402Secure: { nonce: "N" } });
+    expect(asked).toEqual([{ merchant: { merchantId: "m", origin: "https://shop.example", routeId: "r1" }, requestedPolicyId: "p" }]);
+    const res = await app.request("/r", { headers: { [SIG]: await pay(app, "/r") } });
+    expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([402, "x402_secure_extension_required"]);
+    expect(calls).toEqual({ verify: 0, settle: 0 });
+  });
+
+  it.each<[string, Partial<Facilitator>]>([
+    ["cannot make them", {}],
+    ["answers without them", { createX402SecureRequirements: async () => ({}) }],
+  ])("with a secure policy, answers 502 instead of an offer without its requirements when the facilitator %s", async (_, over) => {
+    const app = new Hono<Env>();
+    app.use("/r", gateFor(stub(over).facilitator, { x402SecurePolicyId: "p" }));
+    expect((await app.request("/r")).status).toBe(502);
+  });
+
+  it("puts sourceTag and the facilitator's identity in every option that does not set its own", async () => {
+    const app = new Hono<Env>();
+    app.use(
+      "/r",
+      gateFor(stub().facilitator, {
+        sourceTag: 7,
+        facilitatorIdentity: { id: "f" },
+        paymentOptions: [{ asset: "XRP", amount: "1" }, { asset: "XRP", amount: "2", extra: { sourceTag: 9, facilitator: { id: "own" } } }],
+      }),
+    );
+    const { accepts } = (await (await app.request("/r")).json()) as { accepts: PaymentRequirements[] };
+    expect(accepts.map((row) => row.extra)).toMatchObject([{ sourceTag: 7, facilitator: { id: "f" } }, { sourceTag: 9, facilitator: { id: "own" } }]);
+  });
+
   type Gate = ReturnType<typeof gateFor>;
   it.each([
     ["the default store, through chargeOnDelivery", {}, (app: Hono<Env>, gate: Gate, produce: () => { n: number }) => app.get("/r", (c) => chargeOnDelivery(c, gate, async () => produce()))],
@@ -399,6 +436,16 @@ describe("settling", () => {
     expect(events).toEqual(["verify", "produce", "settle"]);
   });
 
+  it("chargeOnDelivery charges nothing when produce answers with a Response of its own", async () => {
+    const { facilitator, calls } = stub();
+    const gate = gateFor(facilitator);
+    const app = new Hono<Env>();
+    app.get("/r", (c) => chargeOnDelivery(c, gate, async () => c.text("sold out", 503)));
+    const res = await app.request("/r", { headers: { [SIG]: await pay(app, "/r") } });
+    expect([res.status, await res.text()]).toEqual([503, "sold out"]);
+    expect(calls).toEqual({ verify: 1, settle: 0 });
+  });
+
   it("chargeOnDelivery refuses a middleware not made by requirePayment and does not produce", async () => {
     let produced = 0;
     const foreign = async (_c: unknown, next: () => Promise<void>) => next();
@@ -491,18 +538,23 @@ describe("settlement result", () => {
     expect(await res.text()).not.toContain("secret");
   });
 
-  it("answers 409 when an HTTP facilitator answers settle with success but no transaction", async () => {
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = (async (url: string) => Response.json(url.endsWith("/verify") ? { isValid: true } : { success: true })) as typeof fetch;
-    try {
-      const app = new Hono<Env>();
-      app.use("/r", requirePayment({ price: "1", payToAddress: "rPay", network: NET, facilitatorUrl: "https://f.example" }));
-      app.get("/r", (c) => c.text("ok"));
-      const res = await app.request("/r", { headers: { [SIG]: await pay(app, "/r") } });
-      expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([409, "settlement_status_unknown"]);
-    } finally {
-      globalThis.fetch = realFetch;
-    }
+  const VALID = { isValid: true };
+  const SETTLED = { success: true, transaction: "TX" };
+  it.each<[string, () => Response, () => Response, number, string]>([
+    ["verify with an HTTP 500, whatever its body says", () => Response.json(VALID, { status: 500 }), () => Response.json(SETTLED), 502, "verify_http_error:facilitator_http_error:500"],
+    ['verify with isValid as the text "false"', () => Response.json({ isValid: "false" }), () => Response.json(SETTLED), 502, "verify_http_error:invalid_verify_response"],
+    ["settle with success but no transaction", () => Response.json(VALID), () => Response.json({ success: true }), 409, "settlement_status_unknown"],
+    ['settle with success as the text "false"', () => Response.json(VALID), () => Response.json({ ...SETTLED, success: "false" }), 409, "settlement_status_unknown"],
+    ["settle with an HTTP 500, whatever its body says", () => Response.json(VALID), () => Response.json(SETTLED, { status: 500 }), 502, "settle_http_error:facilitator_http_error:500"],
+    ["settle with a failure that names a transaction", () => Response.json(VALID), () => Response.json({ ...SETTLED, success: false, errorReason: "refused" }), 402, "settle_failed:refused"],
+  ])("does not deliver when an HTTP facilitator answers %s", async (_, verify, settle, status, error) => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation((async (url: string) => (url.endsWith("/verify") ? verify() : settle())) as unknown as typeof globalThis.fetch);
+    onTestFinished(() => fetch.mockRestore());
+    const app = new Hono<Env>();
+    app.use("/r", requirePayment({ price: "1", payToAddress: "rPay", network: NET, facilitatorUrl: "https://f.example" }));
+    app.get("/r", (c) => c.text("ok"));
+    const res = await app.request("/r", { headers: { [SIG]: await pay(app, "/r") } });
+    expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([status, error]);
   });
 
   it.each(["verify", "settle"] as const)("answers 503 with Retry-After for a %s the facilitator did not attempt, and releases the claim", async (phase) => {
@@ -516,6 +568,23 @@ describe("settlement result", () => {
     expect([res.status, res.headers.get("Retry-After")]).toEqual([503, "7"]);
     expect(await res.json()).toMatchObject({ phase, retryable: true, settlementAttempted: false });
     expect(claims.size).toBe(0);
+  });
+
+  // Each differs in one member from the refusal above, which alone says that nothing was sent.
+  it.each([
+    ["the settlement attempted", { retryable: true, phase: "settle", settlementAttempted: true }, 409],
+    ["another phase", { retryable: true, phase: "verify", settlementAttempted: false }, 502],
+    ["no retry", { retryable: false, phase: "settle", settlementAttempted: false }, 502],
+  ])("keeps the claim when a settle error names %s, so no second payment settles the invoice", async (_, body, status) => {
+    const { facilitator } = stub({ settle: async () => Promise.reject(new FacilitatorHttpError(503, body, new Headers())) });
+    const { store, claims } = sharedStore(true);
+    const app = new Hono<Env>();
+    app.use("/r", gateFor(facilitator, { invoiceStore: store }));
+    app.get("/r", (c) => c.text("ok"));
+    const res = await app.request("/r", { headers: { [SIG]: await pay(app, "/r") } });
+    expect(res.status).toBe(status);
+    expect(await res.json()).toMatchObject({ retryable: false, settlementAttempted: true });
+    expect(claims.size).toBe(1);
   });
 
   it("answers a refused settlement with a 402 offering the same invoice again", async () => {
