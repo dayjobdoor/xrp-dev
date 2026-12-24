@@ -386,6 +386,9 @@ const OWNER_RESERVE_FEE = new Set<unknown>(["AccountDelete", "AMMCreate", "Ledge
 const elements = (v: unknown, key: string): Record<string, unknown>[] =>
   Array.isArray(v) ? v.flatMap((e) => (isRecord(e) && isRecord(e[key]) ? [e[key]] : [])) : [];
 
+// xahaud counts the `Signers` of a fee probe and checks no signature, so one placeholder stands for every signer.
+const PROBE_SIGNER = { Signer: { Account: "rrrrrrrrrrrrrrrrrrrrrhoLvTp", SigningPubKey: "", TxnSignature: "" } };
+
 /** What rippled 3.5.0 charges for a transaction (each transactor's `calculateBaseFee`), in base fees and owner reserve increments. */
 const feeCost = (tx: Record<string, unknown>, signers: number): { base: number; reserves: number } => {
   if (OWNER_RESERVE_FEE.has(tx.TransactionType)) return { base: 0, reserves: 1 };
@@ -409,7 +412,7 @@ const feeCost = (tx: Record<string, unknown>, signers: number): { base: number; 
  * Fee above `maxFeeDrops` (default 100000 drops = 0.1 XRP, about 10,000x the reference fee) fails rather than clamps,
  * whether the caller or the node supplied it, so a hostile node can burn at most the cap.
  * The fee is the node's `open_ledger_fee`. With Xahau's `definitions` (hooks make the fee depend on the transaction) it is
- * asked for this very transaction (`fee` with `tx_blob`). On any other ledger it is multiplied by what rippled charges
+ * asked for this very transaction with `signersCount` signers (`fee` with `tx_blob`). On any other ledger it is multiplied by what rippled charges
  * the transaction: more for `signersCount` signatures (set it before multisigning, since the fee is signed; count every
  * signature beside the account's own, so also `BatchSigners` yet to come and a `LoanSet`'s counterparty), an
  * `EscrowFinish` with a `Fulfillment`, a `Batch` (the `BatchSigners` it already has included). `AccountDelete`,
@@ -444,15 +447,15 @@ export const autofill = (
       const feeParams =
         needFee && hookDefinitions
           ? // xahaud answers invalidTransaction to a probe without Sequence and Fee; their values do not change the answer.
-            { tx_blob: yield* encode({ ...out, Sequence: out.Sequence ?? 0, Fee: out.Fee ?? "0", SigningPubKey: "" }, hookDefinitions).pipe(Effect.mapError((e) => err("bad_input", `fee: ${e.message}`))) }
+            { tx_blob: yield* encode({ ...out, Sequence: out.Sequence ?? 0, Fee: out.Fee ?? "0", SigningPubKey: "", ...(signersCount > 0 && { Signers: Array.from({ length: signersCount }, () => PROBE_SIGNER) }) }, hookDefinitions).pipe(Effect.mapError((e) => err("bad_input", `fee: ${e.message}`))) }
           : undefined;
       const fee = yield* rpc.request("fee", feeParams).pipe(Effect.flatMap(asObject("fee")));
       if (needFee) {
         const drops = isRecord(fee.drops) ? fee.drops : {};
         const feeDrops = drops.open_ledger_fee;
         if (typeof feeDrops !== "string" || !/^\d+$/.test(feeDrops)) return yield* Effect.fail(err("no_result", "fee: missing drops.open_ledger_fee"));
-        // A hook ledger priced this very transaction, but unsigned: each signature is then counted at that whole price, never too little.
-        const cost = hookDefinitions ? { base: 1 + signersCount, reserves: 0 } : feeCost(out, signersCount);
+        // A hook ledger priced this very transaction, its signers included.
+        const cost = hookDefinitions ? { base: 1, reserves: 0 } : feeCost(out, signersCount);
         let total = BigInt(feeDrops) * BigInt(cost.base);
         if (cost.reserves > 0) {
           const answer = yield* rpc.request("server_state").pipe(Effect.flatMap(asObject("server_state")));

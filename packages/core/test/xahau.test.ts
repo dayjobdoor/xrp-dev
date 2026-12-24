@@ -73,9 +73,14 @@ describe("autofill", () => {
     expect((await run(autofill(client, payment, { definitions: XAHAU_DEFINITIONS, networkId: 0 }))).NetworkID).toBeUndefined();
   });
 
-  it("counts each signature of a multisigned Xahau transaction at its whole price", async () => {
-    const { client } = node({ base_fee: "34", open_ledger_fee: "34" });
-    expect((await run(autofill(client, payment, { definitions: XAHAU_DEFINITIONS, networkId: 21337, signersCount: 2 }))).Fee).toBe("102");
+  // xahaud charges an AccountDelete one owner reserve whoever signs, so the price of one signature cannot be derived here.
+  it("asks for the fee of a multisigned Xahau transaction with its signers in the probe", async () => {
+    const { client, asked } = node({ base_fee: "54", open_ledger_fee: "54" });
+    const out = await run(autofill(client, payment, { definitions: XAHAU_DEFINITIONS, networkId: 21337, signersCount: 2 }));
+    expect(out.Fee).toBe("54");
+    expect(out.Signers).toBeUndefined();
+    const probe = await run(decode((asked[0]!.params as { tx_blob: string }).tx_blob, XAHAU_DEFINITIONS));
+    expect(probe.Signers).toHaveLength(2);
   });
 
   // xahaud's open_ledger_fee is its base_fee, hooks included, times the open ledger's load.
