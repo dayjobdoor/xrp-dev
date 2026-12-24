@@ -118,7 +118,8 @@ export type RequirePaymentOptions = {
    * An MPP route made by mppx, such as `mppx.charge({ amount: "1", currency: "usd", decimals: 2 })` with `stripe.spt(...)`
    * for cards. The middleware then also offers MPP (`WWW-Authenticate: Payment`, or mppx's payment page to a browser) in
    * its 402, and pays an `Authorization: Payment` credential through it; a route with `settle: "after-handler"` settles
-   * once the handler answered below 400, and a failed settlement answers mppx's 402 in place of the handler's body.
+   * once the handler answered below 400, and a failed settlement answers mppx's 402 (500 when its outcome is unknown) in
+   * place of the handler's body.
    * `chargeOnDelivery` offers x402 alone: an MPP charge settles at once, before anything is produced.
    */
   mpp?: (request: Request) => Promise<unknown>;
@@ -171,7 +172,7 @@ const MISSING_RESPONSE = "withReceipt() requires a response argument";
 /**
  * What an mppx route answers; `rejection` (an identity refusal) is ignored, the x402 offer stands. A route with
  * `settle: "after-handler"` settles in `withReceipt`, which then returns a Promise: of the receipted response, or of
- * mppx's 402 when that settlement fails.
+ * mppx's 402 when that settlement fails (500 when its outcome is unknown).
  */
 type MppResult =
   | { status: 402; challenge: Response }
@@ -637,6 +638,8 @@ async function serveMpp<E extends GateEnv>(c: Context<E>, next: () => Promise<vo
     return c.res;
   }
   cfg.settled.add(c);
+  // Not `c.res.headers`: reading `c.res` creates a response, whose headers Hono then writes over the handler's own.
+  const before = c.body(null).headers;
   await next();
   if (!c.finalized) return;
   const receipted = await result.withReceipt(c.res);
@@ -644,7 +647,13 @@ async function serveMpp<E extends GateEnv>(c: Context<E>, next: () => Promise<vo
   // 402 or 500, and its own Payment-Receipt would replace mppx's. A receipted response already has the handler's headers.
   c.res = undefined;
   c.res = receipted;
-  finalizeHeaders(c, [HEADER_PAYMENT_SIGNATURE, "Authorization"]);
+  if (!receipted.headers.has("Payment-Receipt")) {
+    // The middleware before the gate is not the unpaid handler: without cors()'s headers a browser cannot read the refusal.
+    const own = new Set(receipted.headers.keys());
+    for (const [name, value] of before) if (!own.has(name) && name !== "vary" && name !== "content-type") c.header(name, value, { append: true });
+  }
+  const vary = before.get("Vary")?.split(",").map((name) => name.trim()) ?? [];
+  finalizeHeaders(c, [...vary, HEADER_PAYMENT_SIGNATURE, "Authorization"]);
 }
 
 function resourceOf(c: Context, params: RequirePaymentOptions): string {

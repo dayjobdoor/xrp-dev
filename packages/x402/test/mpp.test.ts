@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { cors } from "hono/cors";
 import { Fetch, stripe as stripeClient } from "mppx/client";
 import { Mppx, stripe } from "mppx/server";
 import { describe, expect, it } from "vite-plus/test";
@@ -78,25 +79,22 @@ describe("MPP beside x402", () => {
     expect(counts()).toMatchObject({ handled: 1, intents: 1 });
   });
 
-  it.each([
-    ["the receipted body when it settles", new Response("receipted", { headers: { "Payment-Receipt": "r" } }), 200, "receipted"],
-    ["mppx's 402 when that settlement fails", new Response("pay again", { status: 402 }), 402, "pay again"],
-  ])("a route that settles after the handler (withReceipt returns a Promise) answers %s", async (_, settled, status, body) => {
+  it("a route that settles after the handler (withReceipt returns a Promise) answers the receipted body", async () => {
     const facilitator: Facilitator = { verify: async () => ({ isValid: true }), settle: async () => ({ success: true, transaction: "TX" }) };
     // mppx's contract for `settle: "after-handler"`, which its stripe method does not offer.
     const mpp = async () => ({
       status: 200,
       withReceipt: (handled?: Response) => {
         if (!handled) throw new Error("withReceipt() requires a response argument");
-        return Promise.resolve(settled);
+        return Promise.resolve(new Response("receipted", { headers: { "Payment-Receipt": "r" } }));
       },
     });
     const app = new Hono<Env>();
     app.use("/r", requirePayment({ price: "1", payToAddress: "rPay", network: "xrpl:1", facilitator, mpp }));
     app.get("/r", (c) => c.text("handled"));
     const res = await app.request("http://shop.test/r", { headers: { Authorization: "Payment credential" } });
-    expect(res.status).toBe(status);
-    expect(await res.text()).toBe(body);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("receipted");
     expect(res.headers.get("Cache-Control")).toBe("no-store");
   });
 
@@ -117,7 +115,7 @@ describe("MPP beside x402", () => {
   });
 
   // 500: mppx could not learn whether the charge went through.
-  it.each([402, 500])("a failed after-handler settlement answers mppx's %i without the unpaid handler's headers", async (status) => {
+  it.each([402, 500])("a failed after-handler settlement answers mppx's %i without the unpaid handler's headers, but with those of cors() before the gate", async (status) => {
     const facilitator: Facilitator = { verify: async () => ({ isValid: true }), settle: async () => ({ success: true, transaction: "TX" }) };
     const challenge = new Response("pay again", { status, headers: { "WWW-Authenticate": 'Payment id="c"' } });
     const mpp = async () => ({
@@ -128,14 +126,19 @@ describe("MPP beside x402", () => {
       },
     });
     const app = new Hono<Env>();
+    app.use(cors({ origin: "https://app.test" }));
     app.use("/r", requirePayment({ price: "1", payToAddress: "rPay", network: "xrpl:1", facilitator, mpp }));
     app.get("/r", (c) => {
       c.header("Set-Cookie", "session=granted");
       c.header("WWW-Authenticate", "Basic");
       return c.text("handled");
     });
-    const res = await app.request("http://shop.test/r", { headers: { Authorization: "Payment credential" } });
+    const res = await app.request("http://shop.test/r", { headers: { Authorization: "Payment credential", Origin: "https://app.test" } });
     expect(res.status).toBe(status);
+    expect(await res.text()).toBe("pay again");
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("https://app.test");
+    expect(res.headers.get("Vary")?.split(", ").sort()).toEqual(["Authorization", "Origin", "PAYMENT-SIGNATURE"]);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
     expect(res.headers.get("Set-Cookie")).toBeNull();
     expect(res.headers.get("WWW-Authenticate")).toBe('Payment id="c"');
   });
