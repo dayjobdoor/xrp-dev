@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { FacilitatorHttpError, chargeOnDelivery, requirePayment, type Facilitator, type InvoiceStore, type PaymentRequirements, type RequirePaymentOptions, type X402SettlementContext } from "../src/index.js";
 import { MemoryInvoices } from "../src/memory-invoices.js";
 
@@ -172,14 +172,37 @@ describe("requirePayment", () => {
     expect(["INV0", "INV1", "INV10000"].map((id) => store.get(id))).toEqual([undefined, [], []]);
   });
 
-  it("the default store forgets an invoice once invoiceTtlSeconds has passed", async () => {
+  // Only `Date.now`: the store sets no timers.
+  const clockAtZero = () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(0);
+    onTestFinished(() => now.mockRestore());
+    return now;
+  };
+
+  it("the default store takes a payment until invoiceTtlSeconds has passed, then forgets the invoice", async () => {
+    const now = clockAtZero();
     const { facilitator, calls } = stub();
     const app = new Hono<Env>();
-    app.use("/r", gateFor(facilitator, { invoiceTtlSeconds: 0 }));
+    app.use("/r", gateFor(facilitator, { invoiceTtlSeconds: 600 }));
     app.get("/r", (c) => c.text("ok"));
-    const res = await app.request("/r", { headers: { [SIG]: await pay(app, "/r") } });
+    const [inTime, late] = [await pay(app, "/r"), await pay(app, "/r")];
+    now.mockReturnValue(599_999);
+    expect((await app.request("/r", { headers: { [SIG]: inTime } })).status).toBe(200);
+    now.mockReturnValue(600_000);
+    const res = await app.request("/r", { headers: { [SIG]: late } });
     expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([400, "unknown_invoice_id"]);
-    expect(calls).toEqual({ verify: 0, settle: 0 });
+    expect(calls).toEqual({ verify: 1, settle: 1 });
+  });
+
+  // An unknown settlement outcome keeps its claim, so a claim that ends early lets a second payment settle.
+  it("the default store holds a claim for its ttlSeconds, no shorter and no longer", () => {
+    const now = clockAtZero();
+    const store = new MemoryInvoices();
+    expect(store.claim("INV", { ttlSeconds: 600 })).toBe(true);
+    now.mockReturnValue(599_999);
+    expect(store.claim("INV", { ttlSeconds: 600 }), "before it ends").toBe(false);
+    now.mockReturnValue(600_000);
+    expect(store.claim("INV", { ttlSeconds: 600 }), "once it ended").toBe(true);
   });
 
   it("throws instead of answering an unpayable 402 when invoiceIdFactory returns an empty id", async () => {
