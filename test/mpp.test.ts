@@ -3,7 +3,7 @@
 // the two meet only on the wire. The ledger is test/fake-ledger.ts behind a real HTTP and WebSocket port.
 // mppx 0.23 comes hoisted from packages/mpp: declaring it in the root manifest would fill the SDK's mppx peer
 // (<0.10) with 0.23, and bun drops the 0.9 under it.
-import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
+import { afterEach, describe, expect, it, setSystemTime, spyOn } from "bun:test";
 import { Challenge, Credential, Receipt } from "mppx";
 import { Fetch } from "mppx/client";
 import { Mppx, Store } from "mppx/server";
@@ -88,6 +88,18 @@ const sdkBuyer = (shop: Shop, rpcUrl: string, mode: "pull" | "push") =>
     fetch: fetchOf(shop),
     methods: [sdkClient.charge({ seed: payerSeed, network: "testnet", rpcUrl, mode })],
   }).fetch;
+
+/** Runs a request that mppx answers with a 500, and takes the error mppx logs for it, which would bury an unexpected one. */
+const logged500 = async <T>(request: () => Promise<T>) => {
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const result = await request();
+    expect(log.mock.calls).toEqual([["mppx: internal verification error", expect.any(Error)]]);
+    return result;
+  } finally {
+    log.mockRestore();
+  }
+};
 
 const problem = async (res: Response) => (await res.json()) as { type: string; detail: string };
 
@@ -384,7 +396,7 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     const payers = node();
     const servers = expiresInMs === undefined ? node() : payers;
     const { shop } = ourShop(servers.http, {}, "1000000", expiresInMs === undefined ? undefined : new Date(Date.now() + expiresInMs).toISOString());
-    expect((await ourBuyer(shop, { rpcUrl: payers.http, mode: "push" })(URL_)).status).toBe(500);
+    expect((await logged500(() => ourBuyer(shop, { rpcUrl: payers.http, mode: "push" })(URL_))).status).toBe(500);
     expect(payers.ledger.submitted).toHaveLength(1);
   });
 
@@ -420,7 +432,7 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     const { shop } = ourShop(http);
     const credential = await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 }));
     ledger.unseen.set("AB".repeat(32), 3);
-    expect((await paidWith(shop, credential)).status).toBe(500);
+    expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
     ledger.unseen.set("AB".repeat(32), 2);
     expect((await paidWith(shop, credential)).status).toBe(200);
   });
@@ -462,7 +474,7 @@ describe("this server, against failures around settlement", () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http, { network: "mainnet" });
     const credential = await answer(shop, http, keep);
-    expect((await paidWith(shop, credential)).status).toBe(500);
+    expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
     expect(ledger.submitted).toHaveLength(0);
     ledger.load.networkId = 0;
     expect((await paidWith(shop, credential)).status).toBe(200);
@@ -484,7 +496,7 @@ describe("this server, against failures around settlement", () => {
     };
     const { shop } = ourShop(http, { store });
     const credential = await answer(shop, http, keep);
-    expect((await paidWith(shop, credential)).status).toBe(500);
+    expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
     expect((await paidWith(shop, credential)).status).toBe(200);
     expect(ledger.submitted).toHaveLength(1);
   });
@@ -504,7 +516,7 @@ describe("this server, against failures around settlement", () => {
     };
     const { shop } = ourShop(http, { store });
     const credential = await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 }));
-    expect((await paidWith(shop, credential)).status).toBe(500);
+    expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
     expect((await paidWith(shop, credential)).status).toBe(200);
     expect((await paidWith(shop, credential)).status).toBe(402);
   });
@@ -551,10 +563,10 @@ describe("this server, against failures around settlement", () => {
     const credential = await answer(shop, http, keep);
     const { blob } = Credential.deserialize(credential).payload as { blob: string };
     ledger.unseen.set(hashTransaction(blob), 1_000);
-    expect((await paidWith(shop, credential)).status).toBe(500);
+    expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
     ledger.unseen.clear();
     // Both wait for the ledger's answer to the one submitted blob; only one of them may serve it.
-    const answers = await Promise.all([paidWith(shop, credential), paidWith(shop, credential)]);
+    const answers = await logged500(() => Promise.all([paidWith(shop, credential), paidWith(shop, credential)]));
     expect(answers.map((r) => r.status).sort()).toEqual([200, 500]);
   });
 
@@ -581,7 +593,7 @@ describe("this server, against failures around settlement", () => {
     };
     const { shop } = ourShop(http, { store });
     const credential = await answer(shop, http, keep);
-    expect((await paidWith(shop, credential)).status).toBe(500);
+    expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
     expect(ledger.submitted).toHaveLength(0);
     expect((await paidWith(shop, credential)).status).toBe(200);
     expect(ledger.submitted).toHaveLength(1);
@@ -593,7 +605,7 @@ describe("this server, against failures around settlement", () => {
     const { shop } = ourShop(http);
     const credential = await answer(shop, http, keep);
     ledger.load.halted = true;
-    expect((await paidWith(shop, credential)).status).toBe(500);
+    expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
     expect(ledger.submitted).toHaveLength(0);
     ledger.load.halted = false;
     expect((await paidWith(shop, credential)).status).toBe(200);
@@ -613,7 +625,7 @@ describe("this server, against failures around settlement", () => {
     const credential = await answer(shop, http, keep);
     const blob = (Credential.deserialize(credential).payload as { blob: string }).blob;
     ledger.unseen.set(hashTransaction(blob), 1_000);
-    expect((await paidWith(shop, credential)).status).toBe(500);
+    expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
     ledger.unseen.clear();
     expect((await paidWith(shop, credential)).status).toBe(200);
     expect((await paidWith(shop, credential)).status).toBe(402);
@@ -624,7 +636,7 @@ describe("this server, against failures around settlement", () => {
   it("does not have the client pay again when the wait for its submitted blob runs out", async () => {
     const { ledger, http } = node();
     ledger.load.busy = Infinity;
-    const res = await ourBuyer(ourShop(http, { pollTimeout: 50 }).shop, { rpcUrl: http })(URL_);
+    const res = await logged500(() => ourBuyer(ourShop(http, { pollTimeout: 50 }).shop, { rpcUrl: http })(URL_));
     expect(res.status).toBe(500);
     expect(ledger.submitted).toHaveLength(1);
   });

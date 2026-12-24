@@ -351,6 +351,7 @@ describe("settling", () => {
     app.get("/r", (c) => chargeOnDelivery(c, gate, async () => (events.push("produce"), { n: 1 })));
     const foreign = async (_c: unknown, next: () => Promise<void>) => next();
     app.get("/free", (c) => chargeOnDelivery(c, foreign as unknown as ReturnType<typeof gateFor>, async () => (events.push("free"), { n: 1 })));
+    app.onError((err, c) => c.text(err.message, 500));
     const res = await app.request("/r", { headers: { [SIG]: await pay(app, "/r") } });
     expect([res.status, await res.json()]).toEqual([200, { n: 1 }]);
     expect(events).toEqual(["verify", "produce", "settle"]);
