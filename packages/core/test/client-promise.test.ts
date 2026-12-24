@@ -403,10 +403,13 @@ describe("W-R06 createFailoverClient", () => {
     expect(b.calls).toEqual([]);
   });
 
-  it("stays with a node that answered with a refusal, instead of waiting for the dead one again", async () => {
-    const [a, b] = [node({ tx: down("timeout") }), node({ tx: notFound })];
+  it.each([
+    ["a refusal", notFound],
+    ["more than the size cap", down("too_large")],
+  ])("stays with a node that answered with %s, instead of waiting for the dead one again", async (_, answer) => {
+    const [a, b] = [node({ tx: down("timeout") }), node({ tx: answer })];
     const client = createFailoverClient([a.client, b.client]);
-    for (let i = 0; i < 2; i++) await expect(client.request("tx")).rejects.toBe(notFound);
+    for (let i = 0; i < 2; i++) await expect(client.request("tx")).rejects.toBe(answer);
     expect([a.calls.length, b.calls.length]).toEqual([1, 2]);
   });
 
@@ -430,8 +433,23 @@ describe("W-R06 createFailoverClient", () => {
     const stop = new AbortController();
     const a: RpcClient = { request: async () => (stop.abort(), Promise.reject(down("closed"))) };
     const b = node({ ping: {} });
-    await expect(createFailoverClient([a, b.client]).request("ping", undefined, { signal: stop.signal })).rejects.toMatchObject({ reason: "closed" });
+    await expect(createFailoverClient([a, b.client]).request("ping", undefined, { signal: stop.signal })).rejects.toMatchObject({ reason: "aborted" });
     expect(b.calls).toEqual([]);
+  });
+
+  it("stops waiting on an abort even when the client ignores its signal, also through paginate", async () => {
+    const deaf: RpcClient = { request: () => new Promise(() => {}) };
+    const calls = [
+      (signal: AbortSignal) => createFailoverClient([deaf]).request("ping", undefined, { signal }),
+      (signal: AbortSignal) => paginate(deaf, "account_lines", {}, "lines", { signal }).next(),
+      (signal: AbortSignal) => paginate(deaf, "nft_sell_offers", {}, "offers", { signal }).next(),
+    ];
+    for (const call of calls) {
+      const stop = new AbortController();
+      const waiting = reasonOf(call(stop.signal));
+      stop.abort();
+      expect(await waiting).toBe("aborted");
+    }
   });
 });
 

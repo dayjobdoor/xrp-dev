@@ -64,6 +64,19 @@ const UNREACHABLE: ReadonlySet<ClientError["reason"]> = new Set(["timeout", "htt
 const UNFIT = new Set(["amendmentBlocked", "unlBlocked", "notReady", "noClosed", "noCurrent", "notSynced", "noNetwork", "slowDown", "tooBusy"]);
 const cannotServe = (e: unknown) => e instanceof ClientError && (UNREACHABLE.has(e.reason) || (e.reason === "rippled_error" && UNFIT.has(e.code ?? "")));
 
+// A client written by hand may ignore the signal: the caller stops waiting all the same, as in `autofill`.
+const abortable = <A>(signal: AbortSignal | undefined, request: () => Promise<A>): Promise<A> =>
+  signal === undefined
+    ? request()
+    : new Promise<A>((resolve, reject) => {
+        const stop = () => reject(aborted());
+        if (signal.aborted) return stop();
+        signal.addEventListener("abort", stop, { once: true });
+        void request()
+          .then(resolve, reject)
+          .finally(() => signal.removeEventListener("abort", stop));
+      });
+
 /**
  * One client over several nodes of the same network: a request goes to the node that last answered, and to the next one
  * when that node is unreachable (`ClientError` reason `timeout`, `http` or `closed`) or says that it is overloaded, out of
@@ -80,16 +93,17 @@ export const createFailoverClient = (clients: readonly RpcClient[]): RpcClient =
       for (let i = 0; ; i++) {
         const index = (first + i) % clients.length;
         try {
-          const answer = await clients[index]!.request(method, params, options);
+          const answer = await abortable(options?.signal, () => clients[index]!.request(method, params, options));
           preferred = index;
           return answer;
         } catch (e) {
           if (!cannotServe(e)) {
-            // A refusal is an answer: the next request must not wait for the dead nodes before this one again.
-            if (e instanceof ClientError && e.reason === "rippled_error") preferred = index;
+            // A refusal is an answer, and so is one over the size cap: the next request must not wait for the dead nodes
+            // before this one again.
+            if (e instanceof ClientError && (e.reason === "rippled_error" || e.reason === "too_large")) preferred = index;
             throw e;
           }
-          if (i + 1 >= clients.length || options?.signal?.aborted) throw e;
+          if (i + 1 >= clients.length) throw e;
         }
       }
     },
@@ -117,13 +131,13 @@ export async function* paginate(client: RpcClient, method: string, params: Recor
   let page = pins ? { ...params, ledger_index: params.ledger_index ?? "validated" } : params;
   if (pins && UNNAMED_LEDGER_METHODS.has(method)) {
     const { ledger_index, ...rest } = page;
-    const ledger = await client.request("ledger", { ledger_index }, options);
+    const ledger = await abortable(options?.signal, () => client.request("ledger", { ledger_index }, options));
     if (!isRecord(ledger) || typeof ledger.ledger_hash !== "string") throw notClosed();
     page = { ...rest, ledger_hash: ledger.ledger_hash };
     pins = false;
   }
   for (;;) {
-    const answer = await client.request(method, page, options);
+    const answer = await abortable(options?.signal, () => client.request(method, page, options));
     const entries = isRecord(answer) ? answer[key] : undefined;
     if (!isRecord(answer) || !Array.isArray(entries)) throw noAnswer(method);
     yield* entries;
