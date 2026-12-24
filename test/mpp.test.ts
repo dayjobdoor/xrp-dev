@@ -175,7 +175,8 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     ["another destination", "[RECIPIENT_MISMATCH]", (tx: Tx) => void (tx.Destination = stranger.address), payer, undefined, undefined],
     ["the partial-payment flag", "[PARTIAL_PAYMENT]", (tx: Tx) => void (tx.Flags = 0x0002_0000), payer, undefined, undefined],
     ["another challenge's InvoiceID", "[INVOICE_ID_MISMATCH]", (tx: Tx) => void (tx.InvoiceID = invoiceIdFor("another")), payer, undefined, undefined],
-    ["a LastLedgerSequence past expires", "[LAST_LEDGER_TOO_LATE]", (tx: Tx) => void (tx.LastLedgerSequence = 5000), payer, undefined, undefined],
+    // The open ledger is 1001; 40 s are 10 ledgers, and the server allows 4 more for drift.
+    ["a LastLedgerSequence one ledger past what expires allows", "[LAST_LEDGER_TOO_LATE]", (tx: Tx) => void (tx.LastLedgerSequence = 1016), payer, undefined, 40_000],
     ["another account than the credential's source", "[SOURCE_MISMATCH]", keep, stranger, undefined, undefined],
     ["a transaction that is not a Payment", "[NOT_A_PAYMENT]", (tx: Tx) => void (tx.TransactionType = "AccountSet"), payer, undefined, undefined],
     ["no DestinationTag where the challenge asks for one", "[TAG_MISMATCH]", keep, payer, { destinationTag: 7 }, undefined],
@@ -190,6 +191,13 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     expect(res.status).toBe(402);
     expect((await problem(res)).detail).toContain(code);
     expect(ledger.submitted).toHaveLength(0);
+  });
+
+  it("takes a blob with the last LastLedgerSequence expires allows", async () => {
+    freezeClock();
+    const { http } = node();
+    const { shop } = ourShop(http, {}, "1000000", new Date(Date.now() + 40_000).toISOString());
+    expect((await paidWith(shop, await answer(shop, http, (tx) => void (tx.LastLedgerSequence = 1015)))).status).toBe(200);
   });
 
   it.each(["terPRE_SEQ", "telINSUF_FEE_P", "tefPAST_SEQ"])("waits for the validated result when the node first answers %s, which it may still apply or already applied", async (code) => {
@@ -277,6 +285,18 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     const res = await presenting(shop, await paidOutside(ledger, http));
     expect(res.status).toBe(402);
     expect((await problem(res)).detail).toContain("the blob was already submitted");
+  });
+
+  it("refuses a blob without an InvoiceID for another server's challenge with an explicit invoiceId", async () => {
+    const { ledger, http } = node();
+    const { shop } = ourShop(http);
+    const { challenge, ...credential } = Credential.deserialize(await answer(shop, http, (tx) => void delete tx.InvoiceID));
+    const { id: _, ...unsigned } = challenge as Challenge.Challenge;
+    const methodDetails = { ...(unsigned.request.methodDetails as object), invoiceId: "C0FFEE".padEnd(64, "0") };
+    const explicit = Challenge.from({ ...unsigned, request: { ...unsigned.request, methodDetails }, secretKey: "k".repeat(32) });
+    const res = await paidWith(shop, Credential.serialize({ ...credential, challenge: explicit }));
+    expect((await problem(res)).detail).toContain("[UNBOUND_PAYMENT]");
+    expect(ledger.submitted).toHaveLength(0);
   });
 
   it("does not take a blob older than its record is kept, for another server's challenge with an explicit invoiceId", async () => {
@@ -511,10 +531,18 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
   it("waits until the payment is buried under minLedgerConfirmations validated ledgers", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http, { minLedgerConfirmations: 3, pollTimeout: 30 });
-    const credential = await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 }));
+    // One ledger ago: the second confirmation of three.
+    const credential = await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 1 }));
     expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
     ledger.load.autoClose = true;
     freezeClock();
+    expect((await paidWith(shop, credential)).status).toBe(200);
+  });
+
+  it("takes a payment at its last required confirmation without waiting for another ledger", async () => {
+    const { ledger, http } = node();
+    const { shop } = ourShop(http, { minLedgerConfirmations: 3, pollTimeout: 30 });
+    const credential = await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 2 }));
     expect((await paidWith(shop, credential)).status).toBe(200);
   });
 
