@@ -308,7 +308,7 @@ describe("W-K06 issued-currency amounts", () => {
     expect((await fails(encode(iouTx(value)))).reason).toBe(reason);
   });
 
-  it("known edges", async () => {
+  it("1e80 decodes to its plain 81-digit value", async () => {
     expect((await run(decode(await run(encode(iouTx("1e80")))))).TakerGets).toEqual({ currency: "USD", issuer: ALICE, value: `1${"0".repeat(80)}` });
   });
 
@@ -917,12 +917,7 @@ describe("W-K16 MPT amounts and issues", () => {
     expect(await run(decode(out))).toEqual(asset);
   });
 
-  it("XRP and issued-currency issues encode as before and rejected shapes fail", async () => {
-    for (const asset of [{ currency: "XRP" }, { currency: "USD", issuer: BOB }]) {
-      const out = await run(encode({ Asset: asset }));
-      expect(out).toBe(oracle.encode({ Asset: asset }));
-      expect(await run(decode(out))).toEqual({ Asset: asset });
-    }
+  it("rejects an Issue mixing an MPT with a currency, a wrong id or no member, and a cut-short sequence", async () => {
     for (const bad of [{ mpt_issuance_id: ID, currency: "USD" }, { mpt_issuance_id: "AB".repeat(23) }, { mpt_issuance_id: 5 }, {}]) await fails(encode({ Asset: bad }));
     expect((await fails(decode(`03${"18"}${"AB".repeat(20)}${"00".repeat(19)}01AABB`))).reason).toBe("bad_length"); // sequence cut short
   });

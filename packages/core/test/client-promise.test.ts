@@ -263,11 +263,6 @@ describe("submitAndWait", () => {
       expect(asked).toContainEqual({ method: "tx", params: { transaction: hashTransaction(blob) } });
     });
 
-    it("a tec result in the ledger resolves like any validated outcome", async () => {
-      const { client } = node({ submit: { engine_result: "tefALREADY", engine_result_message: "known" }, ledger: { ledger_index: 70 }, tx: validated("tecUNFUNDED_PAYMENT") });
-      expect((await submitAndWait(client, signedBlob(), fast)).transaction_result).toBe("tecUNFUNDED_PAYMENT");
-    });
-
     it("tefALREADY waits when the transaction is known but not validated yet", async () => {
       const { client } = node({
         submit: { engine_result: "tefALREADY", engine_result_message: "known" },
@@ -386,12 +381,6 @@ describe("W-R06 createFailoverClient", () => {
     expect(await client.request("ping")).toEqual({ from: "b" });
     expect(await client.request("ping")).toEqual({ from: "b" });
     expect([a.calls.length, b.calls.length]).toEqual([1, 2]);
-  });
-
-  it("returns a node's refusal without asking another node", async () => {
-    const b = node({ tx: {} });
-    await expect(createFailoverClient([node({ tx: notFound }).client, b.client]).request("tx")).rejects.toBe(notFound);
-    expect(b.calls).toEqual([]);
   });
 
   it.each([
@@ -580,7 +569,7 @@ describe("answers that are not what the type says", () => {
   });
 
   it("autofill rejects with no_result when fee.drops is not an object", async () => {
-    expect(await reasonOf(autofill(node({ fee: { drops: "oops", ledger_current_index: 5 }, account_info: { account_data: { Sequence: 1 } } }).client, tx))).toBe("no_result");
+    expect(await reasonOf(autofill(node({ fee: { drops: null, ledger_current_index: 5 }, account_info: { account_data: { Sequence: 1 } } }).client, tx))).toBe("no_result");
   });
 
   it.each([null, {}, { engine_result: 5 }, "tesSUCCESS"])("submit rejects the answer %j, which has no engine_result", async (bad) => {

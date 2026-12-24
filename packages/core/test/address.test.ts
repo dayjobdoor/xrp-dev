@@ -62,9 +62,6 @@ describe("W-A02 X-address", () => {
       }),
     );
   });
-  it("rejects a tag above 32 bits", async () => {
-    expect((await run(Effect.flip(classicToXAddress({ address: GENESIS, tag: 2 ** 32, test: false })))).reason).toBe("bad_tag");
-  });
 });
 
 describe("X-address edge cases", () => {
@@ -72,7 +69,7 @@ describe("X-address edge cases", () => {
     run(base58CheckEncode(Uint8Array.of(...prefix, ...new Uint8Array(20).fill(7), flag, ...tag, ...reserved)));
   const MAIN = [0x05, 0x44];
 
-  it.each([-1, 1.5, NaN])("classicToXAddress rejects tag %s as bad_tag", async (tag) => {
+  it.each([-1, 1.5, NaN, 2 ** 32])("classicToXAddress rejects tag %s as bad_tag", async (tag) => {
     expect((await run(Effect.flip(classicToXAddress({ address: GENESIS, tag, test: false })))).reason).toBe("bad_tag");
   });
 

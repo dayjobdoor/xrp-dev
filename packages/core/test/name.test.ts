@@ -344,17 +344,18 @@ describe("createNameChecker", () => {
     expect(calls).toEqual([]);
   });
 
-  it("a newer input cancels the pending one; destroy stops everything", async () => {
+  it("an answer to an older input never overwrites a newer one; destroy stops a pending check", async () => {
     const { checker, calls, answered } = setup();
-    checker.set("erin");
-    checker.set("frank");
     const done = answered();
+    checker.set("erin");
     vi.advanceTimersByTime(10);
-    await done;
-    expect(calls).toEqual(["frank"]);
+    checker.set("frank");
+    vi.advanceTimersByTime(10);
+    expect(await done).toEqual({ input: "frank", status: "available", name: "frank" });
+    expect(calls).toEqual(["erin", "frank"]);
     checker.set("gina");
     checker.destroy();
     vi.advanceTimersByTime(10);
-    expect(calls).toEqual(["frank"]);
+    expect(calls).toEqual(["erin", "frank"]);
   });
 });

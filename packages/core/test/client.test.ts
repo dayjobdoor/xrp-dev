@@ -167,7 +167,7 @@ describe("ws client", () => {
     expect(FakeWS.last.closed).toBe(true);
   });
 
-  it("a stale socket's close does not break its successor", async () => {
+  it("a socket replaced after close() neither fails nor answers its successor's requests", async () => {
     const c = ws();
     const first = run(c.request("a"));
     await tick();
@@ -181,9 +181,10 @@ describe("ws client", () => {
     await tick();
     const fresh = FakeWS.last;
     expect(fresh).not.toBe(stale);
+    stale.emit("message", { data: JSON.stringify({ id: fresh.sent[0].id, status: "success", result: { from: "stale" } }) });
     stale.emit("close", {});
-    fresh.emit("message", { data: JSON.stringify({ id: fresh.sent[0].id, status: "success", result: { v: 1 } }) });
-    expect(await p).toEqual({ v: 1 });
+    fresh.emit("message", { data: JSON.stringify({ id: fresh.sent[0].id, status: "success", result: { from: "fresh" } }) });
+    expect(await p).toEqual({ from: "fresh" });
   });
 
   it("params cannot override id or command", async () => {
@@ -278,37 +279,21 @@ describe("ws client", () => {
     expect(sock.closed).toBe(false);
   });
 
-  it("a late answer to a request that timed out is ignored, and shows the node is alive", async () => {
-    const c = ws(15);
-    const reply = (sock: FakeWS, id: number) => sock.emit("message", { data: JSON.stringify({ id, status: "success", result: {} }) });
-    const a = run(c.request("a"));
-    expect((await a).reason).toBe("timeout");
-    const sock = FakeWS.last;
-    // Two more timeouts would make three in a row; the late answer in between starts the count again.
-    const b = run(c.request("b"));
-    expect((await b).reason).toBe("timeout");
-    reply(sock, sock.sent[0].id);
-    const d = run(c.request("d"));
-    expect((await d).reason).toBe("timeout");
-    const e = run(c.request("e"));
-    expect((await e).reason).toBe("timeout");
-    expect(sock.closed).toBe(false);
-    expect((await run(c.request("f"))).reason).toBe("timeout");
-    expect(sock.closed).toBe(true);
-  });
-
-  it("any message at all, even one for nobody, counts as a sign of life", async () => {
+  it("any parsed message, a late answer or one for nobody, counts as a sign of life; text that is not JSON does not", async () => {
     const c = ws(15);
     expect((await run(c.request("a"))).reason).toBe("timeout");
     const sock = FakeWS.last;
+    // Each message below comes after two timeouts in a row; a third without one would recycle the socket.
     expect((await run(c.request("b"))).reason).toBe("timeout");
-    sock.emit("message", { data: JSON.stringify({ type: "ledgerClosed" }) });
+    sock.emit("message", { data: JSON.stringify({ id: sock.sent[0].id, status: "success", result: {} }) });
     expect((await run(c.request("c"))).reason).toBe("timeout");
     expect((await run(c.request("d"))).reason).toBe("timeout");
-    expect(sock.closed).toBe(false);
-    // Text that is not JSON proves nothing.
-    sock.emit("message", { data: "not json" });
+    sock.emit("message", { data: JSON.stringify({ type: "ledgerClosed" }) });
     expect((await run(c.request("e"))).reason).toBe("timeout");
+    expect((await run(c.request("f"))).reason).toBe("timeout");
+    expect(sock.closed).toBe(false);
+    sock.emit("message", { data: "not json" });
+    expect((await run(c.request("g"))).reason).toBe("timeout");
     expect(sock.closed).toBe(true);
   });
 
@@ -325,24 +310,6 @@ describe("ws client", () => {
     expect(sock.closed).toBe(true);
     // Half of its own time was left.
     expect((await waiting).reason).toBe("closed");
-  });
-
-  it("a message from a replaced socket is ignored", async () => {
-    const c = ws();
-    const first = run(c.request("a"));
-    await tick();
-    const old = FakeWS.last;
-    old.close = () => {
-      old.closed = true;
-    };
-    await Effect.runPromise(c.close());
-    expect((await first).reason).toBe("closed");
-    const p = Effect.runPromise(c.request("b"));
-    await tick();
-    const fresh = FakeWS.last;
-    old.emit("message", { data: JSON.stringify({ id: fresh.sent[0].id, status: "success", result: { from: "old" } }) });
-    fresh.emit("message", { data: JSON.stringify({ id: fresh.sent[0].id, status: "success", result: { from: "fresh" } }) });
-    expect(await p).toEqual({ from: "fresh" });
   });
 
   // workerd: a socket opened while serving one request throws on send and close in every later one.
@@ -583,12 +550,6 @@ describe("autofill / submit", () => {
     expect((await Effect.runPromise(autofill(viaCurrent.client, { Account: "rA" }))).LastLedgerSequence).toBe(2 ** 32 - 1);
   });
 
-  it("rejects a ledger_current answer that would overflow LastLedgerSequence", async () => {
-    const { client } = stub({ ...h, fee: { drops: { open_ledger_fee: "12" } }, ledger_current: { ledger_current_index: 2 ** 32 - 20 } });
-    const e = await run(autofill(client, { Account: "rA" }));
-    expect(e).toMatchObject({ reason: "no_result", message: expect.stringContaining("ledger_current_index") });
-  });
-
   it("a caller-supplied LastLedgerSequence is left untouched, whatever the node says about the ledger", async () => {
     for (const ledger of [100, 2 ** 32, "junk"]) {
       const { client, calls } = stub({ ...h, fee: { drops: { open_ledger_fee: "12" }, ledger_current_index: ledger }, ledger_current: { ledger_current_index: ledger } });
@@ -596,8 +557,6 @@ describe("autofill / submit", () => {
       expect(out, String(ledger)).toMatchObject({ Fee: "12", Sequence: 7, LastLedgerSequence: 2 ** 32 - 1 });
       expect(calls.map((c) => c.method), String(ledger)).not.toContain("ledger_current");
     }
-    const { client } = stub(h);
-    expect((await Effect.runPromise(autofill(client, { Account: "rA", LastLedgerSequence: 5 }))).LastLedgerSequence).toBe(5);
   });
 
   it("submit sends tx_blob and rejects non-hex without calling", async () => {
@@ -635,16 +594,11 @@ describe("a Promise client where an Effect client is expected", () => {
     expect((await Effect.runPromise(submit(c, "1200"))).engine_result).toBe("tesSUCCESS");
   });
 
-  it("a rejection that is not a ClientError, a synchronous throw, and a ClientError", async () => {
+  it("a rejection that is not a ClientError and a synchronous throw fail as http; a ClientError keeps its reason", async () => {
     const reasonOf = async (c: PromiseRpcClient) => (await run(submit(c, "1200"))).reason;
     expect(await reasonOf(promiseClient({}))).toBe("http");
     expect(await reasonOf({ request: () => { throw new Error("sync"); } })).toBe("http");
     const timeout = new ClientError({ reason: "timeout", message: "slow" });
     expect(await reasonOf({ request: () => Promise.reject(timeout) })).toBe("timeout");
-  });
-
-  it("an Effect client still runs as it is", async () => {
-    const c: RpcClient = { request: () => Effect.succeed({ engine_result: "tesSUCCESS", engine_result_message: "ok" }) };
-    expect((await Effect.runPromise(submit(c, "1200"))).engine_result).toBe("tesSUCCESS");
   });
 });

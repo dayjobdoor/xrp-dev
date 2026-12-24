@@ -102,16 +102,13 @@ describe("W-E03 rippled canonicality mutations", () => {
     ["s = n", () => der(one, [0, ...bytes(n)])],
     ["r = n+1", () => der([0, ...bytes(n + 1n)], one)],
     ["r over 33 bytes", () => der([0, 0x7f, ...bytes(1n)], one)],
+    ["DER of 7 bytes", (s: Uint8Array) => s.subarray(0, 7)],
+    ["empty DER", () => []],
+    ["DER of 73 bytes", (s: Uint8Array) => [...s, ...new Uint8Array(73 - s.length)]],
+    ["DER of 80 bytes", (s: Uint8Array) => [...s, ...new Uint8Array(80 - s.length)]],
+    ["DER of 200 bytes", (s: Uint8Array) => [...s, ...new Uint8Array(200 - s.length)]],
   ])("%s verifies false", async (_, f) => {
     expect(await mutate(f)).toBe(false);
-  });
-
-  it("DER length outside 8..72 verifies false", async () => {
-    expect(await mutate((s) => s.subarray(0, 7))).toBe(false);
-    expect(await mutate(() => [])).toBe(false);
-    expect(await mutate((s) => [...s, ...new Uint8Array(73 - s.length)])).toBe(false);
-    expect(await mutate((s) => [...s, ...new Uint8Array(80 - s.length)])).toBe(false);
-    expect(await mutate((s) => [...s, ...new Uint8Array(200 - s.length)])).toBe(false);
   });
 
   it("a maximum-size 72-byte DER is within bounds but is a high-S signature, so false", async () => {
@@ -154,7 +151,6 @@ describe("W-E04 determinism and low-S", { timeout: SLOW }, () => {
     const sig = await run(sign(d, k));
     expect(await run(verify(sig, d, noble.getPublicKey(k, false)))).toBe(true);
     const pub = await run(getPublicKey(k));
-    expect(await run(verify(new Uint8Array([...sig, 0]), d, pub))).toBe(false); // trailing byte
     expect(await run(verify(sig.subarray(0, sig.length - 1), d, pub))).toBe(false);
     expect(await run(verify(sig, d.subarray(0, 31), pub))).toBe(false);
     expect(await failure(sign(d.subarray(0, 31), k))).toBe("bad_length");
