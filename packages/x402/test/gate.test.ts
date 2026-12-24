@@ -147,14 +147,16 @@ describe("requirePayment", () => {
     expect({ produced, settle: calls.settle }).toEqual({ produced: 1, settle: 1 });
   });
 
-  it("bounds the default invoice store: the oldest unpaid invoice is evicted", async () => {
+  it("bounds the default invoice store at 10,000: one more evicts only the oldest unpaid invoice", async () => {
     const { facilitator } = stub();
     let n = 0;
     const app = new Hono<Env>();
     app.use("/r", requirePayment({ price: "1", network: NET, payToAddress: "rPay", facilitator, invoiceIdFactory: () => `INV${n++}` }));
     app.get("/r", (c) => c.text("ok"));
     const first = await pay(app, "/r");
-    for (let i = 0; i < 10_000; i++) await app.request("/r");
+    const second = await pay(app, "/r");
+    for (let i = 0; i < 9_999; i++) await app.request("/r");
+    expect((await app.request("/r", { headers: { "PAYMENT-SIGNATURE": second } })).status).toBe(200);
     const res = await app.request("/r", { headers: { "PAYMENT-SIGNATURE": first } });
     expect(((await res.json()) as { error: string }).error).toBe("unknown_invoice_id");
   });
@@ -603,7 +605,7 @@ describe("caching headers", () => {
     const challenge = await app.request("/json");
     expect([challenge.status, challenge.headers.get("Cache-Control"), vary(challenge)]).toEqual([402, "no-store", "payment-signature"]);
     const bad = await app.request("/json", { headers: { [SIG]: "not-base64!" } });
-    expect([bad.status, bad.headers.get("Cache-Control")]).toEqual([400, "no-store"]);
+    expect([bad.status, bad.headers.get("Cache-Control"), vary(bad)]).toEqual([400, "no-store", "payment-signature"]);
   });
 
   it.each([

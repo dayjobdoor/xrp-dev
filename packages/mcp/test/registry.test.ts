@@ -3,7 +3,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { ClientError, type Network, type RpcClient } from "xrp-dev/effect";
 import { Wallet } from "xrp-dev-wallet";
 import { Effect, Schema as S } from "effect";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { defineTool, handleJsonRpc, tools, type Deps } from "../src/index.js";
 
 const info = { name: "t", version: "0" };
@@ -112,12 +112,18 @@ describe("registry", () => {
     expect(await handleJsonRpc(tools, fake().deps, message, info)).toEqual(reply);
   });
 
-  it("reports a tool failure as isError and a crash as -32603", async () => {
-    const { deps } = fake();
-    const decodeBad = await call(deps, "decode", { tx_blob: "00" });
-    expect(decodeBad).toMatchObject({ result: { isError: true } });
-    const boom = defineTool({ name: "boom", description: "", schema: S.Struct({}), handler: () => Effect.die("x") });
-    expect(await handleJsonRpc([boom], deps, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "boom" } }, info)).toMatchObject({ error: { code: -32603 } });
+  it("reports a tool failure as isError", async () => {
+    expect(await call(fake().deps, "decode", { tx_blob: "00" })).toMatchObject({ result: { isError: true } });
+  });
+
+  it("keeps the cause of a crash out of the -32603 reply and logs it", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+    const cause = new Error("internal detail");
+    const boom = defineTool({ name: "boom", description: "", schema: S.Struct({}), handler: () => Effect.die(cause) });
+    const reply = await handleJsonRpc([boom], fake().deps, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "boom" } }, info);
+    expect(reply).toEqual({ jsonrpc: "2.0", id: 1, error: { code: -32603, message: "Internal error" } });
+    expect(log.mock.calls).toEqual([["tool boom crashed", cause]]);
   });
 
   /** A rippled whose calls hang until `answer[i]()`; `started(n)` resolves when the n-th call starts. */
