@@ -453,7 +453,8 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     const store = Store.memory();
     const { shop } = ourShop(http, { allowUnboundPushMode: true, store }, "1000000", new Date(Date.now() + 10_000).toISOString());
     expect((await paidWith(shop, await hashCredential(shop, ledger, unbound))).status).toBe(200);
-    setSystemTime(new Date(Date.now() + 20_000));
+    // Past the challenge's 10 s and the 120 s of slack, within the 300 s in which a new challenge still takes the hash.
+    setSystemTime(new Date(Date.now() + 200_000));
     const { shop: later } = ourShop(http, { allowUnboundPushMode: true, store });
     expect((await problem(await paidWith(later, await hashCredential(later, ledger, unbound)))).detail).toContain("[REPLAY_DETECTED]");
   });
