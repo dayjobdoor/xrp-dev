@@ -92,7 +92,8 @@ describe("autofill", () => {
     expect(out.Fee).toBe("68");
     // xahaud rejects a probe without Sequence and Fee (invalidTransaction), so the blob must carry placeholders.
     const probe = await run(decode((asked[0]!.params as { tx_blob: string }).tx_blob, XAHAU_DEFINITIONS));
-    expect(probe).toMatchObject({ Sequence: 0, Fee: "0", SigningPubKey: "" });
+    expect(probe).toMatchObject({ ...unsequenced, Sequence: 0, Fee: "0", SigningPubKey: "" });
+    expect(probe.Signers).toBeUndefined();
   });
 
   it.each([["without definitions", {}], ["with XRPL's definitions", { definitions: XRPL_DEFINITIONS }]])("%s pays the open ledger's fee, which follows the load", async (_, opts) => {

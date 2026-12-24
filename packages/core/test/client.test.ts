@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { runInNewContext } from "node:vm";
 import { Effect, Fiber } from "effect";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { ClientError } from "../src/errors.js";
@@ -93,18 +94,37 @@ describe("rpc client", () => {
     }
   });
 
-  it("W-R03 oversize body fails before fully read", async () => {
+  it("W-R03 oversize body fails before fully read, and stops the download", async () => {
     let pulled = 0;
+    let cancelled = false;
     const chunk = new Uint8Array(1024 * 1024);
     const body = new ReadableStream<Uint8Array>({
       pull(ctl) {
         pulled++;
         ctl.enqueue(chunk);
       },
+      cancel() {
+        cancelled = true;
+      },
     });
     const c = createRpcClient({ url: "http://x/", fetch: fakeFetch(() => new Response(body)) });
     expect((await run(c.request("m"))).reason).toBe("too_large");
     expect(pulled).toBeLessThan(10);
+    expect(cancelled).toBe(true);
+  });
+
+  it("reads a character whose bytes arrive in two chunks", async () => {
+    const bytes = new TextEncoder().encode(JSON.stringify({ result: { memo: "é" } }));
+    const split = bytes.indexOf(0xc3) + 1;
+    const body = new ReadableStream<Uint8Array>({
+      start(ctl) {
+        ctl.enqueue(bytes.slice(0, split));
+        ctl.enqueue(bytes.slice(split));
+        ctl.close();
+      },
+    });
+    const c = createRpcClient({ url: "http://x/", fetch: fakeFetch(() => new Response(body)) });
+    expect(await Effect.runPromise(c.request("m"))).toEqual({ memo: "é" });
   });
 });
 
@@ -262,6 +282,17 @@ describe("ws client", () => {
     expect((await next).reason).toBe("timeout");
   });
 
+  it("waits 10 s for an answer by default", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    let failed: unknown;
+    const pending = run(ws().request("a")).then((e) => (failed = e));
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(failed).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toMatchObject({ reason: "timeout" });
+  });
+
   it("a timeout fails only its own request and keeps the socket", async () => {
     vi.useFakeTimers();
     onTestFinished(() => void vi.useRealTimers());
@@ -345,6 +376,30 @@ describe("ws client", () => {
     expect(fresh.closed).toBe(true);
   });
 
+  // A request on the current socket may be a submit already sent: failing it would tell the caller to sign again.
+  it.each([
+    ["an oversized message", (sock: FakeWS) => sock.emit("message", { data: "x".repeat(200) }), "too_large"],
+    ["closing", (sock: FakeWS) => sock.emit("close", {}), "closed"],
+  ])("a replaced socket fails only the requests it carried on %s; requests sent together all go out on one new socket", async (_, event, reason) => {
+    const c = createWsClient({ url: "ws://x", WebSocket: FakeWS as unknown as typeof WebSocket, maxBodyBytes: 100, timeoutMs: 1000 });
+    const carried = run(c.request("a"));
+    await tick();
+    const foreign = FakeWS.last;
+    foreign.send = () => {
+      throw new Error("Cannot perform I/O on behalf of a different request.");
+    };
+    const b = Effect.runPromise(c.request("b"));
+    const d = Effect.runPromise(c.request("d"));
+    await tick();
+    const fresh = FakeWS.last;
+    expect(fresh.sent).toMatchObject([{ command: "b" }, { command: "d" }]);
+    event(foreign);
+    expect(await carried).toMatchObject({ reason });
+    for (const m of fresh.sent) fresh.emit("message", { data: JSON.stringify({ id: m.id, status: "success", result: { from: m.command } }) });
+    expect(await Promise.all([b, d])).toEqual([{ from: "b" }, { from: "d" }]);
+    expect(fresh.closed).toBe(false);
+  });
+
   describe("message size cap", () => {
     const capped = (maxBodyBytes: number) =>
       createWsClient({ url: "ws://x", WebSocket: FakeWS as unknown as typeof WebSocket, maxBodyBytes, timeoutMs: 1000 });
@@ -391,6 +446,10 @@ describe("ws client", () => {
       await tick();
       FakeWS.last.emit("message", { data: new ArrayBuffer(11) });
       expect(await p).toMatchObject({ reason: "too_large" });
+      const q = run(c.request("b"));
+      await tick();
+      FakeWS.last.emit("message", { data: new Uint8Array(11) });
+      expect(await q).toMatchObject({ reason: "too_large" });
     });
 
     it("the Promise client and Client take the cap as well", async () => {
@@ -407,12 +466,16 @@ describe("ws client", () => {
       expect(await q).toMatchObject({ reason: "too_large" });
     });
 
-    it("by default a normal reply is far below the cap", async () => {
+    it("by default the cap is 5 MiB, far above a normal reply", async () => {
       const c = ws();
       const p = Effect.runPromise(c.request("a"));
       await tick();
       reply(FakeWS.last, FakeWS.last.sent[0].id, "x".repeat(100_000));
       expect(((await p) as { v: string }).v).toHaveLength(100_000);
+      const big = run(c.request("b"));
+      await tick();
+      FakeWS.last.emit("message", { data: "x".repeat(5 * 1024 * 1024 + 1) });
+      expect(await big).toMatchObject({ reason: "too_large" });
     });
   });
 });
@@ -445,6 +508,7 @@ describe("autofill / submit", () => {
     const tx = { Account: "rA", Fee: "99", Sequence: 1, LastLedgerSequence: 5 };
     expect(await Effect.runPromise(autofill(client, tx))).toEqual(tx);
     expect(calls).toEqual([]);
+    expect(await Effect.runPromise(autofill(client, { Account: "rA", Fee: "99", Sequence: 1 }))).toEqual({ Account: "rA", Fee: "99", Sequence: 1, LastLedgerSequence: 120 });
   });
 
   it("sends Sequence and Fee in the fee probe when the transaction has the keys set to undefined", async () => {
@@ -469,12 +533,13 @@ describe("autofill / submit", () => {
       "72",
     ],
     ["a Batch two signer lists of 17 have yet to approve", { TransactionType: "Batch", RawTransactions: [inner("Payment"), inner("Payment")] }, 34, "456"],
+    ["a Batch of two AMMCreates", { TransactionType: "Batch", RawTransactions: [inner("AMMCreate"), inner("AMMCreate")] }, 0, "400024"],
     ["an AMMCreate, whoever signs", { TransactionType: "AMMCreate" }, 2, "200000"],
     ["an AccountDelete", { TransactionType: "AccountDelete" }, 0, "200000"],
     ["a ConfidentialMPTSend", { TransactionType: "ConfidentialMPTSend" }, 0, "120"],
-  ])("charges %s what rippled does", async (_, tx, signersCount, fee) => {
+  ])("W-R05 charges %s what rippled does", async (_, tx, signersCount, fee) => {
     const { client } = stub({ ...h, server_state: { state: { validated_ledger: { reserve_inc: 200_000 } } } });
-    expect((await Effect.runPromise(autofill(client, { Account: "rA", ...tx }, { signersCount, maxFeeDrops: 200_000n }))).Fee).toBe(fee);
+    expect((await Effect.runPromise(autofill(client, { Account: "rA", ...tx }, { signersCount, maxFeeDrops: 10n ** 6n }))).Fee).toBe(fee);
   });
 
   it("scales an owner reserve fee by the node's server load, rounded up so it is never short, and not by a full open ledger", async () => {
@@ -486,7 +551,7 @@ describe("autofill / submit", () => {
     const tx = { Account: "rA", TransactionType: "AccountDelete" };
     const { client } = stub({ ...h, server_state: { state: { validated_ledger: { reserve_inc: 200_000 } } } });
     expect((await run(autofill(client, tx))).reason).toBe("fee_too_high");
-    for (const state of [{}, { validated_ledger: { reserve_inc: "200000" } }, { validated_ledger: { reserve_inc: -1 } }])
+    for (const state of [undefined, {}, ...["200000", -1, 0, 1.5].map((reserve_inc) => ({ validated_ledger: { reserve_inc } }))])
       expect((await run(autofill(stub({ ...h, server_state: { state } }).client, tx, { maxFeeDrops: 10n ** 9n }))).reason).toBe("no_result");
   });
 
@@ -569,12 +634,19 @@ describe("autofill / submit", () => {
 });
 
 describe("websocket client, Promise API", () => {
-  it("close() resolves and a pending request rejects with `closed`", async () => {
+  it("close() and Client's disconnect() resolve, and a pending request rejects with `closed`", async () => {
     const c = createWsPromiseClient({ url: "ws://x", WebSocket: FakeWS as unknown as typeof WebSocket });
     const pending = c.request("a").then(() => undefined, (e: unknown) => e as { reason: string });
     await tick();
     await c.close();
     expect((await pending)?.reason).toBe("closed");
+    expect(FakeWS.last.closed).toBe(true);
+
+    const client = new Client("wss://x", { WebSocket: FakeWS as unknown as typeof WebSocket });
+    const held = client.request("a").then(() => undefined, (e: unknown) => e as { reason: string });
+    await tick();
+    await client.disconnect();
+    expect((await held)?.reason).toBe("closed");
     expect(FakeWS.last.closed).toBe(true);
   });
 });
@@ -592,12 +664,16 @@ describe("a Promise client where an Effect client is expected", () => {
     });
     expect(await Effect.runPromise(autofill(c, { Account: "rA", TransactionType: "Payment" }))).toMatchObject({ Fee: "12", Sequence: 7, LastLedgerSequence: 120 });
     expect((await Effect.runPromise(submit(c, "1200"))).engine_result).toBe("tesSUCCESS");
+    // A Promise from another realm (an iframe, a vm context) is not an `instanceof Promise` here.
+    const foreign = { request: () => runInNewContext("Promise.resolve({ engine_result: 'tesSUCCESS' })") as Promise<unknown> };
+    expect((await Effect.runPromise(submit(foreign, "1200"))).engine_result).toBe("tesSUCCESS");
   });
 
   it("a rejection that is not a ClientError and a synchronous throw fail as http; a ClientError keeps its reason", async () => {
     const reasonOf = async (c: PromiseRpcClient) => (await run(submit(c, "1200"))).reason;
     expect(await reasonOf(promiseClient({}))).toBe("http");
     expect(await reasonOf({ request: () => { throw new Error("sync"); } })).toBe("http");
+    expect(await reasonOf({ request: () => Promise.reject(undefined) })).toBe("http");
     const timeout = new ClientError({ reason: "timeout", message: "slow" });
     expect(await reasonOf({ request: () => Promise.reject(timeout) })).toBe("timeout");
   });
