@@ -41,14 +41,16 @@ describe("registry", () => {
     await client.connect(
       new StreamableHTTPClientTransport(new URL("http://mcp.test/"), {
         fetch: async (_url, init) => {
-          const reply = await handleJsonRpc(tools, deps, JSON.parse(String(init?.body)), info);
+          const reply = await handleJsonRpc(tools, deps, JSON.parse(String(init?.body)), info, { instructions: "Read, then prepare." });
           return reply ? Response.json(reply) : new Response(null, { status: 202 });
         },
       }),
     );
     expect(client.getServerVersion()?.name).toBe("t");
-    const listed = (await client.listTools()).tools.map((t) => t.name);
-    expect(listed).toEqual(expect.arrayContaining(["encode", "decode", "hash_transaction", "derive_address", "prepare_payment", "account_info", "tx"]));
+    expect(client.getInstructions()).toBe("Read, then prepare.");
+    const listed = (await client.listTools()).tools;
+    expect(listed.map((t) => t.name)).toEqual(expect.arrayContaining(["encode", "decode", "hash_transaction", "derive_address", "prepare_payment", "account_info", "tx"]));
+    expect(listed.find((t) => t.name === "prepare_payment")).toMatchObject({ title: "Prepare a payment", outputSchema: { required: ["tx_json"] } });
     const out = await client.callTool({ name: "is_valid_address", arguments: { address: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh" } });
     expect(out.content).toEqual([{ type: "text", text: "true" }]);
   });
@@ -83,6 +85,7 @@ describe("registry", () => {
   it.each([
     ["decode", { tx_blob: "not hex!" }],
     ["tx", { transaction: "not a hash" }],
+    ["tx", { transaction: "AB" }],
     ["prepare_payment", { account: "x", destination: "y", amount: "1" }],
     ["account_info", { account: ACCOUNT, network: "nope" }],
     ["account_info", { account: ACCOUNT, ledger_index: -5 }],
@@ -105,6 +108,14 @@ describe("registry", () => {
     ["an unknown method", { jsonrpc: "2.0", id: 1, method: "resources/list" }, { jsonrpc: "2.0", id: 1, error: expect.objectContaining({ code: -32601 }) }],
     ["a message that is not JSON-RPC 2.0", { jsonrpc: "1.0", id: 1, method: "ping" }, { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } }],
     ["an empty batch", [], { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } }],
+    // Clients of the handshake versions put a progress token in `_meta`; only a protocol version there means 2026-07-28.
+    ["ping with a _meta of its own", { jsonrpc: "2.0", id: 1, method: "ping", params: { _meta: { progressToken: "p" } } }, { jsonrpc: "2.0", id: 1, result: {} }],
+    [
+      "server/discover without a _meta",
+      { jsonrpc: "2.0", id: 1, method: "server/discover" },
+      { jsonrpc: "2.0", id: 1, error: { code: -32602, message: 'Invalid params: _meta["io.modelcontextprotocol/protocolVersion"] is required' } },
+    ],
+    ["a tool call without params", { jsonrpc: "2.0", id: 1, method: "tools/call" }, { jsonrpc: "2.0", id: 1, error: { code: -32602, message: "Unknown tool" } }],
     [
       "an unknown tool",
       { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "nope", arguments: {} } },
@@ -193,24 +204,27 @@ describe("tools", () => {
     expect(textOf(await call(deps, "is_valid_address", { address: `${wallet.address.slice(0, -1)}x` }))).toBe(false);
   });
 
-  // The mainnet row is the fixed vector of docs/testing.md; the testnet row is ripple-address-codec's.
+  // The first row is the fixed vector of docs/testing.md; the others are ripple-address-codec's.
   it.each([
-    [false, "XVPcpSm47b1CZkf5AkKM9a84dQHe3mTAxgxfLw2qYoe7Boa"],
-    [true, "TVK3SYvMLZR6rEtLDZh3saYHaqFSeMfyuiuZdqF49Mhpsws"],
-  ])("X-addresses with test: %s", async (test, x) => {
+    [{ tag: 12345, test: false }, "XVPcpSm47b1CZkf5AkKM9a84dQHe3mTAxgxfLw2qYoe7Boa", { tag: 12345, test: false }],
+    [{ tag: 12345, test: true }, "TVK3SYvMLZR6rEtLDZh3saYHaqFSeMfyuiuZdqF49Mhpsws", { tag: 12345, test: true }],
+    [{}, "XVPcpSm47b1CZkf5AkKM9a84dQHe3m4sBhsrA4XtnBECTAc", { tag: false, test: false }],
+  ])("X-addresses of %j", async (args, x, back) => {
     const { deps } = fake();
-    expect(rawText(await call(deps, "classic_to_x_address", { address: ACCOUNT, tag: 12345, test }))).toBe(x);
-    expect(textOf(await call(deps, "x_address_to_classic", { x_address: x }))).toEqual({ classicAddress: ACCOUNT, tag: 12345, test });
+    expect(rawText(await call(deps, "classic_to_x_address", { address: ACCOUNT, ...args }))).toBe(x);
+    expect(textOf(await call(deps, "x_address_to_classic", { x_address: x }))).toEqual({ classicAddress: ACCOUNT, ...back });
   });
 
   it.each([[`04${"11".repeat(32)}`], ["00".repeat(33)]])("derive_address refuses %s, 33 bytes that are not a public key", async (public_key) => {
     expect(await call(fake().deps, "derive_address", { public_key })).toMatchObject({ result: { isError: true } });
   });
 
-  it("prepare_offer_create passes expiration", async () => {
+  it.each([
+    ["prepare_offer_create", { account: ACCOUNT, taker_gets: "1", taker_pays: "2", expiration: 800000000 }, { Expiration: 800000000 }],
+    ["prepare_payment", { account: ACCOUNT, destination: ISSUER, amount: "1", destination_tag: 0 }, { DestinationTag: 0 }],
+  ])("%s passes its optional field", async (name, args, field) => {
     const { deps } = fake(NETWORK);
-    const args = { account: ACCOUNT, taker_gets: "1", taker_pays: "2", expiration: 800000000 };
-    expect(textOf(await call(deps, "prepare_offer_create", args)).tx_json).toMatchObject({ Expiration: 800000000 });
+    expect(textOf(await call(deps, name, args)).tx_json).toMatchObject(field);
   });
 
   it.each([
@@ -277,6 +291,7 @@ describe("M06 MCP 2026-07-28: no handshake, the version in every request", () =>
     ["another version", "tools/list", { ...meta, [VERSION]: "1900-01-01" }, { code: -32022, data: { supported: ["2026-07-28"], requested: "1900-01-01" } }],
     ["no client capabilities", "tools/list", { [VERSION]: "2026-07-28" }, { code: -32602 }],
     ["client capabilities that are not an object", "tools/list", { ...meta, "io.modelcontextprotocol/clientCapabilities": [] }, { code: -32602 }],
+    ["client capabilities that are null", "tools/list", { ...meta, "io.modelcontextprotocol/clientCapabilities": null }, { code: -32602 }],
     ["a discover without a version", "server/discover", {}, { code: -32602 }],
     ["ping, which the version removed", "ping", meta, { code: -32601 }],
     ["initialize, which the version removed", "initialize", meta, { code: -32601 }],
@@ -287,13 +302,15 @@ describe("M06 MCP 2026-07-28: no handshake, the version in every request", () =>
 
 describe("structured results", () => {
   it.each([
-    ["an object as it is", { a: 1 }, { a: 1 }],
-    ["an array wrapped", [1, 2], { result: [1, 2] }],
-    ["nothing for a string", "x", undefined],
-    ["nothing for null", null, undefined],
-  ])("sends %s", async (_, value, structured) => {
+    ["an object as it is", { a: 1 }, '{"a":1}', { a: 1 }],
+    ["an array wrapped", [1, 2], "[1,2]", { result: [1, 2] }],
+    ["nothing for a string", "x", "x", undefined],
+    ["nothing for null", null, "null", undefined],
+    ["nothing, and the text null, for no value", undefined, "null", undefined],
+  ])("sends %s", async (_, value, text, structured) => {
     const t = defineTool({ name: "t", description: "", schema: S.Struct({}), handler: () => Effect.succeed(value) });
     const reply = await handleJsonRpc([t], fake().deps, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "t" } }, info);
+    expect(reply).toMatchObject({ result: { content: [{ type: "text", text }] } });
     expect((reply as { result: { structuredContent?: unknown } }).result.structuredContent).toEqual(structured);
   });
 });

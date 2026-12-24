@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import { sign as keypairSign } from "ripple-keypairs";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { Wallet as XrplWallet } from "xrpl";
-import { createChallenge, loginMessage, LoginError } from "../src/auth.js";
+import { createChallenge, loginMessage, loginProofTx, LoginError } from "../src/auth.js";
 import {
   NameError,
   checkNameAvailability,
@@ -78,6 +78,7 @@ describe("parseName", () => {
     expect(parseName("abcd", { min: 5 })).toEqual({ reason: "too_short" });
     expect(parseName("abcdef", { max: 5 })).toEqual({ reason: "too_long" });
     expect(() => parseName("abcdef", { min: 6, max: 5 })).toThrow(RangeError);
+    expect(parseName("abcde", { min: 5, max: 5 })).toEqual({ name: "abcde" });
   });
 
   it("validateName is the same rule as a tagged error", async () => {
@@ -96,16 +97,23 @@ describe("isUniqueViolation", () => {
     expect(isUniqueViolation(new Error("x", { cause: new Error("UNIQUE constraint failed: users.name") }))).toBe(true);
     expect(isUniqueViolation({ code: "23505" })).toBe(true);
     expect(isUniqueViolation({ code: "ER_DUP_ENTRY" })).toBe(true);
+    expect(isUniqueViolation({ code: "ENOENT" })).toBe(false);
     expect(isUniqueViolation(new Error("D1_ERROR: no such table: users"))).toBe(false);
     expect(isUniqueViolation("UNIQUE constraint failed")).toBe(false);
     expect(isUniqueViolation(undefined)).toBe(false);
+  });
+
+  it("gives up on a cyclic cause chain instead of overflowing the stack", () => {
+    const error: { message: string; cause?: unknown } = { message: "loop" };
+    error.cause = error;
+    expect(isUniqueViolation(error)).toBe(false);
   });
 });
 
 describe("registerPasskeyAccount", () => {
   it("asks a new account for a name (428) and creates nothing", async () => {
     const { store, rows } = makeStore();
-    expect(await registerPasskeyAccount({ store, account: "rA", name: undefined })).toMatchObject({ code: "name_required", reason: "required", status: 428 });
+    expect(await registerPasskeyAccount({ store, account: "rA", name: undefined })).toMatchObject({ code: "name_required", reason: "required", status: 428, message: "A name is required." });
     expect(rows).toEqual([]);
   });
 
@@ -147,6 +155,7 @@ describe("registerPasskeyAccount", () => {
     const { store, rows } = makeStore();
     const results = await Promise.all([registerPasskeyAccount({ store, account: "rA", name: "dave" }), registerPasskeyAccount({ store, account: "rA", name: "dave" })]);
     expect(results.every((r) => "user" in r && r.user.name === "dave")).toBe(true);
+    expect(results.map((r) => "created" in r && r.created)).toEqual([true, false]);
     expect(rows).toHaveLength(1);
   });
 
@@ -189,6 +198,7 @@ describe("availability", () => {
     const bad = await handler(ctx("x"));
     expect(bad.status).toBe(400);
     expect(await bad.json()).toMatchObject({ code: "name_invalid", reason: "too_short" });
+    expect(await (await nameAvailabilityHandler(store)(ctx("erin"))).json()).toEqual({ name: "erin", available: true });
   });
 });
 
@@ -212,9 +222,12 @@ describe("loginWithName", () => {
 
   it("asks a new address for a name, and refuses a taken one", async () => {
     const { store } = makeStore();
-    expect(await loginWithName(SECRET, store, { app: APP, origin: ORIGIN, body: await body(A) })).toMatchObject({ code: "name_required", status: 428 });
+    const unnamed = await loginWithName(SECRET, store, { app: APP, origin: ORIGIN, body: await body(A) });
+    expect(unnamed).toMatchObject({ code: "name_required", status: 428 });
+    // An app that sets the session when `address` is present must not see one on a failure.
+    expect(unnamed).not.toHaveProperty("address");
     await loginWithName(SECRET, store, { app: APP, origin: ORIGIN, body: await body(A, "dave") });
-    expect(await loginWithName(SECRET, store, { app: APP, origin: ORIGIN, body: await body(B, "DAVE") })).toMatchObject({ code: "name_taken", status: 409 });
+    expect(await loginWithName(SECRET, store, { app: APP, origin: ORIGIN, messages: { taken: "既に使われています" }, body: await body(B, "DAVE") })).toMatchObject({ code: "name_taken", status: 409, message: "既に使われています" });
   });
 
   it("registers nothing for a bad signature, a stale challenge or a malformed body", async () => {
@@ -222,7 +235,9 @@ describe("loginWithName", () => {
     const good = await body(A, "dave");
     expect(await loginWithName(SECRET, store, { app: APP, origin: ORIGIN, body: { ...good, signature: "00" + good.signature.slice(2) } })).toMatchObject({ code: "signature_invalid", status: 401 });
     expect(await loginWithName(SECRET, store, { app: APP, origin: ORIGIN, body: await body(A, "dave", Date.now() - 10 * 60_000) })).toMatchObject({ code: "challenge_invalid", status: 401 });
-    expect(await loginWithName(SECRET, store, { app: APP, origin: ORIGIN, body: { challenge: good.challenge } })).toMatchObject({ code: "invalid_request", status: 400 });
+    expect(await loginWithName(SECRET, store, { app: APP, origin: ORIGIN, body: { challenge: good.challenge } })).toEqual({ code: "invalid_request", status: 400, message: "A signature (or proof) is required." });
+    expect(await loginWithName(SECRET, store, { app: APP, origin: ORIGIN, body: { challenge: good.challenge, proof: 5 } })).toMatchObject({ code: "invalid_request", status: 400 });
+    expect(await loginWithName(SECRET, store, { app: APP, origin: ORIGIN, body: { ...good, signature: "ab".repeat(81) } })).toMatchObject({ code: "invalid_request", status: 400 });
     expect(await loginWithName(SECRET, store, { app: APP, origin: ORIGIN, body: { ...good, name: 5 } })).toMatchObject({ code: "invalid_request", status: 400 });
     expect(await loginWithName(SECRET, store, { app: APP, origin: ORIGIN, body: null })).toMatchObject({ code: "invalid_request" });
     expect(rows).toEqual([]);
@@ -238,6 +253,13 @@ describe("loginWithName", () => {
     expect(await loginWithName(SECRET, store, { app: APP, origin: ORIGIN, consumeChallenge, body: good })).toMatchObject({ created: true, user: { name: "dave" } });
     expect(await loginWithName(SECRET, store, { app: APP, origin: ORIGIN, consumeChallenge, body: good })).toMatchObject({ code: "challenge_used", status: 401 });
   });
+
+  it("accepts a signed proof transaction instead of a message signature", async () => {
+    const { store } = makeStore();
+    const challenge = await createChallenge(SECRET, { app: APP, origin: ORIGIN });
+    const { tx_blob } = B.sign(loginProofTx({ app: APP, origin: ORIGIN, challenge, name: "erin", account: B.address }) as never);
+    expect(await loginWithName(SECRET, store, { app: APP, origin: ORIGIN, body: { challenge, proof: tx_blob, name: "erin" } })).toMatchObject({ address: B.address, created: true, user: { name: "erin" } });
+  });
 });
 
 describe("client", () => {
@@ -249,6 +271,20 @@ describe("client", () => {
     expect((fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0]![0]).toBe("https://x.test/api/auth/username?name=dave");
   });
 
+  it("checkNameAvailability defaults to the global fetch on the same origin", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ available: false }));
+    onTestFinished(() => fetch.mockRestore());
+    expect(await checkNameAvailability("dave")).toEqual({ name: "dave", available: false });
+    expect(fetch.mock.calls[0]![0]).toBe("/api/auth/username?name=dave");
+  });
+
+  it("an aborted check rejects with the abort, not as a failed check", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    const fetch = (async (_url: string, init: RequestInit) => Promise.reject(init.signal!.reason)) as unknown as typeof globalThis.fetch;
+    await expect(checkNameAvailability("dave", { fetch, signal: ac.signal })).rejects.toMatchObject({ name: "AbortError" });
+  });
+
   it("invalid input throws a NameError without a request", async () => {
     const fetch = answer(200, {});
     await expect(checkNameAvailability("x", { fetch })).rejects.toMatchObject({ _tag: "NameError", reason: "too_short" });
@@ -257,7 +293,8 @@ describe("client", () => {
 
   it("maps a server rejection, a bad body and a network failure to stable reasons", async () => {
     await expect(checkNameAvailability("dave", { fetch: answer(400, { code: "name_invalid", reason: "reserved" }) })).rejects.toMatchObject({ reason: "reserved" });
-    await expect(checkNameAvailability("dave", { fetch: answer(500, {}) })).rejects.toMatchObject({ reason: "check_failed" });
+    await expect(checkNameAvailability("dave", { fetch: answer(500, {}) })).rejects.toMatchObject({ reason: "check_failed", code: "name_check_failed", message: "Could not check the name." });
+    await expect(checkNameAvailability("dave", { fetch: answer(503, { available: true }) })).rejects.toMatchObject({ reason: "check_failed" });
     await expect(checkNameAvailability("dave", { fetch: answer(200, null) })).rejects.toMatchObject({ _tag: "NameError", reason: "check_failed" });
     await expect(checkNameAvailability("dave", { fetch: answer(500, null) })).rejects.toMatchObject({ _tag: "NameError", reason: "check_failed" });
     await expect(checkNameAvailability("dave", { fetch: (async () => Promise.reject(new TypeError("offline"))) as typeof fetch })).rejects.toMatchObject({ reason: "check_failed" });
@@ -292,6 +329,13 @@ describe("client", () => {
     expect(nameErrorFrom(new LoginError("x", 400, "name_invalid", "a_new_rule"))?.reason).toBe("check_failed");
     expect(nameErrorFrom(new LoginError("x", 401, "signature_invalid"))).toBeUndefined();
     expect(nameErrorFrom(new Error("plain"))).toBeUndefined();
+    const own = new NameError({ reason: "check_failed" });
+    expect(nameErrorFrom(own)).toBe(own);
+  });
+
+  it("nameErrorFrom keeps the server's own message, and only a string one", () => {
+    expect(nameErrorFrom({ code: "name_taken", message: "既に使われています" })?.message).toBe("既に使われています");
+    expect(nameErrorFrom({ code: "name_taken", message: 5 })?.message).toBe("This name is already taken.");
   });
 });
 
@@ -357,5 +401,44 @@ describe("createNameChecker", () => {
     checker.destroy();
     vi.advanceTimersByTime(10);
     expect(calls).toEqual(["erin", "frank"]);
+  });
+
+  it("waits 300 ms by default before asking", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const fetch = vi.fn(async () => Response.json({ available: true })) as unknown as typeof globalThis.fetch;
+    const checker = createNameChecker({ fetch });
+    checker.set("erin");
+    vi.advanceTimersByTime(299);
+    expect(fetch).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a failed check as an error", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const checker = createNameChecker({ fetch: (async () => Response.json({}, { status: 500 })) as unknown as typeof globalThis.fetch, delayMs: 10 });
+    checker.set("erin");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(checker.get()).toEqual({ input: "erin", status: "error", name: "erin", reason: "check_failed" });
+  });
+
+  it("typing again aborts the request in flight, and its late failure does not overwrite the new input", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const signals: AbortSignal[] = [];
+    const fetch = ((_url: string, init: RequestInit) =>
+      new Promise((_, reject) => {
+        signals.push(init.signal!);
+        init.signal!.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      })) as unknown as typeof globalThis.fetch;
+    const checker = createNameChecker({ fetch, delayMs: 10 });
+    checker.set("erin");
+    await vi.advanceTimersByTimeAsync(10);
+    checker.set("a!");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(signals.map((s) => s.aborted)).toEqual([true]);
+    expect(checker.get()).toEqual({ input: "a!", status: "invalid", reason: "bad_charset" });
   });
 });
