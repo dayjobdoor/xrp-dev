@@ -60,7 +60,8 @@ describe("autofill", () => {
   it("adds NetworkID above 1024 only", async () => {
     const { client } = node({ open_ledger_fee: "10" });
     expect((await run(autofill(client, payment, { networkId: NETWORK_PRESETS["xahau:testnet"].networkId }))).NetworkID).toBe(21338);
-    expect((await run(autofill(client, payment, { networkId: 1 }))).NetworkID).toBeUndefined();
+    expect((await run(autofill(client, payment, { networkId: 1025 }))).NetworkID).toBe(1025);
+    expect((await run(autofill(client, payment, { networkId: 1024 }))).NetworkID).toBeUndefined();
     expect((await run(autofill(client, { ...payment, NetworkID: 7 }, { networkId: 21338 }))).NetworkID).toBe(7);
   });
 

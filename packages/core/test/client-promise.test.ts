@@ -330,6 +330,24 @@ describe("submitAndWait", () => {
       expect(e.message).toContain(OTHER_HASH);
     });
 
+    // A caller told `rejected` signs a new transaction, so a wrong one here pays twice.
+    it.each([
+      ["another account's transaction with the same Sequence", { validated: true, tx: { Account: "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe", Sequence: 1, hash: OTHER_HASH } }],
+      ["a transaction that is not validated", { validated: false, tx: { Account: ACCOUNT, Sequence: 1, hash: OTHER_HASH } }],
+      [
+        "a TicketCreate that set other Sequences aside",
+        {
+          validated: true,
+          tx: { Account: ACCOUNT, TransactionType: "TicketCreate", Sequence: 6, TicketCount: 1, hash: OTHER_HASH },
+          meta: { TransactionResult: "tesSUCCESS", AffectedNodes: [{ CreatedNode: { LedgerEntryType: "Ticket", NewFields: { Account: ACCOUNT, TicketSequence: 7 } } }] },
+        },
+      ],
+    ])("does not take %s for the one that used the Sequence", async (_, entry) => {
+      const { client, calls } = node({ submit: { engine_result: "tefPAST_SEQ", engine_result_message: "past" }, ledger: { ledger_index: 60 }, tx: notFound, ...sequenceUsed, account_tx: { transactions: [entry] } });
+      expect(await within(60, () => submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 60 }))).toMatchObject({ reason: "timeout" });
+      expect(calls).toContain("account_tx");
+    });
+
     it("a Ticket still in the ledger past LastLedgerSequence expires", async () => {
       const { client } = node({
         submit: { engine_result: "tesSUCCESS", engine_result_message: "ok" },
