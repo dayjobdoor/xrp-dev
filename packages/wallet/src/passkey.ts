@@ -2,6 +2,7 @@ import { deriveAccountId, encodeAccountId } from "xrp-dev/address";
 import { bytesToHex, hexToBytes, sha512Half } from "xrp-dev/crypto";
 import { entropyFromPrf, signingRefusal, toSecretNumbers, Wallet, type Algorithm } from "./effect.js";
 import { focused } from "./focus.js";
+import { refuseHashPrefix } from "./hashPrefix.js";
 import { derivationLabel, type PrfDerivation } from "./prf.js";
 import { isRecord } from "./record.js";
 import { autofill, NETWORK_PRESETS, submit, type PromiseRpcClient, type RpcClient } from "xrp-dev/effect/client";
@@ -368,6 +369,7 @@ export class PasskeyAdapter implements WalletAdapter {
     const refusal = signingRefusal(snapshot);
     if (refusal) throw new PasskeyError(refusal);
     requireNumericFlags(snapshot);
+    if (snapshot.Delegate !== undefined) throw new PasskeyError("transactions with a Delegate are not signed with a passkey; nothing was signed");
     if (snapshot.Account === undefined) snapshot.Account = account.address;
     else if (snapshot.Account !== account.address) throw new PasskeyError("transaction Account is not the connected account");
     const tx = await Effect.runPromise(autofill(this.#opts.client, snapshot, { ...(this.#opts.networkId !== undefined && { networkId: this.#opts.networkId }), ...(this.#opts.definitions && { definitions: this.#opts.definitions }) }));
@@ -400,6 +402,7 @@ export class PasskeyAdapter implements WalletAdapter {
   async signMessage(message: string | Uint8Array): Promise<SignedMessage> {
     this.#connected();
     const bytes = typeof message === "string" ? new TextEncoder().encode(message) : message;
+    refuseHashPrefix(bytes);
     return this.#withWallet(async (wallet) => {
       const signature = await Effect.runPromise(wallet.signMessage(bytes));
       return { message: typeof message === "string" ? message : Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""), signature, publicKey: wallet.publicKey, signerAddress: wallet.address };

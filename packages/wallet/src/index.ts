@@ -13,6 +13,7 @@ import {
 } from "xrp-dev/codec";
 import { bytesToHex, concatBytes, CryptoError, ed25519, hexToBytes, secp256k1, sha512, sha512Half } from "xrp-dev/crypto";
 import { WalletError } from "./errors.js";
+import { refuseHashPrefix } from "./hashPrefix.js";
 import { isRecord } from "./record.js";
 import { fromSecretNumbers } from "./secretNumbers.js";
 import { derivationLabel } from "./prf.js";
@@ -99,9 +100,6 @@ const deriveKeys = (entropy: Uint8Array, algorithm: Algorithm): { privateKey: Ui
 /** Signs the bytes XRPL expects: secp256k1 over sha512Half(data), ed25519 over data itself. */
 const signBytes = (p: { data: Uint8Array; privateKey: Uint8Array; algorithm: Algorithm }): Uint8Array =>
   asKeyError(() => (p.algorithm === "ed25519" ? ed25519.sign(p.data, p.privateKey) : secp256k1.sign(sha512Half(p.data), p.privateKey)));
-
-// rippled hash prefixes (STX\0, SMT\0, CLM\0, TXN\0, …) are three upper-case letters and a zero byte.
-const hasHashPrefix = (m: Uint8Array) => m.length >= 4 && m[3] === 0 && [0, 1, 2].every((i) => m[i]! >= 0x41 && m[i]! <= 0x5a);
 
 /**
  * WebAuthn PRF output (32 bytes) → HKDF-SHA256 → 16 bytes of entropy. `salt` and `info` default to "xrp-dev/prf/v1";
@@ -255,7 +253,7 @@ export class Wallet {
    * prefix (`STX\0`, `SMT\0`, …): those are transaction signing data, and a signature over them is a valid transaction.
    */
   signMessage(message: Uint8Array): string {
-    if (hasHashPrefix(message)) throw new WalletError({ reason: "bad_message", message: "message starts with an XRPL hash prefix; sign transactions with sign()" });
+    refuseHashPrefix(message);
     return bytesToHex(this.#withKey((k) => signBytes({ data: message, privateKey: k, algorithm: this.algorithm })));
   }
 

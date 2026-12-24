@@ -494,6 +494,15 @@ describe("account binding", () => {
     await expect(adapter.sign(payment("rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe"))).rejects.toThrow(/Account/);
     expect(seen.get).toHaveLength(1);
   });
+
+  it("rejects a Delegate, and a message that is transaction signing data, before any prompt", async () => {
+    const { adapter, seen } = fakes(PRF);
+    const { address } = await adapter.connect();
+    const delegated = { ...payment(address), Delegate: "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe" } as unknown as SubmittableTransaction;
+    await expect(adapter.sign(delegated)).rejects.toThrow(/Delegate/);
+    await expect(adapter.signMessage("STX\0data")).rejects.toMatchObject({ _tag: "WalletError", reason: "bad_message" });
+    expect(seen.get).toHaveLength(1);
+  });
 });
 
 describe("signAndSubmit failures keep the hash", () => {
