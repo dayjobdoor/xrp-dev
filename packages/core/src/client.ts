@@ -261,7 +261,7 @@ export const submitAndWait = async (client: RpcClient, txBlob: string, options: 
     return e;
   };
 
-  // One request, cut off at the call's deadline even if the client ignores its signal.
+  // One request, cut off by `signal` and at the call's deadline even if the client ignores its own signal.
   const ask = (method: string, params: object): Promise<unknown> => {
     if (signal?.aborted) return Promise.reject(aborted());
     const left = deadline - Date.now();
@@ -275,7 +275,7 @@ export const submitAndWait = async (client: RpcClient, txBlob: string, options: 
       timer = setTimeout(() => (reject(timedOut()), stop.abort()), Math.min(left, 2 ** 31 - 1));
     });
     // `new Promise` turns a synchronous throw of a custom client into a rejection, so the cleanup below still runs.
-    return Promise.race([new Promise<unknown>((resolve) => resolve(client.request(method, params, { signal: stop.signal }))), clock])
+    return abortable(signal, () => Promise.race([new Promise<unknown>((resolve) => resolve(client.request(method, params, { signal: stop.signal }))), clock]))
       .catch((e: unknown) => {
         throw signal?.aborted ? aborted() : e;
       })

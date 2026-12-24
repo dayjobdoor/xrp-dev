@@ -198,6 +198,7 @@ describe("submitAndWait", () => {
   it.each<[string, RpcClient]>([
     ["the submit is in flight, with a client that ignores its signal", { request: () => new Promise(() => {}) }],
     ["it sleeps between looks", node({ submit: { engine_result: "tesSUCCESS", engine_result_message: "ok" }, ledger: { ledger_index: 1 }, tx: notFound }).client],
+    ["a look is in flight, with a client that ignores its signal", { request: (method) => (method === "submit" ? Promise.resolve({ engine_result: "tesSUCCESS", engine_result_message: "ok" }) : new Promise(() => {})) }],
     [
       "a look is in flight",
       {
