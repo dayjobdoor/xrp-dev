@@ -318,8 +318,18 @@ describe("W-K06 issued-currency amounts", () => {
     await fails(encode({ TakerGets: { currency: "USD", issuer: ALICE, value: "1", extra: 1 } }));
   });
 
-  it.each(["C000000000000000", "8040000000000000", "FFC0000000000000"])("decode rejects the non-canonical zero %s", async (v) => {
-    await fails(decode(`65${v}${"00".repeat(40)}`));
+  // USD and an issuer: behind an all-zero currency every amount is refused, whatever its value.
+  const USD_OF_BOB = `${"00".repeat(12)}555344${"00".repeat(5)}B5F762798A53D543A014CAF8B297CFF8F2F937E8`;
+  it.each([
+    ["the zero C000000000000000", "C000000000000000"],
+    ["the zero 8040000000000000", "8040000000000000"],
+    ["the zero FFC0000000000000", "FFC0000000000000"],
+    ["a mantissa of 1", "D840000000000001"],
+    ["a mantissa of 10^16", "D86386F26FC10000"],
+    ["an exponent of -97", "C0038D7EA4C68000"],
+    ["an exponent of 81", "EC838D7EA4C68000"],
+  ])("decode rejects %s, which is not in canonical form", async (_, value) => {
+    expect((await fails(decode(`65${value}${USD_OF_BOB}`))).reason).toBe("out_of_range");
   });
 
   it("a canonical IOU zero round-trips", async () => {
@@ -327,11 +337,6 @@ describe("W-K06 issued-currency amounts", () => {
     expect(await run(encode(iouTx("0")))).toBe(blob);
     expect((await run(decode(blob))).TakerGets).toMatchObject({ value: "0" });
     expect(await run(encode(await run(decode(blob))))).toBe(blob.toUpperCase());
-  });
-
-  it("decode rejects an unnormalized mantissa", async () => {
-    const v = (0xc0n << 56n) | (97n << 54n) | 1n; // positive, exponent 0, mantissa 1 (< 10^15)
-    await fails(decode(`65${v.toString(16).padStart(16, "0")}${"00".repeat(40)}`));
   });
 });
 
@@ -466,6 +471,13 @@ describe("W-K08 errors", () => {
     ["an array member with two keys", payment({ Memos: [{ Memo: {}, Extra: {} }] })],
     ["an array member that is not an object field", payment({ Memos: [{ Account: ALICE }] })],
     ["an unknown TransactionType", payment({ TransactionType: "Nonsense" })],
+    ["an Issue with a member too many", { Asset: { currency: "USD", issuer: ALICE, value: "1" } }],
+    ["an Issue of XRP with an issuer", { Asset: { currency: "XRP", issuer: ALICE } }],
+    ["a bridge without its issues", { XChainBridge: { LockingChainDoor: ALICE, IssuingChainDoor: BOB } }],
+    ["a bridge with a member too many", { XChainBridge: { LockingChainDoor: ALICE, LockingChainIssue: { currency: "XRP" }, IssuingChainDoor: BOB, IssuingChainIssue: { currency: "XRP" }, Extra: 1 } }],
+    ["a UInt64 that is not hex", { OwnerNode: "XYZ" }],
+    ["a UInt64 of 17 hex digits", { OwnerNode: "00000000000000001" }],
+    ["a decimal UInt64 with a fraction", { MaximumAmount: "1.5" }],
     ["null instead of an object", null as never],
   ])("wrong JSON type → bad_type: %s", async (_, bad) => {
     expect((await fails(encode(bad))).reason).toBe("bad_type");
@@ -488,6 +500,8 @@ describe("W-K08 errors", () => {
     expect((await fails(decode("2400000001220000000"))).reason).toBe("bad_type"); // odd hex
     expect((await fails(decode("2400000001" + "2200000002"))).reason).toBe("bad_type"); // out of order
     expect((await fails(decode("E1"))).reason).toBe("bad_type"); // stray object end
+    expect((await fails(decode("F1"))).reason).toBe("bad_type"); // stray array end
+    expect((await fails(decode("F92200000000E1F1"))).reason).toBe("bad_type"); // Memos holding Flags, which is no object
     expect((await fails(decode("7305AA"))).reason).toBe("bad_length"); // VL longer than the data
     expect((await fails(decode("01010061"))).reason).toBe("bad_type"); // LedgerEntryType AccountRoot with its type code in the long form
     expect((await fails(decode("10010061"))).reason).toBe("bad_type"); // the same with its field code in the long form
@@ -734,7 +748,8 @@ describe("W-K14 Number", () => {
     "1e32786", "1e-32750",
   ])("%s encodes and decodes like the oracle", sameAsOracle);
 
-  it.each(["1e32787", "1e-32751"])("rejects %s as out_of_range, as the oracle does", async (value) => {
+  // The last three fit until a digit is dropped: from 20 digits, above int64, and by rounding up.
+  it.each(["1e32787", "1e-32751", "99999999999999999999e32768", "9223372036854775808e32768", "92233720368547758075e32767"])("rejects %s as out_of_range, as the oracle does", async (value) => {
     expect(() => oracle.encode(num(value))).toThrow();
     expect((await fails(encode(num(value)))).reason).toBe("out_of_range");
   });
@@ -815,10 +830,10 @@ describe("W-K18 FeeAmountDelta is a signed XRP delta (oracle SignedAmount)", () 
     expect(await run(decode(mine))).toEqual({ FeeAmountDelta: value === "-0" ? "0" : value });
   });
   it("stays unsigned elsewhere and rejects out-of-range or negative-zero bytes", async () => {
-    await fails(encode({ Fee: "-1" }));
-    await fails(encode({ FeeAmountDelta: "-100000000000000001" }));
+    expect((await fails(encode({ Fee: "-1" }))).reason).toBe("out_of_range");
+    expect((await fails(encode({ FeeAmountDelta: "-100000000000000001" }))).reason).toBe("out_of_range");
     const negativeZero = (await run(encode({ FeeAmountDelta: "0" }))).replace(/40(0{14})$/, "00$1");
-    await fails(decode(negativeZero));
+    expect((await fails(decode(negativeZero))).reason).toBe("out_of_range");
   });
 });
 
