@@ -356,6 +356,7 @@ describe("W-K07 currency codes", () => {
   it("refuses an empty path set, which rippled does not parse", async () => {
     expect((await fails(encode({ TransactionType: "Payment", Paths: [] }))).reason).toBe("bad_length");
     expect((await fails(decode("120000011200"))).reason).toBe("bad_length");
+    expect((await fails(encode({ TransactionType: "Payment", Paths: [[]] }))).reason).toBe("bad_length");
   });
 
   it("takes < and > in a code and shows it as hex, like the oracle", async () => {
@@ -475,6 +476,7 @@ describe("W-K08 errors", () => {
     expect((await fails(encode(payment({ Sequence: -1 })))).reason).toBe("out_of_range");
     expect((await fails(encode(payment({ TransferRate: 2 ** 32 })))).reason).toBe("out_of_range");
     expect((await fails(encode(payment({ InvoiceID: "AA" })))).reason).toBe("bad_length");
+    expect((await fails(encode({ MaximumAmount: "18446744073709551616" }))).reason).toBe("out_of_range"); // 2^64, a decimal UInt64
     expect((await fails(encode({ LedgerEntryType: "Payment" }))).reason).toBe("bad_type");
   });
 
@@ -487,6 +489,12 @@ describe("W-K08 errors", () => {
     expect((await fails(decode("2400000001" + "2200000002"))).reason).toBe("bad_type"); // out of order
     expect((await fails(decode("E1"))).reason).toBe("bad_type"); // stray object end
     expect((await fails(decode("7305AA"))).reason).toBe("bad_length"); // VL longer than the data
+    expect((await fails(decode("01010061"))).reason).toBe("bad_type"); // LedgerEntryType AccountRoot with its type code in the long form
+    expect((await fails(decode("10010061"))).reason).toBe("bad_type"); // the same with its field code in the long form
+    expect((await fails(decode("73FF"))).reason).toBe("bad_length"); // no length prefix starts with 0xFF
+    expect((await fails(decode(`011321${"AB".repeat(33)}`))).reason).toBe("bad_length"); // Vector256 of 33 bytes
+    expect((await fails(decode("01120200"))).reason).toBe("bad_type"); // path hop type 0x02 is undefined
+    expect((await fails(decode(`011913${"AB".repeat(20)}${"00".repeat(20)}14${"AB".repeat(20)}${"00".repeat(20)}`))).reason).toBe("bad_length"); // bridge door of 19 bytes
   });
 
   it("deeply nested objects fail fast", async () => {
@@ -511,13 +519,13 @@ describe("W-K08 errors", () => {
     expect(await fails(decode(both))).toMatchObject({ reason: "bad_type", message: expect.stringContaining("hop") });
   });
 
-  it("requiredBatchSigners: the Delegate in place of its Account, the Counterparty, and a Sponsor that is to sign; never the Batch's own Account", async () => {
+  it("requiredBatchSigners: the Delegate in place of its Account, the Counterparty, and a Sponsor that is to sign; never the Batch's own Account, in AccountID order", async () => {
     const [CAROL, DAN] = ["rLNaPoKeeBjZe2qs6x52yVPZpZ8td4dc6w", "r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7"];
-    const approvers = async (...inner: TxJson[]) => new Set(await run(requiredBatchSigners({ TransactionType: "Batch", Account: ALICE, RawTransactions: inner.map((RawTransaction) => ({ RawTransaction })) })));
-    expect(await approvers({ Account: BOB, Delegate: CAROL }, { Account: ALICE })).toEqual(new Set([CAROL]));
-    expect(await approvers({ Account: BOB, Delegate: ALICE })).toEqual(new Set());
-    expect(await approvers({ Account: ALICE, Counterparty: BOB })).toEqual(new Set([BOB]));
-    expect(await approvers({ Account: BOB, Sponsor: DAN, SponsorSignature: {} }, { Account: BOB, Sponsor: CAROL })).toEqual(new Set([BOB, DAN]));
+    const approvers = async (...inner: TxJson[]) => await run(requiredBatchSigners({ TransactionType: "Batch", Account: ALICE, RawTransactions: inner.map((RawTransaction) => ({ RawTransaction })) }));
+    expect(await approvers({ Account: BOB, Delegate: CAROL }, { Account: ALICE })).toEqual([CAROL]);
+    expect(await approvers({ Account: BOB, Delegate: ALICE })).toEqual([]);
+    expect(await approvers({ Account: ALICE, Counterparty: BOB })).toEqual([BOB]);
+    expect(await approvers({ Account: BOB, Sponsor: DAN, SponsorSignature: {} }, { Account: BOB, Sponsor: CAROL })).toEqual([DAN, BOB]); // DAN's AccountID (629C…) sorts before BOB's (F667…)
   });
 
   it("skips defined-but-not-serialized fields like rippled", async () => {
@@ -759,6 +767,13 @@ describe("W-K14 Number", () => {
     for (const bad of [1, 1n, null, "", " 1", "1 ", ".5", "1.", "1e", "e5", "0x10", "NaN", "Infinity", "--1", "1_000"])
       expect(await fails(encode(num(bad))), String(bad)).toMatchObject({ reason: "bad_type", field: "Number" });
     for (const big of ["1e40000", "1e-40000", "9".repeat(40000)]) expect((await fails(encode(num(big)))).reason, big.slice(0, 8)).toBe("out_of_range");
+  });
+
+  // rippled before the large mantissa scale wrote 10^15..10^16-1 mantissas.
+  it("a small-scale mantissa decodes by value and encodes back in the large scale", async () => {
+    const decoded = await run(decode(blobOf(10n ** 15n, -15)));
+    expect(decoded).toEqual({ Number: "1" });
+    expect(await run(encode(decoded))).toBe("910DE0B6B3A7640000FFFFFFEE");
   });
 
   it("decode needs 12 bytes", async () => {

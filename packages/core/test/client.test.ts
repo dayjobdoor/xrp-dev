@@ -504,6 +504,7 @@ describe("autofill / submit", () => {
     ["a Batch two signer lists of 17 have yet to approve", { TransactionType: "Batch", RawTransactions: [inner("Payment"), inner("Payment")] }, 34, "456"],
     ["an AMMCreate, whoever signs", { TransactionType: "AMMCreate" }, 2, "200000"],
     ["an AccountDelete", { TransactionType: "AccountDelete" }, 0, "200000"],
+    ["a ConfidentialMPTSend", { TransactionType: "ConfidentialMPTSend" }, 0, "120"],
   ])("charges %s what rippled does", async (_, tx, signersCount, fee) => {
     const { client } = stub({ ...h, server_state: { state: { validated_ledger: { reserve_inc: 200_000 } } } });
     expect((await Effect.runPromise(autofill(client, { Account: "rA", ...tx }, { signersCount, maxFeeDrops: 200_000n }))).Fee).toBe(fee);
@@ -556,6 +557,11 @@ describe("autofill / submit", () => {
 
   it.each([NaN, Infinity, 2 ** 60, 0, -5, 1.5, "100", 4_294_967_276, 2 ** 32, 2 ** 32 - 1])("rejects ledger_current_index %s from the node", async (bad) => {
     const { client } = stub({ ...h, fee: { drops: { open_ledger_fee: "12" }, ledger_current_index: bad }, ledger_current: { ledger_current_index: bad } });
+    expect((await run(autofill(client, { Account: "rA" }))).reason).toBe("no_result");
+  });
+
+  it.each(["-5", "1.5", "", "1e3"])("rejects open_ledger_fee %j from the node", async (bad) => {
+    const { client } = stub({ ...h, fee: { drops: { open_ledger_fee: bad }, ledger_current_index: 100 } });
     expect((await run(autofill(client, { Account: "rA" }))).reason).toBe("no_result");
   });
 

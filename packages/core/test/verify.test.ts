@@ -5,7 +5,7 @@ import { sign } from "ripple-keypairs";
 import { describe, expect, it } from "vite-plus/test";
 import { ECDSA, Wallet as XrplWallet, multisign } from "xrpl";
 import { publicKeyToAddress } from "../src/effect/address.js";
-import { decode, encode, signerMatchesAccount, verifyTransaction, type TxJson } from "../src/effect/codec.js";
+import { decode, encode, encodeForSigning, signerMatchesAccount, verifyTransaction, type TxJson } from "../src/effect/codec.js";
 import { bytesToHex } from "../src/crypto.js";
 
 const run = Effect.runPromise;
@@ -107,6 +107,17 @@ describe("verifyTransaction / signerMatchesAccount", () => {
       j.Signers[0]!.Signer.SigningPubKey = String(j.Signers[0]!.Signer.SigningPubKey).slice(2);
       expect(await run(verifyTransaction(await run(encode(j))))).toBe(false);
     });
+  });
+
+  it("a Number field in the pre-large-scale encoding decodes to the signed value but does not verify", async () => {
+    const unsigned = { TransactionType: "LoanSet", Account: a!.address, LoanBrokerID: "AB".repeat(32), PrincipalRequested: "1", Fee: "10", Sequence: 7, SigningPubKey: a!.publicKey };
+    const blob = await run(encode({ ...unsigned, TxnSignature: sign(bytesToHex(await run(encodeForSigning(unsigned))), a!.privateKey) }));
+    expect(await run(verifyTransaction(blob))).toBe(true);
+    // 1 as 10^15 x 10^-15 instead of 10^18 x 10^-18: its re-encoding is the signed bytes, the submitted ones are not.
+    const legacy = blob.replace("0DE0B6B3A7640000FFFFFFEE", "00038D7EA4C68000FFFFFFF1");
+    expect(legacy).not.toBe(blob);
+    expect((await run(decode(legacy))).PrincipalRequested).toBe("1");
+    expect(await run(verifyTransaction(legacy))).toBe(false);
   });
 
   it("multisigned: 32 valid Signers verify, 33 do not (rippled's limit)", async () => {

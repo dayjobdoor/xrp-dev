@@ -114,7 +114,7 @@ describe("verifyProofTx", () => {
     expect(verifyProofTx(tx_blob, scope("1.abc"))).toBe(wallet.address);
   });
 
-  it("refuses another challenge, app, origin or name, Sequence 1, and a nonzero Fee", async () => {
+  it("refuses another challenge, app, origin or name, Sequence 1, a nonzero Fee, and another TransactionType", async () => {
     const { tx_blob } = wallet.sign(proof("1.abc") as never);
     expect(verifyProofTx(tx_blob, scope("1.xyz"))).toBeUndefined();
     expect(verifyProofTx(tx_blob, { ...scope("1.abc"), app: "OTHER" })).toBeUndefined();
@@ -123,6 +123,8 @@ describe("verifyProofTx", () => {
     expect(verifyProofTx(wallet.sign(proof("1.abc", {}, "dave") as never).tx_blob, scope("1.abc"))).toBeUndefined();
     expect(verifyProofTx(wallet.sign(proof("1.abc", { Sequence: 1 }) as never).tx_blob, scope("1.abc"))).toBeUndefined();
     expect(verifyProofTx(wallet.sign(proof("1.abc", { Fee: "10" }) as never).tx_blob, scope("1.abc"))).toBeUndefined();
+    const payment = { TransactionType: "Payment", Destination: "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe", Amount: "1" };
+    expect(verifyProofTx(wallet.sign(proof("1.abc", payment) as never).tx_blob, scope("1.abc"))).toBeUndefined();
   });
 
   it("refuses a blob signed by a regular key", async () => {
@@ -262,6 +264,14 @@ describe("login (browser)", () => {
     const result = await login(spy as never, { app: APP, origin: ORIGIN, name: "dave", fetch: server as never });
     expect(result).toEqual({ address: wallet.address });
     expect(signed[0]).toMatch(new RegExp(`^${APP} login\\nOrigin: ${ORIGIN}\\nName: dave\\nChallenge: `));
+  });
+
+  it("a wallet that cannot sign messages signs the proof transaction, which the server accepts; no account or no blob rejects", async () => {
+    const proofWallet = (getAccount: () => Promise<{ address: string } | null>, sign: (tx: object) => Promise<{ tx_blob?: string }>) => ({ capabilities: { signMessage: false }, getAccount, sign, signMessage: async () => { throw new Error("must not be called"); } });
+    const signs = async (tx: object) => wallet.sign(tx as never);
+    expect(await login(proofWallet(async () => ({ address: wallet.address }), signs) as never, { app: APP, origin: ORIGIN, fetch: server as never })).toEqual({ address: wallet.address });
+    await expect(login(proofWallet(async () => null, signs) as never, { app: APP, origin: ORIGIN, fetch: server as never })).rejects.toThrow("not connected");
+    await expect(login(proofWallet(async () => ({ address: wallet.address }), async () => ({})) as never, { app: APP, origin: ORIGIN, fetch: server as never })).rejects.toThrow("did not return a signed transaction");
   });
 
   it("a page claiming another origin is refused", async () => {

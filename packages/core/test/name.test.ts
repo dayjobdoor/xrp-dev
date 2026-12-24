@@ -73,10 +73,11 @@ describe("parseName", () => {
     expect(parseName("a_b")).toEqual({ name: "a_b" });
   });
 
-  it("takes per-app rules: extra reserved words and another length", () => {
+  it("takes per-app rules: extra reserved words and another length, refusing a min above the max", () => {
     expect(parseName("gallery", { reserved: ["Gallery"] })).toEqual({ reason: "reserved" });
     expect(parseName("abcd", { min: 5 })).toEqual({ reason: "too_short" });
     expect(parseName("abcdef", { max: 5 })).toEqual({ reason: "too_long" });
+    expect(() => parseName("abcdef", { min: 6, max: 5 })).toThrow(RangeError);
   });
 
   it("validateName is the same rule as a tagged error", async () => {

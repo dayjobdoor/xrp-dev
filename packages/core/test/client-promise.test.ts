@@ -505,6 +505,10 @@ describe("W-R06 paginate", () => {
     expect(asked.map((a) => a.params)).toEqual([{ ledger_index: "validated" }, { ledger_index: 77, marker: "m" }]);
   });
 
+  it("ends at a page whose marker is null", async () => {
+    expect(await all(paginate(node({ account_lines: { lines: [1], ledger_index: 5, marker: null } }).client, "account_lines", {}, "lines"))).toEqual([1]);
+  });
+
   it("asks for no page the caller does not reach", async () => {
     const { client, calls } = node({ account_lines: (n: number) => ({ lines: [n], ledger_index: 5, marker: n }) });
     for await (const line of paginate(client, "account_lines", {}, "lines")) if (line === 2) break;
@@ -532,13 +536,14 @@ describe("Client", () => {
     return { seen, fetch };
   };
 
-  it("request takes (method, params) or xrpl.js' { command, ...params }, and resolves to the result", async () => {
+  it("request takes (method, params) or xrpl.js' { command, ...params } with options, and resolves to the result", async () => {
     const { seen, fetch } = recorder();
     const client = new Client("http://node.invalid/", { fetch });
     expect(await client.request("account_info", { account: "rA" })).toMatchObject({ echoed: "account_info" });
     expect(await client.request({ command: "account_info", account: "rA", ledger_index: "validated" })).toMatchObject({ echoed: "account_info" });
     expect(seen[0]!.body).toEqual({ method: "account_info", params: [{ account: "rA" }] });
     expect(seen[1]!.body).toEqual({ method: "account_info", params: [{ account: "rA", ledger_index: "validated" }] });
+    expect(await reasonOf(client.request({ command: "account_info" }, { signal: AbortSignal.abort() }))).toBe("aborted");
   });
 
   it("a network name selects the public node, and connect() pings", async () => {
