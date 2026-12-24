@@ -13,7 +13,7 @@ import {
   verifyMessage,
   verifyProofTx,
 } from "../src/auth.js";
-import { verifyTransaction } from "../src/codec.js";
+import { decode, encode, verifyTransaction } from "../src/codec.js";
 
 const SECRET = "test-secret";
 const APP = "TEST APP";
@@ -38,6 +38,9 @@ describe("challenge", () => {
     expect(await isFreshChallenge(SECRET, `${issuedAt}.${nonce}.${flip(mac)}`, opts)).toBe(false);
     expect(await isFreshChallenge(SECRET, `${issuedAt}.${flip(nonce)}.${mac}`, opts)).toBe(false);
     expect(await isFreshChallenge(SECRET, `${Number(issuedAt) + 1}.${nonce}.${mac}`, opts)).toBe(false);
+    // The same bytes written otherwise: a server that records spent challenges by their text must not see a new one.
+    expect(await isFreshChallenge(SECRET, `${issuedAt}.${nonce}.${mac.toLowerCase()}`, opts)).toBe(false);
+    expect(await isFreshChallenge(SECRET, `${c}.00`, opts)).toBe(false);
     expect(await isFreshChallenge(SECRET, c, { ...opts, app: "OTHER APP" })).toBe(false);
     expect(await isFreshChallenge(SECRET, c, { ...opts, origin: "https://evil.example" })).toBe(false);
     expect(await isFreshChallenge("other-secret", c, opts)).toBe(false);
@@ -137,6 +140,18 @@ describe("verifyProofTx", () => {
     expect(verifyProofTx("zz", scope("1.abc"))).toBeUndefined();
   });
 
+  it("refuses a proof whose signature does not verify", () => {
+    const tx = decode(wallet.sign(proof("1.abc") as never).tx_blob);
+    const signature = String(tx.TxnSignature);
+    const forged = encode({ ...tx, TxnSignature: `${signature.slice(0, -2)}${signature.endsWith("00") ? "01" : "00"}` });
+    expect(verifyProofTx(forged, scope("1.abc"))).toBeUndefined();
+  });
+
+  it("refuses a signed AccountSet without the login memo", () => {
+    const { Memos: _, ...memoless } = proof("1.abc");
+    expect(verifyProofTx(wallet.sign(memoless as never).tx_blob, scope("1.abc"))).toBeUndefined();
+  });
+
   it("refuses a multisigned blob even when the proof is otherwise valid and every Signer signed it", () => {
     const other = XrplWallet.fromSeed("snoPBrXtMeMyMHUVTgbuqAfg1SUTb");
     const multi = proof("1.abc", { Account: "rLNaPoKeeBjZe2qs6x52yVPZpZ8td4dc6w" });
@@ -159,7 +174,10 @@ describe("verifyLogin", () => {
     expect(await verifyLogin(SECRET, good)).toEqual({ address: wallet.address });
     const { signature: _, ...unsigned } = good;
     expect(await verifyLogin(SECRET, unsigned as never)).toEqual({ code: "invalid_request" });
+    const { publicKey: _key, ...keyless } = good;
+    expect(await verifyLogin(SECRET, keyless as never)).toEqual({ code: "invalid_request" });
     expect(await verifyLogin(SECRET, { ...good, challenge: "1.00" })).toEqual({ code: "challenge_invalid" });
+    expect(await verifyLogin(SECRET, { ...good, challenge: 7 as never })).toEqual({ code: "challenge_invalid" });
     expect(await verifyLogin(SECRET, { ...good, signature: "00" })).toEqual({ code: "signature_invalid" });
   });
 
@@ -255,14 +273,14 @@ describe("login (browser)", () => {
     if (url.endsWith("/api/auth/challenge")) return Response.json({ challenge: await createChallenge(SECRET, { app: APP, origin: ORIGIN }) });
     const body = JSON.parse(String(init?.body));
     const verified = await verifyLogin(SECRET, { app: APP, origin: ORIGIN, ...body });
-    return "code" in verified ? Response.json({ code: verified.code, message: verified.code }, { status: 401 }) : Response.json(verified);
+    return "code" in verified ? Response.json({ code: verified.code, message: verified.code }, { status: 401 }) : Response.json({ ...verified, ...(body.name !== undefined && { name: body.name }) });
   };
 
   it("signs a message naming the origin and the name, which the server accepts", async () => {
     const signed: string[] = [];
     const spy = { ...adapter, signMessage: async (m: string) => (signed.push(m), adapter.signMessage(m)) };
     const result = await login(spy as never, { app: APP, origin: ORIGIN, name: "dave", fetch: server as never });
-    expect(result).toEqual({ address: wallet.address });
+    expect(result).toEqual({ address: wallet.address, name: "dave" });
     expect(signed[0]).toMatch(new RegExp(`^${APP} login\\nOrigin: ${ORIGIN}\\nName: dave\\nChallenge: `));
   });
 
@@ -272,6 +290,27 @@ describe("login (browser)", () => {
     expect(await login(proofWallet(async () => ({ address: wallet.address }), signs) as never, { app: APP, origin: ORIGIN, fetch: server as never })).toEqual({ address: wallet.address });
     await expect(login(proofWallet(async () => null, signs) as never, { app: APP, origin: ORIGIN, fetch: server as never })).rejects.toThrow("not connected");
     await expect(login(proofWallet(async () => ({ address: wallet.address }), async () => ({})) as never, { app: APP, origin: ORIGIN, fetch: server as never })).rejects.toThrow("did not return a signed transaction");
+  });
+
+  it("by default posts to this site's /api/auth with the global fetch, for the page's own origin", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("location", { origin: ORIGIN });
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => (urls.push(url), server(url, init)));
+    onTestFinished(() => void vi.unstubAllGlobals());
+    expect(await login(adapter as never, { app: APP })).toEqual({ address: wallet.address });
+    expect(urls).toEqual(["/api/auth/challenge", "/api/auth/login"]);
+  });
+
+  it("without an origin outside a browser rejects before the wallet is asked", async () => {
+    let asked = false;
+    const spy = { ...adapter, signMessage: async (m: string) => ((asked = true), adapter.signMessage(m)) };
+    await expect(login(spy as never, { app: APP, fetch: server as never })).rejects.toThrow(/origin is required/);
+    expect(asked).toBe(false);
+  });
+
+  it("rejects a login answer that names no address", async () => {
+    const noAddress = (async (url: string, init?: RequestInit) => (url.endsWith("/api/auth/login") ? Response.json({}) : server(url, init))) as never;
+    await expect(login(adapter as never, { app: APP, origin: ORIGIN, fetch: noAddress })).rejects.toMatchObject({ name: "LoginError", status: 200 });
   });
 
   it("a page claiming another origin is refused", async () => {

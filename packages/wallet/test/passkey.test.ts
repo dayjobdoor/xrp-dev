@@ -5,7 +5,8 @@ import { ClientError } from "xrp-dev/effect";
 import { WalletError } from "../src/errors.js";
 import type { RpcClient } from "xrp-dev/effect/client";
 import { Effect } from "effect";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import * as keypairs from "ripple-keypairs";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import type { SubmittableTransaction } from "xrpl";
 import { MemoryStorageAdapter, WalletManager, type WalletAdapter } from "xrpl-connect";
 import { focused, PasskeyAdapter, PasskeyError, registerPasskey, type PasskeyAdapterOptions } from "../src/passkey.js";
@@ -17,6 +18,10 @@ const PRF = new Uint8Array(32).fill(9);
 const ADDRESS_FOR_PRF_9 = "rKGPScxUfLBjQDP6ZWudDHTirv8k2pMZBP";
 const ED25519_ADDRESS_FOR_PRF_9 = "r37SQWRD3GXJyxjffM1KoBpbot2MzFSqvB";
 const OTHER_PRF = new Uint8Array(32).fill(7);
+// The entropy of PRF_9 is pinned in wallet.test.ts from node:crypto's HKDF; its keys come from ripple-keypairs.
+const ENTROPY_FOR_PRF_9 = Buffer.from("becf842045be976731b04171409c422a", "hex");
+const keyForPrf9 = (algorithm: "ecdsa-secp256k1" | "ed25519") => Buffer.from(keypairs.deriveKeypair(keypairs.generateSeed({ entropy: ENTROPY_FOR_PRF_9, algorithm })).privateKey.slice(2), "hex");
+const PUBLIC_KEY_FOR_PRF_9 = "03038B29B41244875BE8B04837485D3B68D41B138F36875ECA338FAD13400BEF79";
 
 type Seen = { get: unknown[]; submit: unknown[]; prf: ArrayBufferLike[] };
 /** `prf` may be a function of the 0-based `credentials.get` call number, to model the user picking another passkey later. */
@@ -72,9 +77,27 @@ describe("K02 availability", () => {
     if (getClientCapabilities) globals.PublicKeyCredential = { getClientCapabilities };
     expect(await fakes(PRF).adapter.isAvailable()).toBe(available);
   });
-  it("no WebAuthn → isAvailable false", async () => {
+  it("no WebAuthn → isAvailable false, and connect and registerPasskey reject saying so", async () => {
+    vi.stubGlobal("navigator", undefined);
+    onTestFinished(() => void vi.unstubAllGlobals());
     const unused: RpcClient = { request: () => Effect.die(new Error("no request is expected")) };
-    expect(await new PasskeyAdapter({ network, client: unused }).isAvailable()).toBe(false);
+    const adapter = new PasskeyAdapter({ network, client: unused });
+    expect(await adapter.isAvailable()).toBe(false);
+    await expect(adapter.connect()).rejects.toThrow(/WebAuthn is not available/);
+    await expect(registerPasskey({ rp: { name: "xrp-dev" }, user: { id: new Uint8Array([1]), name: "a", displayName: "a" } })).rejects.toThrow(/WebAuthn is not available/);
+  });
+  it("without injected credentials, the browser's navigator.credentials is used", async () => {
+    vi.stubGlobal("navigator", { credentials: fakes(PRF).credentials });
+    onTestFinished(() => void vi.unstubAllGlobals());
+    const unused: RpcClient = { request: () => Effect.die(new Error("no request is expected")) };
+    expect((await new PasskeyAdapter({ network, client: unused }).connect()).address).toBe(ADDRESS_FOR_PRF_9);
+  });
+  it("a browser that answers null is a PasskeyError, for connect and for registerPasskey", async () => {
+    const { adapter, credentials } = fakes(PRF);
+    credentials.get = async () => null as unknown as Credential;
+    credentials.create = async () => null as unknown as Credential;
+    await expect(adapter.connect()).rejects.toBeInstanceOf(PasskeyError);
+    await expect(registerPasskey({ rp: { name: "xrp-dev" }, user: { id: new Uint8Array([1]), name: "a", displayName: "a" }, credentials })).rejects.toThrow(/not created/);
   });
   it("a passkey that returns no PRF result → connect rejects naming PRF and stays disconnected", async () => {
     const { adapter } = fakes(undefined);
@@ -91,6 +114,8 @@ describe("K03 connect and sign", () => {
     const asked = seen.get[0] as { publicKey: { extensions: { prf: { eval: { first: Uint8Array } } }; userVerification: string } };
     expect(asked.publicKey.extensions.prf.eval.first).toEqual(new TextEncoder().encode("xrp-dev/prf/v1"));
     expect(asked.publicKey.userVerification).toBe("required");
+    // An allowCredentials entry, even an empty one, would hide every passkey but that one.
+    expect(asked.publicKey).not.toHaveProperty("allowCredentials");
     const signed = await adapter.sign(payment(account.address));
     expect(await Effect.runPromise(verifyTransaction(signed.tx_blob!))).toBe(true);
     const sent = await adapter.signAndSubmit(payment(account.address));
@@ -112,14 +137,24 @@ describe("K03 connect and sign", () => {
     await expect(adapter.signMessage("hello")).rejects.toThrow(/not the connected account/);
     expect(seen.prf.map((output) => new Uint8Array(output).every((b) => b === 0))).toEqual([true, true, true, true]);
   });
-  it("registration leaves no copy of the PRF output or the entropy it was made from", async () => {
+  it.each([
+    ["secp256k1", keyForPrf9("ecdsa-secp256k1")],
+    ["ed25519", keyForPrf9("ed25519")],
+  ] as const)("%s: registration and connect leave no copy of the PRF output, the entropy or the key", async (algorithm, key) => {
     const { credentials } = fakes(PRF);
     const user = { id: new Uint8Array([1]), name: "a", displayName: "a" };
-    const { arrays, error } = await recordAllocations(() => registerPasskey({ rp: { name: "xrp-dev" }, user, credentials }));
-    expect(error).toBeUndefined();
-    // The entropy of PRF_9 is pinned in wallet.test.ts from node:crypto's HKDF.
-    expect(copiesOf(arrays, new Uint8Array(Buffer.from("becf842045be976731b04171409c422a", "hex")))).toBe(0);
-    expect(copiesOf(arrays, PRF)).toBe(0);
+    for (const run of [() => registerPasskey({ rp: { name: "xrp-dev" }, user, credentials, algorithm }), () => fakes(PRF, { algorithm }).adapter.connect()]) {
+      const { arrays, error } = await recordAllocations(run);
+      expect(error).toBeUndefined();
+      expect([ENTROPY_FOR_PRF_9, PRF, key].map((secret) => copiesOf(arrays, secret))).toEqual([0, 0, 0]);
+    }
+  });
+  it("a derivation with salt and info opens the account another app derived", async () => {
+    // solobank's frozen secp256k1 vector, pinned in wallet.test.ts: PRF = 0..31, salt = SHA-256(rpId), info per algorithm.
+    const prf = Uint8Array.from({ length: 32 }, (_, i) => i);
+    const salt = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("pjq.jp")));
+    const { adapter } = fakes(prf, { derivation: { salt, info: new TextEncoder().encode("solobank-xrpl-secp256k1-v2") } });
+    expect((await adapter.connect()).address).toBe("rJmi4wZtrYNnTKQVQ93DqPJsTXDJCoEm1C");
   });
 });
 
@@ -170,15 +205,38 @@ describe("refusals and autofill", () => {
 describe("K05 driven by the real xrpl-connect WalletManager", () => {
   const manager = (adapter: WalletAdapter, net: "testnet" | "mainnet") => new WalletManager({ adapters: [adapter], network: net, logger: { level: "silent" } });
 
-  it("connects on testnet without a networkMismatch, signs and submits through the manager", async () => {
+  it("connects on testnet without a networkMismatch, signs a message, signs and submits through the manager", async () => {
     const { adapter, seen } = fakes(PRF);
     const wm = manager(adapter, "testnet");
     const account = await wm.connect("xrp-dev-passkey");
     expect(account.network.id).toBe("testnet");
+    // The manager refuses a method the adapter's capabilities do not list.
+    expect((await wm.signMessage("hello")).signerAddress).toBe(account.address);
     const sent = await wm.signAndSubmit(payment(account.address) as never);
     expect(sent.engine_result).toBe("tesSUCCESS");
     expect(seen.submit).toHaveLength(1);
     await wm.disconnect();
+  });
+
+  it("asks a Xahau node for the fee of this very transaction", async () => {
+    const asked: unknown[] = [];
+    const client: RpcClient = {
+      request: (method: string, params?: object) => {
+        if (method === "fee") asked.push(params);
+        return Effect.succeed({ drops: { open_ledger_fee: "10" }, ledger_current_index: 50, account_data: { Sequence: 7 } });
+      },
+    };
+    const adapter = new PasskeyAdapter({ network, client, credentials: fakes(PRF).credentials, networkId: 21338, definitions: XAHAU_DEFINITIONS });
+    const { address } = await adapter.connect();
+    await adapter.sign({ TransactionType: "URITokenMint", Account: address, URI: "AB", Sequence: 1, LastLedgerSequence: 100 } as unknown as SubmittableTransaction);
+    expect(asked).toEqual([{ tx_blob: expect.stringMatching(/^[0-9A-F]+$/) }]);
+  });
+
+  it("an XRPL networkId without definitions signs with the XRPL's tables and no NetworkID", async () => {
+    const { adapter } = fakes(PRF, { networkId: 1 });
+    const { address } = await adapter.connect();
+    const signed = await adapter.sign(payment(address));
+    expect((await Effect.runPromise(decode(signed.tx_blob!))).NetworkID).toBeUndefined();
   });
 
   it("a Xahau networkId signs with Xahau's codec tables", async () => {
@@ -189,12 +247,13 @@ describe("K05 driven by the real xrpl-connect WalletManager", () => {
   });
 
   it.each([
-    ["Xahau definitions without a networkId", { definitions: XAHAU_DEFINITIONS }],
-    ["Xahau networkId without definitions", { networkId: 21338 }],
-    ["Xahau networkId with the XRPL's tables", { networkId: 21338, definitions: XRPL_DEFINITIONS }],
-    ["XRPL networkId with Xahau's tables", { networkId: 1, definitions: XAHAU_DEFINITIONS }],
-  ])("refuses at construction: %s", (_, extra) => {
+    ["Xahau definitions without a networkId", { definitions: XAHAU_DEFINITIONS }, /no `networkId`/],
+    ["Xahau networkId without definitions", { networkId: 21338 }, /pass `definitions: XAHAU_DEFINITIONS`/],
+    ["Xahau networkId with the XRPL's tables", { networkId: 21338, definitions: XRPL_DEFINITIONS }, /pass `definitions: XAHAU_DEFINITIONS`/],
+    ["XRPL networkId with Xahau's tables", { networkId: 1, definitions: XAHAU_DEFINITIONS }, /omit `definitions`/],
+  ])("refuses at construction, naming the fix: %s", (_, extra, fix) => {
     expect(() => fakes(PRF, extra)).toThrow(PasskeyError);
+    expect(() => fakes(PRF, extra)).toThrow(fix);
   });
 
   it("a custom XRPL network (networkId above 1024, not Xahau's) signs with the XRPL's tables and carries its NetworkID", async () => {
@@ -232,6 +291,7 @@ describe("page-load reconnect through the real WalletManager", () => {
     expect(second.seen.get).toHaveLength(0);
     const signed = await reloaded.sign(payment(address) as never);
     expect(second.seen.get).toHaveLength(1);
+    expect(second.seen.get[0]).toMatchObject({ publicKey: { allowCredentials: [{ type: "public-key", id: new Uint8Array([1, 2, 3]) }] } });
     expect(await Effect.runPromise(verifyTransaction(signed.tx_blob!))).toBe(true);
     expect((await Effect.runPromise(decode(signed.tx_blob!))).Account).toBe(address);
   });
@@ -281,6 +341,8 @@ describe("page-load reconnect through the real WalletManager", () => {
     expect(seen.get).toHaveLength(0);
     await adapter.connect();
     expect(seen.get[0]).toMatchObject({ publicKey: { allowCredentials: [{ type: "public-key", id: new Uint8Array([9]) }] } });
+    const same = fakes(PRF, { credentialId: new Uint8Array([1, 2, 3]) });
+    expect((await same.adapter.connect({ reconnect: true, address: wallet.address, publicKey: wallet.publicKey, credentialId: "AQID", algorithm: "secp256k1" } as never)).address).toBe(ADDRESS_FOR_PRF_9);
   });
 
   it("a stored credential id that is not base64url is refused as a PasskeyError", async () => {
@@ -295,6 +357,9 @@ describe("page-load reconnect through the real WalletManager", () => {
     const { adapter, seen } = fakes(PRF);
     await expect(adapter.connect({ reconnect: true } as never)).rejects.toThrow(/nothing to restore/);
     await expect(adapter.connect({ reconnect: true, address: "r", publicKey: "02" } as never)).rejects.toThrow(/nothing to restore/);
+    // Restored, an empty id would restrict every later prompt to a passkey that does not exist.
+    const emptyId = { reconnect: true, address: ADDRESS_FOR_PRF_9, publicKey: PUBLIC_KEY_FOR_PRF_9, credentialId: "", algorithm: "secp256k1" };
+    await expect(adapter.connect(emptyId as never)).rejects.toThrow(/nothing to restore/);
     expect(seen.get).toHaveLength(0);
     expect((await adapter.connect()).address).toBe(ADDRESS_FOR_PRF_9);
     expect(seen.get).toHaveLength(1);
@@ -329,9 +394,9 @@ describe("page-load reconnect through the real WalletManager", () => {
   it("signMessage reports the public key the signing wallet derived, not the stored text", async () => {
     const { adapter } = fakes(PRF);
     // The key of PRF_9 as a store might have lower-cased it.
-    const stored = "03038b29b41244875be8b04837485d3b68d41b138f36875eca338fad13400bef79";
+    const stored = PUBLIC_KEY_FOR_PRF_9.toLowerCase();
     await adapter.connect({ reconnect: true, address: ADDRESS_FOR_PRF_9, publicKey: stored, credentialId: "AQID", algorithm: "secp256k1" } as never);
-    expect((await adapter.signMessage("hello")).publicKey).toBe("03038B29B41244875BE8B04837485D3B68D41B138F36875ECA338FAD13400BEF79");
+    expect((await adapter.signMessage("hello")).publicKey).toBe(PUBLIC_KEY_FOR_PRF_9);
   });
 });
 
@@ -378,12 +443,21 @@ describe("registerPasskey", () => {
   });
 
   it.each([
-    ["no PRF at all", none, undefined],
-    ["`enabled` but no result on the follow-up", enabledOnly, none],
-  ])("%s: the OS is told to drop the passkey and registration fails", async (_, created, asserted) => {
+    ["no PRF at all, so no follow-up prompt", none, undefined, 0],
+    ["`enabled` but no result on the follow-up", enabledOnly, none, 1],
+  ])("%s: the OS is told to drop the passkey and registration fails", async (_, created, asserted, followUps) => {
     const signalled = browser();
-    const { credentials } = store(created, asserted);
+    const { calls, credentials } = store(created, asserted);
     await expect(registerPasskey({ rp, user, credentials })).rejects.toThrow(/PRF/);
+    expect(signalled).toEqual([{ rpId: "example.com", credentialId: "AQID" }]);
+    expect(calls.get).toHaveLength(followUps);
+  });
+
+  it("without rp.id, the page's hostname names the passkey the OS is told to drop", async () => {
+    const signalled = browser();
+    vi.stubGlobal("location", { hostname: "example.com" });
+    onTestFinished(() => void vi.unstubAllGlobals());
+    await expect(registerPasskey({ rp: { name: "xrp-dev" }, user, credentials: store(none).credentials })).rejects.toThrow(/PRF/);
     expect(signalled).toEqual([{ rpId: "example.com", credentialId: "AQID" }]);
   });
 
@@ -400,6 +474,14 @@ describe("registerPasskey", () => {
     const error = await registerPasskey({ rp, user, credentials }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(PasskeyError);
     expect((error as Error).message).toMatch(/dismissed/);
+  });
+
+  it("create runs in the click's task at once where the browser cannot say whether it has PRF", async () => {
+    browser();
+    const { calls, credentials } = store(withPrf);
+    const registering = registerPasskey({ rp, user, credentials });
+    expect(calls.create).toBe(1);
+    await registering;
   });
 
   it("create runs in the click's task once the PRF answer is known", async () => {
@@ -423,8 +505,10 @@ describe("registerPasskey", () => {
     ["a secp256k1 (the default)", undefined, "secp256k1", ADDRESS_FOR_PRF_9],
     ["an ed25519", "ed25519", "ed25519", ED25519_ADDRESS_FOR_PRF_9],
   ] as const)("registers %s account whose backup Secret Numbers restore the same address", async (_, algorithm, expected, address) => {
-    const { credentials } = store(withPrf);
+    const asked: unknown[] = [];
+    const credentials = { ...store(withPrf).credentials, create: async (o: unknown) => (asked.push(o), withPrf) };
     const out = await registerPasskey({ rp, user, credentials, ...(algorithm && { algorithm }) });
+    expect(asked).toMatchObject([{ publicKey: { rp, user: { id: new Uint8Array([1]), name: "a", displayName: "a" } } }]);
     expect(out.account).toMatchObject({ address, algorithm: expected });
     expect((await Effect.runPromise(Wallet.fromSecretNumbers(out.account.secretNumbers, { algorithm: out.account.algorithm }))).address).toBe(address);
   });
@@ -443,6 +527,14 @@ describe("every signature is its own passkey ceremony", () => {
     expect(seen.get).toHaveLength(4);
     for (const asked of seen.get.slice(1))
       expect(asked).toMatchObject({ publicKey: { userVerification: "required", allowCredentials: [{ type: "public-key", id: new Uint8Array([1, 2, 3]) }] } });
+  });
+
+  it("signMessage signs bytes as they are and reports them as hex", async () => {
+    const { adapter } = fakes(PRF);
+    await adapter.connect();
+    const out = await adapter.signMessage(Uint8Array.of(1, 2, 3));
+    expect(out.message).toBe("010203");
+    expect(keypairs.verify("010203", out.signature, out.publicKey)).toBe(true);
   });
 
   it("a different passkey's PRF is refused and nothing is signed or submitted", async () => {
@@ -646,6 +738,13 @@ describe("K06 a WebAuthn call waits for the window's focus (Firefox refuses it w
     expect(error).toBeInstanceOf(PasskeyError);
     expect(error.message).toMatch(/\(CredentialsContainer request is not allowed\.\)$/);
     expect(error.cause).toBe(refusal);
+  });
+
+  it("rethrows any other WebAuthn failure as it is, not as a dismissed prompt", async () => {
+    const failure = new DOMException("The relying party ID is not a registrable domain suffix.", "SecurityError");
+    const { adapter, credentials } = fakes(PRF);
+    credentials.get = async () => Promise.reject(failure);
+    expect(await adapter.connect().catch((e: unknown) => e)).toBe(failure);
   });
 
   it("keeps the plain message when the browser gave no reason", async () => {

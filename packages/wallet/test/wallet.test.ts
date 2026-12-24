@@ -129,7 +129,9 @@ describe("W-W09 Batch approvals", () => {
 describe("W-W05 Secret Numbers", () => {
   const numbers = "570521-598543-265488-209520-212450-201006-286214-581400";
   it("fixed vector (secp256k1 by default, like xrpl.js and Xaman) and checksum position", async () => {
-    expect((await run(Wallet.fromSecretNumbers(numbers))).address).toBe("rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh");
+    const secp = await run(Wallet.fromSecretNumbers(numbers));
+    expect(secp.address).toBe("rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh");
+    expect(secp.algorithm).toBe("secp256k1");
     expect((await run(Wallet.fromSecretNumbers(numbers, { algorithm: "ed25519" }))).address).toBe("rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf");
     const err = await run(Effect.flip(Wallet.fromSecretNumbers(numbers.replace(/581400$/, "581401"))));
     expect(err).toMatchObject({ reason: "bad_checksum", position: 8 });
@@ -145,7 +147,8 @@ describe("W-W05 Secret Numbers", () => {
         const ed = await run(Wallet.fromSecretNumbers(groups, { algorithm: "ed25519" }));
         expect(ed.address).toBe(new secretNumbersOracle.Account(groups).getAddress());
       }),
-      { numRuns: 100 },
+      // All ones: every group is 65535, the largest value.
+      { numRuns: 100, examples: [[new Uint8Array(16).fill(0xff)]] },
     );
   });
 });
@@ -189,9 +192,10 @@ describe("W-W06 PRF", () => {
 // snapshot reaches (sign() decodes first, so names are canonical), and Xahau's Import, whose XPOP hides an XRPL transaction.
 describe("signingRefusal", () => {
   /** An XPOP as an Import carries it: the hex of a JSON whose `transaction.blob` is the inner XRPL transaction. */
-  const xpop = (inner: Record<string, unknown>) =>
-    bytesToHex(new TextEncoder().encode(JSON.stringify({ transaction: { blob: encode({ Account: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", Fee: "10", Sequence: 1, SigningPubKey: "", ...inner }) } }))).toUpperCase();
+  const xpopOf = (blob: string) => bytesToHex(new TextEncoder().encode(JSON.stringify({ transaction: { blob } }))).toUpperCase();
+  const xpop = (inner: Record<string, unknown>) => xpopOf(encode({ Account: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", Fee: "10", Sequence: 1, SigningPubKey: "", ...inner }));
   const refused = expect.stringMatching(/署名しません/);
+  const unreadableXpop = "Import の XPOP を読めず、中の取引を確認できないため、署名しません。";
   it.each([
     ["a numeric TransactionType", { TransactionType: 5 }, refused],
     ["no TransactionType", {}, refused],
@@ -199,6 +203,16 @@ describe("signingRefusal", () => {
     ["an Import whose XPOP carries SignerListSet", { TransactionType: "Import", Blob: xpop({ TransactionType: "SignerListSet", SignerQuorum: 0 }) }, refused],
     ["an Import whose XPOP is not hex JSON", { TransactionType: "Import", Blob: "DEADBEEF" }, refused],
     ["an Import without an XPOP", { TransactionType: "Import" }, refused],
+    // Bytes 1-2 would read as Payment's code: a blob that does not open with TransactionType has no type to trust.
+    ["an Import whose inner blob does not open with its TransactionType", { TransactionType: "Import", Blob: xpopOf("1400000000") }, unreadableXpop],
+    ["an Import whose inner blob is one byte", { TransactionType: "Import", Blob: xpopOf("12") }, unreadableXpop],
+    ["a Batch holding null", { TransactionType: "Batch", RawTransactions: [null] }, "Batch の 1 番目の取引を読めないため、署名しません。"],
+    [
+      "a Batch whose second transaction is SetRegularKey",
+      { TransactionType: "Batch", RawTransactions: [{ RawTransaction: { TransactionType: "Payment" } }, { RawTransaction: { TransactionType: "SetRegularKey" } }] },
+      "Batch の 2 番目の取引: SetRegularKey は口座の管理権限を変えるため、署名しません。",
+    ],
+    ["an AccountSet disabling the master key", { TransactionType: "AccountSet", SetFlag: 4 }, "AccountSet（asfDisableMaster） は口座の管理権限を変えるため、署名しません。"],
     ["a Payment", { TransactionType: "Payment" }, undefined],
     ["an Import whose XPOP carries the burn-to-mint AccountSet", { TransactionType: "Import", Blob: xpop({ TransactionType: "AccountSet", OperationLimit: 21337 }) }, undefined],
     ["an Import whose XPOP carries a Payment", { TransactionType: "Import", Blob: xpop({ TransactionType: "Payment", Destination: "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe", Amount: "1" }) }, undefined],

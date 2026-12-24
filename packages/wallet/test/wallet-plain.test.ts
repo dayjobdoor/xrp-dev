@@ -229,8 +229,12 @@ describe("plain Wallet: synchronous, throws WalletError", () => {
     expect(reasonOf(() => Wallet.fromSeed(SEED).signMessage(data))).toBe("bad_message");
   });
 
-  it("signMessage signs text that starts like a prefix but has no zero byte", () => {
-    expect(Wallet.fromSeed(SEED).signMessage(new TextEncoder().encode("STX sign-in nonce"))).toMatch(/^[0-9A-F]+$/);
+  it.each([
+    ["text that starts like a prefix but has no zero byte", new TextEncoder().encode("STX sign-in nonce")],
+    ["lower-case letters before a zero byte", new TextEncoder().encode("stx\0 nonce")],
+    ["bytes below `A` before a zero byte", Uint8Array.of(1, 2, 3, 0, 4)],
+  ])("signMessage signs %s", (_, data) => {
+    expect(Wallet.fromSeed(SEED).signMessage(data)).toMatch(/^[0-9A-F]+$/);
   });
 });
 
