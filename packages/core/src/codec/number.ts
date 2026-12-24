@@ -3,7 +3,7 @@ import { DECIMAL_VALUE, throwCodec } from "./values.js";
 // STNumber as ripple-binary-codec has it: an 8-byte signed mantissa and a 4-byte signed exponent, both big-endian.
 // Normalisation, rounding and formatting follow that implementation step for step, so the bytes and strings agree.
 const MIN_MANTISSA = 10n ** 18n;
-const MIN_SHRUNK_MANTISSA = 10n ** 17n; // a mantissa over int64 is divided by ten, which lands just under 10^18
+const MIN_SHRUNK_MANTISSA = 922_337_203_685_477_581n; // a mantissa over int64 is divided by ten and rounded: 2^63 / 10
 const SMALL_MIN_MANTISSA = 10n ** 15n; // rippled's "Small" MantissaRange (Number.h)
 const MAX_MANTISSA = 10n ** 19n - 1n;
 const MAX_INT64 = (1n << 63n) - 1n;

@@ -4,6 +4,7 @@ import {
   ClientError,
   autofill,
   createFailoverClient,
+  decode,
   paginate,
   submit,
   PUBLIC_RPC_URLS,
@@ -467,6 +468,17 @@ describe("W-R06 paginate", () => {
   };
 
   // ledger_data names its ledger as a string.
+
+  it("a blob whose Number was rewritten to an equal, unnormalized one throws CodecError before anything is sent", async () => {
+    const { client, calls } = node({});
+    const blob = signedBlob({ TransactionType: "VaultCreate", Asset: { currency: "XRP" }, AssetsMaximum: "1000", Destination: undefined, Amount: undefined });
+    // 1000 as 10^18 * 10^-15, then as 10^15 * 10^-12: rippled reads both, and hashes the first.
+    const rewritten = blob.replace("0DE0B6B3A7640000FFFFFFF1", "00038D7EA4C68000FFFFFFF4");
+    expect(decode(rewritten)).toEqual(decode(blob));
+    expect(rewritten).not.toBe(blob);
+    await expect(submitAndWait(client, rewritten)).rejects.toMatchObject({ _tag: "CodecError" });
+    expect(calls).toEqual([]);
+  });
   it.each([77, "77"])("reads every page from the ledger of the first one (ledger_index %j)", async (ledger_index) => {
     const { client, asked } = node({ account_lines: (n: number) => (n < 3 ? { lines: [n], ledger_index, marker: `m${n}` } : { lines: [n], ledger_index }) });
     expect(await all(paginate(client, "account_lines", { account: ACCOUNT }, "lines"))).toEqual([1, 2, 3]);

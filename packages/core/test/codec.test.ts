@@ -713,10 +713,22 @@ describe("W-K14 Number", () => {
     await fc.assert(fc.property(wideNumber, matchesOracle), { numRuns: 3000 });
   }, 120_000);
 
-  it("canonical mantissas (|m| >= 10^17, or zero) decode like the oracle (3000 runs)", async () => {
+  /** 2^63 / 10, rounded: the least mantissa left when one over int64 loses a digit. */
+  const LEAST = 922_337_203_685_477_581n;
+
+  it.each([LEAST - 1n, 1n - LEAST, 10n ** 17n])("rejects the mantissa %s, which no writer leaves after dropping a digit", async (mantissa) => {
+    expect((await fails(decode(blobOf(mantissa, 1)))).reason).toBe("out_of_range");
+  });
+
+  it.each([LEAST, -LEAST])("a blob with the mantissa %s decodes and encodes back to itself", async (mantissa) => {
+    const blob = blobOf(mantissa, 1);
+    expect(await run(encode(await run(decode(blob))))).toBe(blob);
+  });
+
+  it("canonical mantissas (or zero) decode like the oracle (3000 runs)", async () => {
     const mantissas = fc.oneof(
-      fc.bigInt({ min: -(2n ** 63n) + 1n, max: 2n ** 63n - 1n }).filter((m) => m >= 10n ** 17n || m <= -(10n ** 17n)), // -2^63 has no positive twin: numberBytes never emits it
-      fc.bigInt({ min: 10n ** 17n, max: 10n ** 18n }),
+      fc.bigInt({ min: -(2n ** 63n) + 1n, max: 2n ** 63n - 1n }).filter((m) => m >= LEAST || m <= -LEAST), // -2^63 has no positive twin: numberBytes never emits it
+      fc.bigInt({ min: LEAST, max: 10n ** 18n }),
       fc.constant(0n),
     );
     const exponents = fc.oneof(fc.integer({ min: -40, max: 20 }), fc.constantFrom(0, 32768, -32768));
@@ -729,9 +741,8 @@ describe("W-K14 Number", () => {
     );
   }, 120_000);
 
-  it("every normalized mantissa and exponent decode to their own value, even where the oracle prints a shrunk mantissa wrongly (3000 runs)", async () => {
-    // ripple-binary-codec's plain-decimal branch assumes 19 digits, so a mantissa near 10^17 prints wrongly there.
-    const mantissas = fc.oneof(fc.bigInt({ min: 10n ** 17n, max: 2n ** 63n - 1n }), fc.bigInt({ min: -(2n ** 63n) + 1n, max: -(10n ** 17n) }));
+  it("every normalized mantissa and exponent decode to their own value (3000 runs)", async () => {
+    const mantissas = fc.oneof(fc.bigInt({ min: LEAST, max: 2n ** 63n - 1n }), fc.bigInt({ min: -(2n ** 63n) + 1n, max: -LEAST }));
     const exponents = fc.oneof(fc.integer({ min: -40, max: 20 }), fc.integer({ min: -32768, max: 32768 }));
     await fc.assert(
       fc.property(mantissas, exponents, async (mantissa, exponent) => {

@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import * as fx from "./effect/client.js";
-import { decode, hashTransaction, type Definitions, type TxJson } from "./codec.js";
-import { ClientError } from "./errors.js";
+import { decode, encode, hashTransaction, type Definitions, type TxJson } from "./codec.js";
+import { ClientError, CodecError } from "./errors.js";
 import { isRecord } from "./record.js";
 
 export { ClientError };
@@ -222,8 +222,9 @@ const noAnswer = (method: string) => new ClientError({ reason: "no_result", mess
  * Submits a signed blob and waits until it is in a validated ledger, like xrpl.js' `submitAndWait`. Rejects with
  * `ClientError`: `rejected` when the node answers `tem` (malformed, final) or the validated ledger shows that another
  * transaction used its Sequence or Ticket, `expired` when the validated ledger passes its `LastLedgerSequence` with the
- * Sequence or Ticket still unused, `timeout` or `aborted`. A blob that does not decode rejects with `CodecError`, before
- * anything is sent. A `tec` code is a validated outcome, so it resolves: check `transaction_result`.
+ * Sequence or Ticket still unused, `timeout` or `aborted`. A blob that does not decode, or that rippled would rewrite,
+ * rejects with `CodecError`, before anything is sent. A `tec` code is a validated outcome, so it resolves: check
+ * `transaction_result`.
  *
  * Any other first answer is provisional (the XRPL's "finality of results"): a node may keep a `tel` or `tef` transaction
  * and apply it later, so it is waited for like `tesSUCCESS`, and an outcome is only ever read from a validated ledger.
@@ -241,7 +242,11 @@ const noAnswer = (method: string) => new ClientError({ reason: "no_result", mess
  */
 export const submitAndWait = async (client: RpcClient, txBlob: string, options: SubmitAndWaitOptions = {}): Promise<SubmitAndWaitResult> => {
   const { timeoutMs = 90_000, intervalMs = 1_000, signal, definitions } = options;
-  const { LastLedgerSequence: lastLedger, Account: account, Sequence: sequence, TicketSequence: ticket } = decode(txBlob, definitions);
+  const tx = decode(txBlob, definitions);
+  // A Number (`AssetsMaximum`) has other encodings that rippled takes, normalizes and only then hashes: the transaction would
+  // apply under a hash this wait never looks up, and be reported `rejected`.
+  if (encode(tx, definitions) !== txBlob.toUpperCase()) throw new CodecError({ reason: "out_of_range", message: "a Number in the blob is not normalized, so its hash is not the transaction's" });
+  const { LastLedgerSequence: lastLedger, Account: account, Sequence: sequence, TicketSequence: ticket } = tx;
   const hash = hashTransaction(txBlob);
   const deadline = Date.now() + timeoutMs;
   let lastError: unknown;
