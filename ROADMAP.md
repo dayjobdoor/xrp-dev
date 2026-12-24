@@ -16,6 +16,13 @@ In `0.1.0-beta.2`: #2, `createRpcClient` sends `redirect: "manual"` instead of `
 
 Already in `0.1.0-beta.0`: publishing to the `latest` dist-tag (on 2026-12-06 it still shows `0.1.0-alpha.0` while `alpha` is `0.1.0-alpha.7`), and `submitAndWait` looking a resubmission's `tefPAST_SEQ` / `tefNO_TICKET` up instead of rejecting it on the first missed lookup.
 
+## Watching upstream
+
+Nothing to build yet; checked on 2026-12-24.
+
+- **Post-quantum signatures.** Ripple and the XRPL Foundation aim to propose signature code to the validators by the end of Q1 2027, with technical details in January 2027 ([announcement](https://www.tokenpost.com/news/technology/81649), [draft discussion](https://github.com/XRPLF/XRPL-Standards/discussions/295)). No algorithm is chosen: AlphaNet has tried four. It will touch `crypto`, the 33-byte key and signature checks in `codec`, `Wallet`, and what a passkey derives. An account can take a new key without changing its address, but this wallet refuses `SetRegularKey`, so moving a passkey account to such a key needs a decision on that refusal.
+- **Browsers and the public test nodes.** `NETWORK_PRESETS['xahau:testnet'].rpc` answers the CORS preflight with 405, and Ripple's testnet, devnet and mainnet nodes with 400, so a page cannot use them over HTTP. Their WebSocket URLs need no preflight.
+
 ## Shared account across apps (plan B: Related Origin Requests) and renamable names
 
 Plan only, nothing implemented (written 2026-11-20). The plan names the apps that will use `xrp-dev`, and this is the only prose place in the repo that does; the other mention is `packages/wallet/test/wallet.test.ts`, which names two apps as pinned derivation inputs (`AGENTS.md`, Boundary). Done when step 5 passes.
