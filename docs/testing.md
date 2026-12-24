@@ -24,11 +24,11 @@ Versions are in the `devDependencies` of the package manifests (`xrpl-mpp-sdk` i
 
 | Oracle | Used for |
 | --- | --- |
-| `ripple-binary-codec` | codec encode / decode, signing blobs, definitions; it has no XChainBridge fields, so tests comparing with it skip those (W-K09, W-K11, W-K13) |
+| `ripple-binary-codec` | codec encode / decode, signing blobs (also in `verify.test.ts`), definitions; it has no XChainBridge fields, so tests comparing with it skip those (W-K09, W-K11, W-K13) |
 | `ripple-keypairs` | seeds, keys, signatures |
 | `ripple-address-codec` | addresses and X-addresses |
 | `@xrplf/secret-numbers` | Secret Numbers |
-| `xrpl` | multi-signing (W-W04), transaction hashes (W-K11), wallets in the auth, name and verify tests |
+| `xrpl` | multi-signing (W-W04), Batch approvals (W-W09), transaction hashes (W-K11), ledger time (W-K20), wallets in the auth, name and verify tests |
 | `xrpl-connect` | the real `WalletManager` around the passkey adapter (K05) |
 | `mppx` | the real MPP server and client beside the x402 gate and around `xrp-dev/mpp`; only the Stripe API is a stub |
 | `xrpl-mpp-sdk` | the reference implementation of the MPP `xrpl` charge, with the mppx and xrpl.js it installs under itself: pays `xrp-dev/mpp/server` and is paid by `xrp-dev/mpp/client` |
@@ -160,7 +160,7 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | `packages/wallet/test/zeroing.test.ts` | key, entropy and PRF output the wallet allocates leave no live copy (architecture.md, Plain implementation) |
 | `packages/core/test/public-api.test.ts`, `plain-contracts.test.ts` | each module's plain functions and the Promise client return a value or throw their own error class (`plain-contracts`: which reason); the Effect adapters give the same values, or fail with the same class and reason |
 | `packages/wallet/test/wallet-plain.test.ts` | the plain `Wallet` is synchronous except the PRF path; bad input and its reason, the signing refusals of `signingRefusal` through `sign()`, the account a key may sign for, the `signMessage` prefix check |
-| `packages/core/test/client-promise.test.ts`, `test/ws-client.test.ts` | the Promise client, `submitAndWait`, and the WebSocket client against a real socket (Bun only) |
+| `packages/core/test/client-promise.test.ts`, `test/ws-client.test.ts` | the Promise client, `submitAndWait`, `createFailoverClient` and `paginate` (W-R06), and the WebSocket client against a real socket (Bun only) |
 | `packages/core/test/verify.test.ts` | `verifyTransaction`, `signerMatchesAccount`, `publicKeyToAddress` |
 | `packages/core/test/auth.test.ts`, `name.test.ts` | sign-in challenge and login verification; name rules and server helpers |
 | `packages/core/test/xahau.test.ts` | Xahau definitions and `autofill` with them (refused without a network id, before any request); encoding is checked by round trip only, with no blob from xahaud as a fixed vector |

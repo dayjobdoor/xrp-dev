@@ -115,7 +115,7 @@ const consumeChallenge = (nonce: string, expiresAtMs: number) => {
 
 app.get("/api/auth/challenge", async (c) => c.json({ challenge: await createChallenge(c.env.JWT_SECRET, { app: APP, origin: ORIGIN }) }));
 app.post("/api/auth/login", async (c) => {
-  const { challenge, signature, publicKey, proof, name } = await c.req.json(); // never spread the body: it must not set `app`, `origin` or `now`
+  const { challenge, signature, publicKey, proof, name } = await c.req.json<any>(); // never spread the body: it must not set `app`, `origin` or `now`
   const r = await verifyLogin(c.env.JWT_SECRET, { app: APP, origin: ORIGIN, challenge, signature, publicKey, proof, name, consumeChallenge }); // `{ address }` or `{ code }`; the credential is `{ signature, publicKey }` or `{ proof }` (TypeScript wants one of them; the body here is `any`)
   // set the session for r.address
 });
