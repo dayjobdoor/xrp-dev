@@ -509,6 +509,31 @@ describe("this server, against failures around settlement", () => {
     expect((await paidWith(shop, credential)).status).toBe(402);
   });
 
+  it.each([
+    ["pull", "fails"],
+    ["push", "fails"],
+    ["pull", "tries again"],
+  ])("serves a %s payment, and only once, when the store recorded it as paid, lost the answer and %s", async (mode, then) => {
+    const { ledger, http } = node();
+    const memory = Store.memory();
+    let txWrites = 0;
+    const store: Store.AtomicStore = {
+      ...memory,
+      // The second write of the transaction's record marks it paid (the first is its claim).
+      update: async (key, change) => {
+        const result = await memory.update(key, change);
+        if (!key.includes(":tx:") || ++txWrites !== 2) return result;
+        if (then === "tries again") return memory.update(key, change);
+        throw new Error("store answer lost");
+      },
+    };
+    const { shop } = ourShop(http, { store });
+    const credential =
+      mode === "pull" ? await answer(shop, http, keep) : await hashCredential(shop, ledger, (id) => ({ tx: { Account: payer.address, InvoiceID: invoiceIdFor(id) }, age: 0 }));
+    expect((await paidWith(shop, credential)).status).toBe(200);
+    expect((await paidWith(shop, credential)).status).toBe(402);
+  });
+
   it("records the submission before the broadcast: a store failing there sends nothing, and the credential is sent again", async () => {
     const { ledger, http } = node();
     const memory = Store.memory();

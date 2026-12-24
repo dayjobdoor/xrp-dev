@@ -197,8 +197,8 @@ const assertSecureUrl = (rpcUrl: string, allowInsecure: boolean): void => {
 /**
  * The `xrpl` method's `charge` for `Mppx.create({ methods: [...] })` of `mppx/server`. A route then charges with
  * `mppx.charge({ amount })` (drops for XRP) or `mppx["xrpl/charge"]`. Throws at construction on an invalid recipient,
- * currency or node URL, and on a request to a route whose XRP amount is not a whole number of drops or that sets
- * `methodDetails.invoiceId`: each payment is bound to its own challenge. Name an order with a `destinationTag`, or with
+ * currency or node URL, and on a request to a route whose XRP or MPT amount is not a whole number of drops or units, or
+ * that sets `methodDetails.invoiceId`: each payment is bound to its own challenge. Name an order with a `destinationTag`, or with
  * `externalId`, which is not matched against the route: fulfil the order the receipt's `externalId` names.
  */
 export const charge = (parameters: ChargeParameters) => {
@@ -390,12 +390,22 @@ export const charge = (parameters: ChargeParameters) => {
     });
 
   /** Marks the hash paid. Exactly one verification wins, so a payment buys one receipt however many look it up. */
-  const confirm = (txKey: string, retentionMs: number) =>
-    store.update(txKey, (current): Store.Change<unknown, boolean> => {
-      if (isRecord(current) && current.status === "confirmed") return { op: "noop", result: false };
-      // The record carries its own `expiresAt`; a backend TTL would wrap it in a shape xrpl-mpp-sdk does not read.
-      return { op: "set", value: { ...(isRecord(current) ? current : {}), status: "confirmed", usedAt: new Date().toISOString(), expiresAt: Date.now() + retentionMs }, result: true };
-    });
+  const confirm = async (txKey: string, retentionMs: number): Promise<boolean> => {
+    const confirmation = crypto.randomUUID();
+    try {
+      return await store.update(txKey, (current): Store.Change<unknown, boolean> => {
+        // Its own `confirmation`: a store that lost the answer to its write and tried again.
+        if (isRecord(current) && current.status === "confirmed") return { op: "noop", result: current.confirmation === confirmation };
+        // The record carries its own `expiresAt`; a backend TTL would wrap it in a shape xrpl-mpp-sdk does not read.
+        return { op: "set", value: { ...(isRecord(current) ? current : {}), status: "confirmed", confirmation, usedAt: new Date().toISOString(), expiresAt: Date.now() + retentionMs }, result: true };
+      });
+    } catch (e) {
+      // Written, but the answer was lost: the payer would be refused from here on, with the payment spent.
+      const record = await store.get(txKey).catch(() => undefined);
+      if (isRecord(record) && record.confirmation === confirmation) return true;
+      throw e;
+    }
+  };
 
   /** Records that this verification's blob may reach the node, so the same credential may later ask the ledger about it. */
   const markSubmitted = (challengeKey: string, owner: string) =>
@@ -512,7 +522,7 @@ export const charge = (parameters: ChargeParameters) => {
   return Method.toServer<typeof method, { currency: string; recipient: string }>(method, {
     defaults: { currency, recipient },
     request: ({ request }) => {
-      // The route's amount is not known before a request. A challenge for a fraction of a drop could never be paid.
+      // The route's amount is not known before a request. A challenge for a fraction of a drop or of an MPT's unit could never be paid.
       if (!/^\d+$/.test(request.amount)) {
         const asset = parseCurrency(request.currency);
         if (asset === "XRP") throw new Error(`an XRP amount is a whole number of drops (1 XRP = 1000000); got ${JSON.stringify(request.amount)}`);
