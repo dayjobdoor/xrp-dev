@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0-beta.8 (2026-12-24)
+## 0.1.0-beta.8 (2026-12-25)
 
 - **Security, breaking (`xrp-dev/mpp/server`)**: a route cannot set `methodDetails.invoiceId`: it is a type error, and an error on the route's first request, before anyone pays. Shared by several challenges, it let a stranger who read a payment's hash off the ledger present it before the payer, who was then refused. Remove it: each payment is bound to its own challenge. To name an order, set a `destinationTag` of its own, or `externalId`, which is not matched against the route: fulfil the order the receipt's `externalId` names. The client still pays challenges of other servers that carry one.
 - **Changed, breaking (`xrp-dev/x402`, `xrp-dev/mpp/server`)**: an XRP price that is not a whole number of drops (`"0.5"`) is an error, since nobody could pay it: `requirePayment` throws at construction, an mppx route on its first request. Write 0.5 XRP as `"500000"`. An mppx route refuses a fraction of an MPT's unit the same way. Issued currencies still take decimals.
