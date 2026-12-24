@@ -74,6 +74,7 @@ The `types: []` setting of `packages/tsconfig.base.json`, run by `bun run typech
 | W-C02 | RIPEMD-160 | fixed reference vectors |
 | W-C03 | Base58 round trip, leading zero bytes | property test |
 | W-C04 | Base58Check tampering is detected | one changed character gives `bad_checksum` |
+| W-C05 | hex without the engine's `Uint8Array.fromHex` and `toHex` (Node up to 24) | the same bytes and digits as with them |
 | W-E01 | ed25519 known answers | RFC 8032 section 7.1 |
 | W-E02 | invalid input is rejected | Wycheproof verdicts for secp256k1 and ed25519 |
 | W-E03 | known answers and rippled canonicality | pinned secp256k1 vector; mutated DER, out-of-range r / s, lengths outside 8 to 72, high-S all fail verification; small-order ed25519 key and S ≥ L fail |

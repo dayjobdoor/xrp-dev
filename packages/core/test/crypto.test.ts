@@ -46,6 +46,29 @@ describe("W-C03 base58", () => {
   });
 });
 
+describe("W-C05 hex", () => {
+  // Node up to 24 has neither Uint8Array.fromHex nor toHex; bun has both, so only a fresh copy of the module without them runs the loops.
+  it("converts the same way without the engine's Uint8Array.fromHex and toHex", async () => {
+    const native = Uint8Array as unknown as { fromHex?: unknown; prototype: { toHex?: unknown } };
+    const { fromHex } = native;
+    const { toHex } = native.prototype;
+    delete native.fromHex;
+    delete native.prototype.toHex;
+    let fallback: typeof import("../src/crypto/hex.js");
+    try {
+      const path = "../src/crypto/hex.ts?without-native";
+      fallback = await import(path);
+    } finally {
+      native.fromHex = fromHex;
+      native.prototype.toHex = toHex;
+    }
+    const every = Uint8Array.from({ length: 256 }, (_, i) => 255 - i);
+    const hex = bytesToHex(every);
+    expect(fallback.bytesToHex(every)).toBe(hex);
+    expect(fallback.hexToBytes(hex.toLowerCase())).toEqual(every);
+  });
+});
+
 describe("W-C04 base58check", () => {
   it("detects a single replaced character", async () => {
     const text = await run(base58CheckEncode(Uint8Array.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20)));

@@ -350,8 +350,13 @@ describe("W-K07 currency codes", () => {
     expect((await run(decode(out))).TakerGets).toMatchObject({ currency: "USD" });
   });
 
-  it("passes a 40-digit hex code through", async () => {
-    const code = "0158415500000000C1F76FF6ECB0BAC600000000";
+  it.each([
+    "0158415500000000C1F76FF6ECB0BAC600000000",
+    // Each holds three printable characters at bytes 12-14 but is no standard code: shown as those three, it would re-encode to other bytes.
+    "0000000000000000000000005852500000000000", // "XRP", which only the all-zero code is
+    "0000000000000000000000005553440100000000", // "USD" and byte 15
+    "0100000000000000000000005553440000000000", // "USD" and byte 0
+  ])("passes the 40-digit hex code %s through", async (code) => {
     const out = await run(encode(withCurrency(code)));
     expect(currencyHex(out)).toBe(code);
     expect(out).toBe(oracle.encode(withCurrency(code)));
@@ -439,6 +444,7 @@ describe("W-K08 errors", () => {
     ["zero's exponent on a non-zero mantissa", "0DE0B6B3A7640000" + "80000000"],
     ["an exponent above the maximum", "0DE0B6B3A7640000" + "00008001"],
     ["the most negative int64", "8000000000000000" + "00000000"],
+    ["the mantissa 10^16, just above the small scale", "002386F26FC10000" + "00000000"],
   ])("decode rejects an unnormalized Number: %s", async (_, tail) => {
     const blob = await run(encode({ AssetsMaximum: "1" }));
     const e = await fails(decode(blob.slice(0, -24) + tail));
@@ -446,11 +452,31 @@ describe("W-K08 errors", () => {
   });
 
   it("makeDefinitions rejects malformed tables and unknown type names with CodecError", () => {
-    const field = (type: string) => ["Foo", { nth: 1, type, isVLEncoded: false, isSerialized: true, isSigningField: true }];
-    const tables = { ...(definitions as object), FIELDS: [field("UInt8")] } as RawDefinitions;
+    const field = (over: object = {}) => ["Foo", { nth: 1, type: "UInt8", isVLEncoded: false, isSerialized: true, isSigningField: true, ...over }];
+    const tables = { ...(definitions as object), FIELDS: [field()] } as RawDefinitions;
     expect(() => makeDefinitions(tables)).not.toThrow();
-    for (const bad of [null, {}, { ...tables, FIELDS: "x" }, { ...tables, FIELDS: [null] }, { ...tables, FIELDS: [["Foo", { nth: "1" }]] }, { ...tables, TYPES: { UInt8: "16" } }, { ...tables, FIELDS: [field("NoSuchType")] }])
+    for (const bad of [
+      null,
+      {},
+      { ...tables, FIELDS: "x" },
+      { ...tables, FIELDS: [null] },
+      { ...tables, FIELDS: [["Foo", { nth: "1" }]] },
+      { ...tables, FIELDS: [["Foo", null]] },
+      { ...tables, FIELDS: [[5, field()[1]]] },
+      ...[{ nth: "1" }, { isVLEncoded: "no" }, { isSerialized: 1 }, { isSigningField: "false" }].map((over) => ({ ...tables, FIELDS: [field(over)] })),
+      { ...tables, TYPES: { UInt8: "16" } },
+      { ...tables, TRANSACTION_TYPES: { Payment: "0" } },
+      { ...tables, LEDGER_ENTRY_TYPES: { AccountRoot: "97" } },
+      { ...tables, TRANSACTION_RESULTS: { tesSUCCESS: "0" } },
+      { ...tables, FIELDS: [field({ type: "NoSuchType" })] },
+    ])
       expect(() => makeDefinitions(bad as never)).toThrow(CodecError);
+  });
+
+  it("a field of a type in TYPES that the codec does not know is bad_type, not a crash", async () => {
+    const field = ["Foo", { nth: 1, type: "Weird", isVLEncoded: false, isSerialized: true, isSigningField: true }];
+    const defs = makeDefinitions({ ...definitions, TYPES: { ...definitions.TYPES, Weird: 99 }, FIELDS: [field] } as RawDefinitions);
+    expect((await fails(encode({ Foo: "AA" }, defs))).reason).toBe("bad_type");
   });
 
   it.each(["ObjectEndMarker", "ArrayEndMarker"])("encode rejects the %s pseudo-field", async (name) => {
@@ -471,6 +497,15 @@ describe("W-K08 errors", () => {
     ["an array member with two keys", payment({ Memos: [{ Memo: {}, Extra: {} }] })],
     ["an array member that is not an object field", payment({ Memos: [{ Account: ALICE }] })],
     ["an unknown TransactionType", payment({ TransactionType: "Nonsense" })],
+    ["an array member that is null", payment({ Memos: [null] })],
+    ["an array member that is not an object field, holding an object", payment({ Memos: [{ Account: { Fee: "10" } }] })],
+    ["a path hop that is null", payment({ Paths: [[null]] })],
+    ["a path hop with an unknown key", payment({ Paths: [[{ account: ALICE, acount: BOB }]] })],
+    ["an amount with a null currency", payment({ Amount: { currency: null, issuer: ALICE, value: "1" } })],
+    ["an Issue that is null", { Asset: null }],
+    ["a bridge that is null", { XChainBridge: null }],
+    ["a UInt64 number below zero", { OwnerNode: -1 }],
+    ["a UInt64 number beyond 2^53", { OwnerNode: 2 ** 64 }],
     ["an Issue with a member too many", { Asset: { currency: "USD", issuer: ALICE, value: "1" } }],
     ["an Issue of XRP with an issuer", { Asset: { currency: "XRP", issuer: ALICE } }],
     ["a bridge without its issues", { XChainBridge: { LockingChainDoor: ALICE, IssuingChainDoor: BOB } }],
@@ -481,6 +516,12 @@ describe("W-K08 errors", () => {
     ["null instead of an object", null as never],
   ])("wrong JSON type → bad_type: %s", async (_, bad) => {
     expect((await fails(encode(bad))).reason).toBe("bad_type");
+  });
+
+  it("a UInt64 takes a non-negative safe integer as well as its string, up to 2^64 - 1", async () => {
+    expect(await run(encode({ OwnerNode: 0 }))).toBe("340000000000000000");
+    expect(await run(encode({ OwnerNode: "FFFFFFFFFFFFFFFF" }))).toBe("34FFFFFFFFFFFFFFFF");
+    expect(await run(decode(await run(encode({ MaximumAmount: "18446744073709551615" }))))).toEqual({ MaximumAmount: "18446744073709551615" });
   });
 
   it("out-of-range integers and wrong-size hashes", async () => {
@@ -501,11 +542,15 @@ describe("W-K08 errors", () => {
     expect((await fails(decode("2400000001" + "2200000002"))).reason).toBe("bad_type"); // out of order
     expect((await fails(decode("E1"))).reason).toBe("bad_type"); // stray object end
     expect((await fails(decode("F1"))).reason).toBe("bad_type"); // stray array end
-    expect((await fails(decode("F92200000000E1F1"))).reason).toBe("bad_type"); // Memos holding Flags, which is no object
+    expect((await fails(decode("F922E1F1"))).reason).toBe("bad_type"); // Memos holding Flags, which is no object
+    expect((await fails(decode("F9E1E1F1"))).reason).toBe("bad_type"); // Memos holding an object end marker
+    expect((await fails(decode("EA"))).reason).toBe("bad_length"); // a Memo that never ends
+    expect((await fails(decode("12FFFF"))).reason).toBe("bad_type"); // TransactionType code 65535 names no transaction
     expect((await fails(decode("7305AA"))).reason).toBe("bad_length"); // VL longer than the data
     expect((await fails(decode("01010061"))).reason).toBe("bad_type"); // LedgerEntryType AccountRoot with its type code in the long form
     expect((await fails(decode("10010061"))).reason).toBe("bad_type"); // the same with its field code in the long form
-    expect((await fails(decode("73FF"))).reason).toBe("bad_length"); // no length prefix starts with 0xFF
+    // No length prefix starts with 0xFF, even when the data is as long as one read as a 3-byte prefix would announce.
+    expect((await fails(decode(`73FF0000${"00".repeat(929_985)}`))).reason).toBe("bad_length");
     expect((await fails(decode(`011321${"AB".repeat(33)}`))).reason).toBe("bad_length"); // Vector256 of 33 bytes
     expect((await fails(decode("01120200"))).reason).toBe("bad_type"); // path hop type 0x02 is undefined
     expect((await fails(decode(`011913${"AB".repeat(20)}${"00".repeat(20)}14${"AB".repeat(20)}${"00".repeat(20)}`))).reason).toBe("bad_length"); // bridge door of 19 bytes
@@ -540,6 +585,13 @@ describe("W-K08 errors", () => {
     expect(await approvers({ Account: BOB, Delegate: ALICE })).toEqual([]);
     expect(await approvers({ Account: ALICE, Counterparty: BOB })).toEqual([BOB]);
     expect(await approvers({ Account: BOB, Sponsor: DAN, SponsorSignature: {} }, { Account: BOB, Sponsor: CAROL })).toEqual([DAN, BOB]); // DAN's AccountID (629C…) sorts before BOB's (F667…)
+  });
+
+  it.each<[string, unknown]>([
+    ["missing", undefined],
+    ["holding null", [null]],
+  ])("requiredBatchSigners refuses RawTransactions %s with bad_type", async (_, RawTransactions) => {
+    expect((await fails(requiredBatchSigners({ TransactionType: "Batch", Account: ALICE, RawTransactions }))).reason).toBe("bad_type");
   });
 
   it("skips defined-but-not-serialized fields like rippled", async () => {

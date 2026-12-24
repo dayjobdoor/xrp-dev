@@ -5,10 +5,11 @@ import { sign } from "ripple-keypairs";
 import { describe, expect, it } from "vite-plus/test";
 import { ECDSA, Wallet as XrplWallet, multisign } from "xrpl";
 import { publicKeyToAddress } from "../src/effect/address.js";
-import { decode, encode, encodeForSigning, signerMatchesAccount, verifyTransaction, type TxJson } from "../src/effect/codec.js";
+import { combineSigners, decode, encode, encodeForSigning, signerMatchesAccount, verifyTransaction, type TxJson } from "../src/effect/codec.js";
 import { bytesToHex } from "../src/crypto.js";
 
 const run = Effect.runPromise;
+const failure = (e: Effect.Effect<unknown, { reason: string }>) => run(Effect.flip(e));
 const tx = (account: string) => ({ TransactionType: "Payment", Account: account, Destination: "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe", Amount: "1", Fee: "12", Sequence: 7, Flags: 0 });
 
 describe("verifyTransaction / signerMatchesAccount", () => {
@@ -16,13 +17,17 @@ describe("verifyTransaction / signerMatchesAccount", () => {
   const THIRD = "rLNaPoKeeBjZe2qs6x52yVPZpZ8td4dc6w";
   const [a, b] = ["snoPBrXtMeMyMHUVTgbuqAfg1SUTb", "sEdSJHS4oiAdz7w2X2ni1gFiqtbJHqE"].map((s) => XrplWallet.fromSeed(s));
 
-  it("single-signed blobs verify and match their account", async () => {
-    const { tx_blob } = a!.sign(tx(a!.address) as never);
+  it.each([
+    ["03", "snoPBrXtMeMyMHUVTgbuqAfg1SUTb"],
+    ["02", "spjjbwMsTH4r4gEAxKR79HGMooipq"],
+  ])("single-signed blobs by a secp256k1 key starting %s verify and match their account", async (_, seed) => {
+    const w = XrplWallet.fromSeed(seed);
+    const { tx_blob } = w.sign(tx(w.address) as never);
     expect(await run(verifyTransaction(tx_blob))).toBe(true);
     expect(await run(signerMatchesAccount(tx_blob))).toBe(true);
-    // b's key signing for a, as a regular key would; xrpl.js signs another account only with `masterAddress`.
-    const byRegularKey = XrplWallet.fromSeed("sEdSJHS4oiAdz7w2X2ni1gFiqtbJHqE", { masterAddress: a!.address });
-    expect(await run(signerMatchesAccount(byRegularKey.sign(tx(a!.address) as never).tx_blob))).toBe(false);
+    // b's key signing for w, as a regular key would; xrpl.js signs another account only with `masterAddress`.
+    const byRegularKey = XrplWallet.fromSeed("sEdSJHS4oiAdz7w2X2ni1gFiqtbJHqE", { masterAddress: w.address });
+    expect(await run(signerMatchesAccount(byRegularKey.sign(tx(w.address) as never).tx_blob))).toBe(false);
   });
 
   it("multisigned: ascending Signers verify; reversed or duplicated do not", async () => {
@@ -92,8 +97,30 @@ describe("verifyTransaction / signerMatchesAccount", () => {
     it.each([
       ["no SigningPubKey", { SigningPubKey: undefined }],
       ["BatchSigners on another type than Batch", { BatchSigners: [{ BatchSigner: { Account: THIRD, SigningPubKey: a!.publicKey, TxnSignature: "00" } }] }],
+      ["Signers holding a Memo", { Signers: [{ Memo: { MemoData: "AB" } }] }],
     ])("multisigned: %s", async (_, change) => {
       expect(await run(verifyTransaction(await run(encode({ ...(await multi()), ...change }))))).toBe(false);
+    });
+
+    it.each<[string, (j: TxJson) => TxJson]>([
+      ["an empty SigningPubKey but no Signers", (j) => ({ ...j, Signers: undefined })],
+      ["Signers and a TxnSignature", (j) => ({ ...j, TxnSignature: "AB" })],
+      ["Signers and a SigningPubKey", (j) => ({ ...j, SigningPubKey: a!.publicKey })],
+      ["Signers holding a Memo", (j) => ({ ...j, Signers: [{ Memo: { MemoData: "AB" } }] })],
+    ])("combineSigners refuses a blob with %s, which is not multisigned", async (_, change) => {
+      const blob = await run(encode(change(await multi())));
+      expect((await failure(combineSigners([blob]))).reason).toBe("bad_type");
+    });
+
+    // The Account signs the Batch; what is wrong is in what only the Batch check reads.
+    it.each<[string, TxJson]>([
+      ["it has no RawTransactions", {}],
+      ["an inner transaction has no Account", { RawTransactions: [{ RawTransaction: { TransactionType: "Payment" } }] }],
+      ["its BatchSigners hold a Memo", { RawTransactions: [{ RawTransaction: { Account: THIRD } }], BatchSigners: [{ Memo: { MemoData: "AB" } }] }],
+    ])("a Batch is false, not an error, when %s", async (_, { BatchSigners, ...fields }) => {
+      const unsigned = { TransactionType: "Batch", Account: a!.address, Flags: 0x00010000, Fee: "10", Sequence: 7, SigningPubKey: a!.publicKey, ...fields };
+      const TxnSignature = sign(bytesToHex(await run(encodeForSigning(unsigned))), a!.privateKey);
+      expect(await run(verifyTransaction(await run(encode({ ...unsigned, TxnSignature, BatchSigners }))))).toBe(false);
     });
 
     it("multisigned: one signature that does not match its key", async () => {
@@ -120,12 +147,13 @@ describe("verifyTransaction / signerMatchesAccount", () => {
     expect(await run(verifyTransaction(legacy))).toBe(false);
   });
 
-  it("multisigned: 32 valid Signers verify, 33 do not (rippled's limit)", async () => {
+  it("multisigned: 32 Signers (rippled's limit) combine and verify, 33 do neither", async () => {
     const t = tx(THIRD);
     const wallets = Array.from({ length: 33 }, (_, i) => XrplWallet.fromEntropy(new Uint8Array(16).fill(i + 1), { algorithm: ECDSA.ed25519 }));
     const blobs = wallets.map((w) => w.sign(t as never, true).tx_blob);
-    expect(await run(verifyTransaction(multisign(blobs.slice(0, 32))))).toBe(true);
+    expect(await run(verifyTransaction((await run(combineSigners(blobs.slice(0, 32)))).tx_blob))).toBe(true);
     expect(await run(verifyTransaction(multisign(blobs)))).toBe(false);
+    expect((await failure(combineSigners(blobs))).reason).toBe("out_of_range");
   });
 });
 

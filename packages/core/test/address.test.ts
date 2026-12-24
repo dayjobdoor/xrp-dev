@@ -109,6 +109,7 @@ describe("X-address edge cases", () => {
 describe("W-A03 invalid addresses", () => {
   it.each([
     ["a 19-byte account with a valid checksum", Effect.runSync(base58CheckEncode(new Uint8Array(20)))],
+    ["a 20-byte account under another version byte", Effect.runSync(base58CheckEncode(Uint8Array.of(1, ...new Uint8Array(20))))],
     ["a character missing", GENESIS.slice(0, -1)],
     ["character outside the alphabet", `${GENESIS.slice(0, -1)}0`],
     ["checksum mismatch", `${GENESIS.slice(0, -1)}${GENESIS.endsWith("h") ? "j" : "h"}`],
