@@ -16,7 +16,7 @@
     "xrp-dev": "workspace:^"
   },
   "peerDependencies": {
-    "mppx": "^0.23.5"
+    "mppx": "^0.23.5 || ^0.24.0"
   },
   "devDependencies": {
     "mppx": "0.23.9",
