@@ -158,6 +158,24 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     await expect(ourShop(http, {}, "1000000", undefined, { invoiceId: "C0FFEE".padEnd(64, "0") }).shop(new Request(URL_))).rejects.toThrow("cannot set methodDetails.invoiceId");
   });
 
+  it("names the order in the receipt, by the challenge's externalId", async () => {
+    const { http } = node();
+    const mppx = Mppx.create({ methods: [ourShop(http).method], secretKey: "k".repeat(32) });
+    const shop: Shop = async (request) => {
+      const result = await mppx.charge({ amount: "1000000", externalId: "order-1" })(request);
+      return result.status === 402 ? result.challenge : result.withReceipt(PAID());
+    };
+    expect(Receipt.fromResponse(await paidWith(shop, await answer(shop, http, keep)))).toMatchObject({ externalId: "order-1" });
+  });
+
+  it("throws at setup for a recipient that is not an address", () => {
+    expect(() => ourShop("https://rpc.example/", { recipient: "rNope" })).toThrow("not a classic address");
+  });
+
+  it("throws at setup for a node reached without TLS", () => {
+    expect(() => ourShop("http://rpc.example/")).toThrow("allowInsecureTransport");
+  });
+
   it("pays once for a credential presented twice", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);
