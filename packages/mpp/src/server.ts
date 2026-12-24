@@ -198,8 +198,8 @@ const assertSecureUrl = (rpcUrl: string, allowInsecure: boolean): void => {
  * The `xrpl` method's `charge` for `Mppx.create({ methods: [...] })` of `mppx/server`. A route then charges with
  * `mppx.charge({ amount })` (drops for XRP) or `mppx["xrpl/charge"]`. Throws at construction on an invalid recipient,
  * currency or node URL, and on a request to a route whose XRP amount is not a whole number of drops or that sets
- * `methodDetails.invoiceId`: each payment is bound to its own challenge. Name an order with `externalId`, which the
- * receipt repeats, or with a `destinationTag`.
+ * `methodDetails.invoiceId`: each payment is bound to its own challenge. Name an order with a `destinationTag`, or with
+ * `externalId`, which is not matched against the route: fulfil the order the receipt's `externalId` names.
  */
 export const charge = (parameters: ChargeParameters) => {
   const {
