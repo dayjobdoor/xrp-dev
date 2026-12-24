@@ -98,7 +98,7 @@ describe("MPP beside x402", () => {
     expect(res.headers.get("Cache-Control")).toBe("no-store");
   });
 
-  it("keeps mppx's receipt when the handler sets a header of the same name", async () => {
+  it("keeps mppx's receipt when the handler sets a header of the same name, and drops what the handler deletes", async () => {
     const facilitator: Facilitator = { verify: async () => ({ isValid: true }), settle: async () => ({ success: true, transaction: "TX" }) };
     // As mppx's respondReceipt does: the handler's headers, then the receipt.
     const withReceipt = (handled?: Response) => {
@@ -108,10 +108,17 @@ describe("MPP beside x402", () => {
       return new Response(handled.body, { headers });
     };
     const app = new Hono<Env>();
+    app.use("/r", async (c, next) => {
+      c.header("X-Early", "set before the gate");
+      await next();
+    });
     app.use("/r", requirePayment({ price: "1", payToAddress: "rPay", network: "xrpl:1", facilitator, mpp: async () => ({ status: 200, withReceipt }) }));
-    app.get("/r", (c) => c.text("paid", 200, { "Payment-Receipt": "the handler's", "X-Handler": "kept" }));
+    app.get("/r", (c) => {
+      c.header("X-Early", undefined);
+      return c.text("paid", 200, { "Payment-Receipt": "the handler's", "X-Handler": "kept" });
+    });
     const res = await app.request("http://shop.test/r", { headers: { Authorization: "Payment credential" } });
-    expect([res.headers.get("Payment-Receipt"), res.headers.get("X-Handler")]).toEqual(["mppx's", "kept"]);
+    expect([res.headers.get("Payment-Receipt"), res.headers.get("X-Handler"), res.headers.get("X-Early")]).toEqual(["mppx's", "kept", null]);
   });
 
   // 500: mppx could not learn whether the charge went through.
@@ -127,6 +134,10 @@ describe("MPP beside x402", () => {
     });
     const app = new Hono<Env>();
     app.use(cors({ origin: "https://app.test" }));
+    app.use(async (c, next) => {
+      c.header("Vary", "Accept-Language");
+      await next();
+    });
     app.use("/r", requirePayment({ price: "1", payToAddress: "rPay", network: "xrpl:1", facilitator, mpp }));
     app.get("/r", (c) => {
       c.header("Set-Cookie", "session=granted");
@@ -137,7 +148,7 @@ describe("MPP beside x402", () => {
     expect(res.status).toBe(status);
     expect(await res.text()).toBe("pay again");
     expect(res.headers.get("Access-Control-Allow-Origin")).toBe("https://app.test");
-    expect(res.headers.get("Vary")?.split(", ").sort()).toEqual(["Authorization", "Origin", "PAYMENT-SIGNATURE"]);
+    expect(res.headers.get("Vary")?.split(", ").sort()).toEqual(["Accept-Language", "Authorization", "Origin", "PAYMENT-SIGNATURE"]);
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     expect(res.headers.get("Set-Cookie")).toBeNull();
     expect(res.headers.get("WWW-Authenticate")).toBe('Payment id="c"');

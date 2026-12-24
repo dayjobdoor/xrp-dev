@@ -422,6 +422,14 @@ describe("W-R06 createFailoverClient", () => {
     expect(seen).toEqual([signal, signal]);
   });
 
+  it("goes back to the first node after another one answered with broken JSON, which may be a broken node", async () => {
+    const [a, b] = [node({ tx: down("timeout") }), node({ tx: down("bad_json") })];
+    const client = createFailoverClient([a.client, b.client]);
+    await expect(client.request("tx")).rejects.toMatchObject({ reason: "bad_json" });
+    await expect(client.request("tx")).rejects.toMatchObject({ reason: "bad_json" });
+    expect([a.calls.length, b.calls.length]).toEqual([2, 2]);
+  });
+
   it("asks each node once, then rejects with the last error; an empty list is refused", async () => {
     const [a, b] = [node({ ping: down("http") }), node({ ping: down("timeout") })];
     await expect(createFailoverClient([a.client, b.client]).request("ping")).rejects.toMatchObject({ reason: "timeout" });
@@ -437,19 +445,19 @@ describe("W-R06 createFailoverClient", () => {
     expect(b.calls).toEqual([]);
   });
 
-  it("stops waiting on an abort even when the client ignores its signal, also through paginate", async () => {
-    const deaf: RpcClient = { request: () => new Promise(() => {}) };
-    const calls = [
-      (signal: AbortSignal) => createFailoverClient([deaf]).request("ping", undefined, { signal }),
-      (signal: AbortSignal) => paginate(deaf, "account_lines", {}, "lines", { signal }).next(),
-      (signal: AbortSignal) => paginate(deaf, "nft_sell_offers", {}, "offers", { signal }).next(),
-    ];
-    for (const call of calls) {
-      const stop = new AbortController();
-      const waiting = reasonOf(call(stop.signal));
-      stop.abort();
-      expect(await waiting).toBe("aborted");
-    }
+  it.each([
+    ["createFailoverClient", (client: RpcClient, signal: AbortSignal) => createFailoverClient([client]).request("ping", undefined, { signal })],
+    ["paginate", (client: RpcClient, signal: AbortSignal) => paginate(client, "account_lines", {}, "lines", { signal }).next()],
+    ["paginate's look at the ledger", (client: RpcClient, signal: AbortSignal) => paginate(client, "nft_sell_offers", {}, "offers", { signal }).next()],
+  ])("%s stops waiting on an abort when the client ignores its signal, and sends nothing for a signal already aborted", async (_, call) => {
+    let sent = 0;
+    const deaf: RpcClient = { request: () => (sent++, new Promise(() => {})) };
+    const stop = new AbortController();
+    const waiting = reasonOf(call(deaf, stop.signal));
+    stop.abort();
+    expect(await waiting).toBe("aborted");
+    expect(await reasonOf(call(deaf, stop.signal))).toBe("aborted");
+    expect(sent).toBe(1);
   });
 });
 

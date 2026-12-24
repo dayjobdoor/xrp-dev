@@ -650,7 +650,7 @@ async function serveMpp<E extends GateEnv>(c: Context<E>, next: () => Promise<vo
   if (!receipted.headers.has("Payment-Receipt")) {
     // The middleware before the gate is not the unpaid handler: without cors()'s headers a browser cannot read the refusal.
     const own = new Set(receipted.headers.keys());
-    for (const [name, value] of before) if (!own.has(name) && name !== "vary" && name !== "content-type") c.header(name, value, { append: true });
+    for (const [name, value] of before) if (!own.has(name) && name !== "vary") c.header(name, value, { append: true });
   }
   const vary = before.get("Vary")?.split(",").map((name) => name.trim()) ?? [];
   finalizeHeaders(c, [...vary, HEADER_PAYMENT_SIGNATURE, "Authorization"]);
