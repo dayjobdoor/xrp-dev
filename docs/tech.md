@@ -8,7 +8,7 @@ Why the stack is what it is, what constrains it, and what was rejected. Layers a
 | --- | --- | --- |
 | Language | TypeScript 7, strict, `types: []`, ES2022 + DOM lib | `package.json`, `packages/tsconfig.base.json` |
 | Runtime and package manager | Bun 1.5; Node LTS (26, which CI pins) for builds and as a consumer | `mise.toml`, `ci.yml` |
-| Build and test | Vite+ (`vp pack`, `vp test`, `vp lint`); the core, wallet and root `test/` files also run under `bun test` (`test:bun`) | `package.json` |
+| Build and test | Vite+ (`vp pack`, `vp test`, `vp lint`); every package's tests also run under `bun test`, with the root `test/` files (`test:bun`) | `package.json` |
 | Install | `bun.lock` and the hoisted linker; the consumer probe reads the peers' and `effect`'s locked versions from the root `node_modules` | `bunfig.toml` |
 | Curves and hashes | `@noble/curves`, `@noble/hashes` | `packages/core/package.json` |
 | Effect | `effect` `^4.2.0`, a regular dependency of core | `packages/core/package.json` |

@@ -8,7 +8,7 @@
     "lint": "vp lint -c .oxlintrc.json --deny-warnings packages scripts test",
     "typecheck": "bun run build && for p in test scripts packages/core packages/core/test packages/wallet packages/wallet/test packages/mcp packages/mcp/test packages/x402 packages/x402/test packages/mpp packages/mpp/test; do tsc --noEmit -p $p || exit 1; done",
     "test": "bun run build && bun run --filter './packages/*' test",
-    "test:bun": "bun run build && bun test --timeout 60000 packages/core/test packages/wallet/test test",
+    "test:bun": "bun run build && bun test --timeout 60000 ./packages ./test",
     "check": "bun scripts/check-bundles.ts && bun scripts/check-packages.ts",
     "prepare": "bun run build && (git rev-parse --git-dir >/dev/null 2>&1 && [ -z \"$(git config core.hooksPath)\" ] && git config core.hooksPath .githooks || true)"
   },

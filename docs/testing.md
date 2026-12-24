@@ -6,13 +6,13 @@ Which test proves which requirement, and the fixed vectors and oracles the tests
 
 | Layer | Proves | Files | Run |
 | --- | --- | --- | --- |
-| P | portability: no Node traces in a bundle, plain entries load no `effect`, the same results on workerd | `packages/{core,wallet,mcp,x402,mpp}/test/portability.test.ts` (runners in `portability/runner.ts`, and x402's `runner-mpp.ts`; the bundling helper `packages/core/test/bundle.ts` is shared by all five, the workerd helper `packages/core/test/workerd.ts` by core, wallet, x402 and mpp) | `vp test`, and core's and wallet's under `bun test` |
+| P | portability: no Node traces in a bundle, plain entries load no `effect`, the same results on workerd | `packages/{core,wallet,mcp,x402,mpp}/test/portability.test.ts` (runners in `portability/runner.ts`, and x402's `runner-mpp.ts`; the bundling helper `packages/core/test/bundle.ts` is shared by all five, the workerd helper `packages/core/test/workerd.ts` by core, wallet, x402 and mpp) | `vp test` and `bun test` |
 | W | library behavior: fixed vectors, differential tests against xrpl.js's libraries, property tests | `packages/core/test`, `packages/wallet/test/wallet.test.ts`, `wallet-plain.test.ts` | `vp test`, and the same files under `bun test` |
 | K | the passkey adapter | `packages/wallet/test/passkey.test.ts` | `vp test` and `bun test` |
-| M | the MCP registry and stdio server | `packages/mcp/test/registry.test.ts`, `stdio.test.ts` | `vp test` |
+| M | the MCP registry and stdio server | `packages/mcp/test/registry.test.ts`, `stdio.test.ts` | `vp test` and `bun test` |
 | S | the skills' frontmatter and code blocks | `test/skills.test.ts` | `bun test` |
 
-`bun run test` runs `vp test` in every package; `bun run test:bun` runs core, wallet and the root `test/` under Bun (Bun 1.5). Package tests import `vite-plus/test` so one file runs under both; the root `test/` files import `bun:test` and run under Bun only. Tests reach `xrp-dev/*` through `packages/core/dist`, built first by both scripts.
+`bun run test` runs `vp test` in every package; `bun run test:bun` runs every package's tests and the root `test/` under Bun (Bun 1.5). Package tests import `vite-plus/test` so one file runs under both; the root `test/` files import `bun:test` and run under Bun only. Tests reach `xrp-dev/*` through `packages/core/dist`, built first by both scripts.
 
 For workerd (P04), the test bundles a runner Worker with `bun build` and runs it with `workerd serve` (`packages/core/test/workerd.ts`, default compatibility flags), passing it the fixed vectors and expected values produced on the host from xrpl.js's libraries (and, for the wallet's PRF path, from Node's `hkdfSync`); it expects 0 failures. The Worker's outbound fetches go to a stand-in node in the same workerd, so the runner also checks that `createRpcClient` sends a request and does not follow a 3xx.
 
