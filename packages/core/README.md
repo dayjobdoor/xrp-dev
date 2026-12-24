@@ -225,9 +225,9 @@ app.use("/api/premium", gate);
 ```
 
 - The `402` carries both offers: x402 in `PAYMENT-REQUIRED` (and the JSON body), MPP in `WWW-Authenticate: Payment`. With `html` on `stripe.spt`, a browser gets mppx's card page instead of the JSON body, with the x402 header still on it.
-- A request with `Authorization: Payment ...` is charged through mppx before the handler runs; the response gets mppx's `Payment-Receipt`. `c.var.x402` stays unset, since no XRPL settlement happened. A request with `PAYMENT-SIGNATURE` takes the x402 path.
-- A route whose mppx method settles `after-handler` is charged once the handler answered: the response is the receipted one, or mppx's `402` when that settlement fails (without the handler's headers). A method's management action (a session's channel open or voucher) is answered by mppx without running the handler.
-- A paid response is `Cache-Control: no-store` and varies on `Authorization` and `PAYMENT-SIGNATURE`, also when the handler returns its own `Response`.
+- A request with `Authorization: Payment ...` (`Payment-Authorization` when your mppx has `requiresAuth`) is charged through mppx before the handler runs; the response gets mppx's `Payment-Receipt`. `c.var.x402` stays unset, since no XRPL settlement happened. A request with `PAYMENT-SIGNATURE` takes the x402 path.
+- A route whose mppx method settles `after-handler` is charged once the handler answered: the response is the receipted one, or mppx's `402` when that settlement fails and `500` when its outcome is unknown (both without the handler's headers). A method's management action (a session's channel open or voucher) is answered by mppx without running the handler.
+- A paid response is `Cache-Control: no-store` and varies on `Authorization`, `Payment-Authorization` and `PAYMENT-SIGNATURE`, also when the handler returns its own `Response`. mppx's refusal of a credential is passed on as it is, with its own `no-store`.
 - `chargeOnDelivery` offers x402 alone: it settles only after `produce()`, which an MPP charge cannot wait for.
 - It runs on Cloudflare Workers too: mppx imports `node:util`, which workerd provides (tested under its default compatibility flags).
 
@@ -244,7 +244,7 @@ The gate has no `path` option: it would be compared against the full request pat
 - **Always settles.** There is no verify-only mode: a gate that verified and never settled would deliver for free for ever. `chargeOnDelivery` is the one place that verifies, produces and then settles.
 - **Settlement result.** The gate delivers only when the facilitator answers `success` with a non-empty string `transaction` and, if it names a `network`, the gate's own. A `success: false` answer is a failed settlement (`402`, `settle_failed:...`), except an `errorReason` that starts with `submit_failed:` or `validation_failed:` or is `submit_missing_tx_hash`: the transaction may have been sent, so that answers `409 settlement_status_unknown` like the case below. A success without a transaction or on another network answers `409 settlement_status_unknown` (`retryable: false`): money may have moved, so the gate does not invite a second payment. The invoice stays claimed until it expires (`invoiceTtlSeconds`), so the same signature cannot be retried; the client asks for a new invoice. A settle the facilitator reports as not attempted and retryable answers `503` with `Retry-After`.
 - **Payment options.** The `accepted` option in the payment header must match an issued row on scheme, network, amount, asset, `payTo`, timeout, invoice id and issuer, so two options that differ only by issuer are told apart.
-- **Caching.** `402` responses, gate errors and paid responses carry `Cache-Control: no-store` and `Vary: PAYMENT-SIGNATURE` (with `mpp`, also `Vary: Authorization`), also when the handler returns its own `Response`.
+- **Caching.** `402` responses, gate errors and paid responses carry `Cache-Control: no-store` and `Vary: PAYMENT-SIGNATURE` (with `mpp`, also on `Authorization` and `Payment-Authorization`), also when the handler returns its own `Response`.
 
 ### The facilitator is the trust boundary
 

@@ -8,7 +8,7 @@ import { chargeOnDelivery, requirePayment, type Facilitator, type X402Settlement
 type Env = { Variables: { x402?: X402SettlementContext } };
 
 /** Real mppx with Stripe's SPT method; only the Stripe API (no test environment offline) is a stub that logs PaymentIntents. */
-function setup(html = false) {
+function setup(html = false, requiresAuth = false) {
   const intents: { amount: number; currency: string; shared_payment_granted_token: string }[] = [];
   const client = {
     paymentIntents: {
@@ -21,6 +21,7 @@ function setup(html = false) {
   const mppx = Mppx.create({
     methods: [stripe.spt({ client, networkId: "net_test", paymentMethodTypes: ["card"], ...(html ? { html: { createTokenUrl: "/spt", publishableKey: "pk_test_1" } } : {}) })],
     secretKey: "k".repeat(32),
+    requiresAuth,
   });
   const x402 = { verify: 0, settle: 0 };
   const facilitator: Facilitator = {
@@ -55,6 +56,7 @@ describe("MPP beside x402", () => {
     expect(res.headers.get("WWW-Authenticate")).toMatch(/^Payment .*method="stripe"/);
     expect(((await res.json()) as { accepts: unknown[] }).accepts).toHaveLength(1);
     expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(res.headers.get("Vary")?.split(", ").sort()).toEqual(["Authorization", "PAYMENT-SIGNATURE", "Payment-Authorization"]);
     expect(counts()).toEqual({ handled: 0, intents: 0, verify: 0, settle: 0 });
   });
 
@@ -148,7 +150,7 @@ describe("MPP beside x402", () => {
     expect(res.status).toBe(status);
     expect(await res.text()).toBe("pay again");
     expect(res.headers.get("Access-Control-Allow-Origin")).toBe("https://app.test");
-    expect(res.headers.get("Vary")?.split(", ").sort()).toEqual(["Accept-Language", "Authorization", "Origin", "PAYMENT-SIGNATURE"]);
+    expect(res.headers.get("Vary")?.split(", ").sort()).toEqual(["Accept-Language", "Authorization", "Origin", "PAYMENT-SIGNATURE", "Payment-Authorization"]);
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     expect(res.headers.get("Set-Cookie")).toBeNull();
     expect(res.headers.get("WWW-Authenticate")).toBe('Payment id="c"');
@@ -168,9 +170,13 @@ describe("MPP beside x402", () => {
     expect(res.headers.get("Vary")).toMatch(/Authorization/i);
   });
 
-  it("refuses a forged MPP credential without running the handler or charging", async () => {
-    const { app, counts } = setup();
-    const res = await app.request("http://shop.test/r", { headers: { Authorization: "Payment eyJmb3JnZWQiOnRydWV9" } });
+  // With `requiresAuth`, mppx reads the credential from the second header. An x402 offer on its refusal would invite a second payment.
+  it.each([
+    ["Authorization", false],
+    ["Payment-Authorization", true],
+  ])("answers mppx's own refusal of a forged credential in %s, without an x402 offer, the handler or a charge", async (header, requiresAuth) => {
+    const { app, counts } = setup(false, requiresAuth);
+    const res = await app.request("http://shop.test/r", { headers: { [header]: "Payment eyJmb3JnZWQiOnRydWV9" } });
     expect(res.status).toBe(402);
     expect(res.headers.get("Payment-Receipt")).toBeNull();
     expect(counts()).toEqual({ handled: 0, intents: 0, verify: 0, settle: 0 });

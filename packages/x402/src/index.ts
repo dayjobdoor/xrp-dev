@@ -167,6 +167,8 @@ const FACILITATOR_TIMEOUT_MS = 30_000;
 
 // Anywhere in the list: mppx also reads a credential that follows another scheme (`Bearer ..., Payment ...`).
 const MPP_CREDENTIAL = /(?:^|,)\s*Payment\s/i;
+/** Where mppx reads a credential: with its `requiresAuth`, the second one, which leaves `Authorization` to the app. */
+const MPP_CREDENTIAL_HEADERS = ["Authorization", "Payment-Authorization"];
 // The message of mppx's MissingReceiptResponseError, which it does not export.
 const MISSING_RESPONSE = "withReceipt() requires a response argument";
 
@@ -405,7 +407,7 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
       if (settle && cfg.settled.has(c)) return next();
       markUncacheable(c);
       const mpp = settle ? params.mpp : undefined;
-      if (mpp) c.header("Vary", "Authorization", { append: true });
+      if (mpp) c.header("Vary", MPP_CREDENTIAL_HEADERS.join(", "), { append: true });
 
       const signature = c.req.header(HEADER_PAYMENT_SIGNATURE);
       if (!signature) {
@@ -413,7 +415,8 @@ export function requirePayment<E extends GateEnv>(params: RequirePaymentOptions)
         // mppx decides whether the request carries a credential, and has charged it by now: its 200 is never dropped.
         if (answer?.status === 200) return serveMpp(c, next, cfg, answer);
         // `ok`: the service worker script of mppx's payment page, which it serves on the route's own URL.
-        if (answer && (answer.challenge.ok || MPP_CREDENTIAL.test(c.req.header("Authorization") ?? ""))) return answer.challenge;
+        // Nor is its refusal of a credential replaced: a fresh offer would have the client pay again.
+        if (answer && (answer.challenge.ok || MPP_CREDENTIAL_HEADERS.some((name) => MPP_CREDENTIAL.test(c.req.header(name) ?? "")))) return answer.challenge;
         return challenge(c, cfg, { mppChallenge: answer?.challenge });
       }
 
@@ -576,7 +579,7 @@ async function finishSettle<E extends GateEnv>(c: Context<E>, next: () => Promis
   });
   cfg.settled.add(c);
   await next();
-  if (c.finalized) finalizeHeaders(c, [HEADER_PAYMENT_SIGNATURE], header);
+  if (c.finalized) finalizeHeaders(c, [HEADER_PAYMENT_SIGNATURE, ...(cfg.params.mpp ? MPP_CREDENTIAL_HEADERS : [])], header);
 }
 
 /**
@@ -587,7 +590,7 @@ async function serveMpp<E extends GateEnv>(c: Context<E>, next: () => Promise<vo
   const management = await result.management();
   if (management) {
     c.res = management;
-    finalizeHeaders(c, [HEADER_PAYMENT_SIGNATURE, "Authorization"]);
+    finalizeHeaders(c, [HEADER_PAYMENT_SIGNATURE, ...MPP_CREDENTIAL_HEADERS]);
     return c.res;
   }
   cfg.settled.add(c);
@@ -606,7 +609,7 @@ async function serveMpp<E extends GateEnv>(c: Context<E>, next: () => Promise<vo
     for (const [name, value] of before) if (!own.has(name) && name !== "vary") c.header(name, value, { append: true });
   }
   const vary = before.get("Vary")?.split(",").map((name) => name.trim()) ?? [];
-  finalizeHeaders(c, [...vary, HEADER_PAYMENT_SIGNATURE, "Authorization"]);
+  finalizeHeaders(c, [...vary, HEADER_PAYMENT_SIGNATURE, ...MPP_CREDENTIAL_HEADERS]);
 }
 
 function resourceOf(c: Context, params: RequirePaymentOptions): string {
