@@ -131,22 +131,13 @@ describe("submitAndWait", () => {
     expect(calls).toEqual(["submit"]);
   });
 
-  it.each(["telINSUF_FEE_P", "tefMAX_LEDGER"])("%s is provisional: a transaction the node keeps and applies later resolves", async (code) => {
+  it.each(["telINSUF_FEE_P", "tefMAX_LEDGER", "terQUEUED"])("%s is provisional: a transaction the node keeps and applies later resolves", async (code) => {
     const { client } = node({
       submit: { engine_result: code, engine_result_message: "not now" },
       ledger: { ledger_index: 60 },
       tx: (n: number) => (n < 2 ? notFound : { validated: true, meta: { TransactionResult: "tesSUCCESS" } }),
     });
     expect(await submitAndWait(client, signedBlob(), fast)).toMatchObject({ engine_result: code, transaction_result: "tesSUCCESS" });
-  });
-
-  it("a queued transaction (terQUEUED) is waited for like any other", async () => {
-    const { client } = node({
-      submit: { engine_result: "terQUEUED", engine_result_message: "queued" },
-      ledger: { ledger_index: 60 },
-      tx: (n: number) => (n < 2 ? notFound : { validated: true, meta: { TransactionResult: "tesSUCCESS" } }),
-    });
-    expect((await submitAndWait(client, signedBlob(), fast)).engine_result).toBe("terQUEUED");
   });
 
   it("expires when the validated ledger passes LastLedgerSequence with the Sequence unused, as that very ledger says", async () => {

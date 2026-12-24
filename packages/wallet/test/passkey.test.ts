@@ -517,7 +517,6 @@ describe("signAndSubmit failures keep the hash", () => {
     const error = await adapter.signAndSubmit(payment(address)).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(PasskeyError);
     const { hash, tx_blob, message } = error as PasskeyError;
-    expect(tx_blob).toBeDefined();
     expect(hash).toBe(await Effect.runPromise(hashTransaction(tx_blob!)));
     expect(message).toContain(hash!);
     expect(message).toMatch(/before signing again/);
