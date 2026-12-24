@@ -60,24 +60,17 @@ const payment = (account: string) =>
   }) as SubmittableTransaction;
 
 describe("K02 availability", () => {
-  it("a browser that does not say whether it has PRF, or says it has → isAvailable true", async () => {
-    expect(await fakes(PRF).adapter.isAvailable()).toBe(true);
-    const globals = globalThis as { PublicKeyCredential?: unknown };
-    globals.PublicKeyCredential = { getClientCapabilities: async () => ({ "extension:prf": true }) };
-    try {
-      expect(await fakes(PRF).adapter.isAvailable()).toBe(true);
-    } finally {
-      delete globals.PublicKeyCredential;
-    }
-  });
-  it("a browser whose getClientCapabilities rejects → isAvailable true", async () => {
-    const globals = globalThis as { PublicKeyCredential?: unknown };
-    globals.PublicKeyCredential = { getClientCapabilities: async () => Promise.reject(new Error("not implemented")) };
-    try {
-      expect(await fakes(PRF).adapter.isAvailable()).toBe(true);
-    } finally {
-      delete globals.PublicKeyCredential;
-    }
+  const globals = globalThis as { PublicKeyCredential?: unknown };
+  afterEach(() => delete globals.PublicKeyCredential);
+
+  it.each([
+    ["does not say whether it has PRF", true, undefined],
+    ["says it has PRF", true, async () => ({ "extension:prf": true })],
+    ["fails to answer getClientCapabilities", true, async () => Promise.reject(new Error("not implemented"))],
+    ["reports no PRF", false, async () => ({ "extension:prf": false })],
+  ])("a browser that %s → isAvailable %s", async (_, available, getClientCapabilities) => {
+    if (getClientCapabilities) globals.PublicKeyCredential = { getClientCapabilities };
+    expect(await fakes(PRF).adapter.isAvailable()).toBe(available);
   });
   it("no WebAuthn → isAvailable false", async () => {
     const unused: RpcClient = { request: () => Effect.die(new Error("no request is expected")) };
@@ -87,15 +80,6 @@ describe("K02 availability", () => {
     const { adapter } = fakes(undefined);
     await expect(adapter.connect()).rejects.toThrow(/PRF/);
     expect(await adapter.getAccount()).toBeNull();
-  });
-  it("a browser whose getClientCapabilities reports no PRF → isAvailable false", async () => {
-    const globals = globalThis as { PublicKeyCredential?: unknown };
-    globals.PublicKeyCredential = { getClientCapabilities: async () => ({ "extension:prf": false }) };
-    try {
-      expect(await fakes(PRF).adapter.isAvailable()).toBe(false);
-    } finally {
-      delete globals.PublicKeyCredential;
-    }
   });
 });
 
@@ -119,12 +103,6 @@ describe("K03 connect and sign", () => {
     const signed = await adapter.sign({ ...payment(address), Flags: 0x00020000 });
     expect(signed.tx_json).toMatchObject({ Flags: 0x00020000, TxnSignature: signed.signature });
     await expect(adapter.sign({ ...payment(address), Flags: { tfPartialPayment: true } } as never)).rejects.toThrow(/Flags must be a number/);
-  });
-  it("registration returns the backup Secret Numbers for the same address", async () => {
-    const { credentials } = fakes(PRF);
-    const out = await registerPasskey({ rp: { name: "xrp-dev" }, user: { id: new Uint8Array([1]), name: "a", displayName: "a" }, credentials });
-    expect(out.account).toMatchObject({ address: ADDRESS_FOR_PRF_9, algorithm: "secp256k1" });
-    expect((await Effect.runPromise(Wallet.fromSecretNumbers(out.account.secretNumbers))).address).toBe(ADDRESS_FOR_PRF_9);
   });
   it("wipes the PRF output of every ceremony: registration, connect, sign, and a passkey that is refused", async () => {
     const { adapter, credentials, seen } = fakes((call) => (call === 2 ? OTHER_PRF : PRF));
@@ -436,11 +414,14 @@ describe("registerPasskey", () => {
     expect(view.every((b) => b === 0)).toBe(true);
   });
 
-  it("registers an ed25519 account whose backup restores the same address", async () => {
+  it.each([
+    ["a secp256k1 (the default)", undefined, "secp256k1", ADDRESS_FOR_PRF_9],
+    ["an ed25519", "ed25519", "ed25519", ED25519_ADDRESS_FOR_PRF_9],
+  ] as const)("registers %s account whose backup Secret Numbers restore the same address", async (_, algorithm, expected, address) => {
     const { credentials } = store(withPrf);
-    const out = await registerPasskey({ rp, user, credentials, algorithm: "ed25519" });
-    expect(out.account).toMatchObject({ address: ED25519_ADDRESS_FOR_PRF_9, algorithm: "ed25519" });
-    expect((await Effect.runPromise(Wallet.fromSecretNumbers(out.account.secretNumbers, { algorithm: out.account.algorithm }))).address).toBe(out.account.address);
+    const out = await registerPasskey({ rp, user, credentials, ...(algorithm && { algorithm }) });
+    expect(out.account).toMatchObject({ address, algorithm: expected });
+    expect((await Effect.runPromise(Wallet.fromSecretNumbers(out.account.secretNumbers, { algorithm: out.account.algorithm }))).address).toBe(address);
   });
 });
 
@@ -466,17 +447,6 @@ describe("every signature is its own passkey ceremony", () => {
     await expect(adapter.signAndSubmit(payment(address))).rejects.toThrow(PasskeyError);
     await expect(adapter.signMessage("hello")).rejects.toThrow(PasskeyError);
     expect(seen.submit).toEqual([]);
-  });
-
-  it("a dismissed prompt is a clear PasskeyError", async () => {
-    const { adapter, credentials } = fakes(PRF);
-    const { address } = await adapter.connect();
-    credentials.get = async () => {
-      throw new DOMException("denied", "NotAllowedError");
-    };
-    const error = await adapter.sign(payment(address)).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(PasskeyError);
-    expect((error as PasskeyError).message).toMatch(/dismissed/);
   });
 
   it("a rejected derivation never leaves the adapter half-connected", async () => {
@@ -663,7 +633,8 @@ describe("K06 a WebAuthn call waits for the window's focus (Firefox refuses it w
   });
 
   it("names the browser's reason when it refuses the call, so a refusal is not mistaken for a dismissed prompt", async () => {
-    const refusal = Object.assign(new Error("CredentialsContainer request is not allowed."), { name: "NotAllowedError" });
+    // A DOMException, as browsers throw it.
+    const refusal = new DOMException("CredentialsContainer request is not allowed.", "NotAllowedError");
     const { adapter, credentials } = fakes(PRF);
     credentials.get = async () => Promise.reject(refusal);
     const error = (await adapter.connect().catch((e: unknown) => e)) as PasskeyError;

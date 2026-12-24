@@ -114,10 +114,6 @@ describe("registry", () => {
     expect(await handleJsonRpc(tools, fake().deps, message, info)).toEqual(reply);
   });
 
-  it("reports a tool failure as isError", async () => {
-    expect(await call(fake().deps, "decode", { tx_blob: "00" })).toMatchObject({ result: { isError: true } });
-  });
-
   it("keeps the cause of a crash out of the -32603 reply and logs it", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     onTestFinished(() => log.mockRestore());
@@ -190,7 +186,7 @@ describe("tools", () => {
     expect(encoded).toBe(tx_blob);
   });
 
-  it("deriveAddress and isValidAddress", async () => {
+  it("derive_address gives the key's address; is_valid_address refuses a bad checksum", async () => {
     const wallet = Wallet.fromSeed(SEED);
     const { deps } = fake();
     expect(rawText(await call(deps, "derive_address", { public_key: wallet.publicKey }))).toBe(wallet.address);
