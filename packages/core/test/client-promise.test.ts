@@ -149,7 +149,7 @@ describe("submitAndWait", () => {
   it("a validated transaction the lookup cannot find (a node without that ledger's history) is not reported as expired", async () => {
     const blob = signedBlob();
     const { client } = node({ submit: { engine_result: "tesSUCCESS", engine_result_message: "ok" }, ledger: { ledger_index: 101 }, tx: notFound, ...sequenceUsed, ...usedBy(hashTransaction(blob)) });
-    expect(await reasonOf(submitAndWait(client, blob, { intervalMs: 5, timeoutMs: 60 }))).toBe("timeout");
+    expect(await within(60, () => submitAndWait(client, blob, { intervalMs: 5, timeoutMs: 60 }))).toMatchObject({ reason: "timeout" });
   });
 
   it("without LastLedgerSequence, a Sequence another transaction used is rejected, whatever the node first answered", async () => {
@@ -243,7 +243,7 @@ describe("submitAndWait", () => {
           return new Promise(() => {});
         },
       };
-      expect(await reasonOf(submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 40 }))).toBe("timeout");
+      expect(reason(await within(40, () => submitAndWait(client, signedBlob(), { intervalMs: 5, timeoutMs: 40 })))).toBe("timeout");
       expect(fired).toBe(true);
     });
   });
@@ -349,7 +349,7 @@ describe("submitAndWait", () => {
         account_info: new ClientError({ reason: "rippled_error", message: "account_info: Account not found.", code: "actNotFound" }),
         ...usedBy(hashTransaction(blob)),
       });
-      expect(await reasonOf(submitAndWait(client, blob, { intervalMs: 5, timeoutMs: 60 }))).toBe("timeout");
+      expect(await within(60, () => submitAndWait(client, blob, { intervalMs: 5, timeoutMs: 60 }))).toMatchObject({ reason: "timeout" });
     });
 
     it("tefALREADY that the lookup cannot find yet expires like any other wait", async () => {
