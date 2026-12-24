@@ -85,8 +85,11 @@ describe("requirePayment", () => {
     expect(() => gateFor(stub().facilitator, over)).toThrow(reason);
   });
 
-  it("takes a decimal price for an issued currency", () => {
-    expect(() => gateFor(stub().facilitator, { price: "0.5", asset: "USD", issuer: "rIssuer" })).not.toThrow();
+  it("offers a decimal price for an issued currency in its 402", async () => {
+    const app = new Hono<Env>();
+    app.use("/r", gateFor(stub().facilitator, { price: "0.5", asset: "USD", issuer: "rIssuer" }));
+    const res = await app.request("/r");
+    expect(((await res.json()) as { accepts: PaymentRequirements[] }).accepts[0]).toMatchObject({ amount: "0.5", asset: "USD" });
   });
 
   it("chargeOnDelivery never delivers when the gate skips verification (CORS preflight)", async () => {
@@ -96,9 +99,19 @@ describe("requirePayment", () => {
     const app = new Hono<Env>();
     app.all("/r", (c) => chargeOnDelivery(c, gate, async () => ({ produced: ++produced })));
     const preflight = { "PAYMENT-SIGNATURE": "x", Origin: "https://a.example", "Access-Control-Request-Method": "GET" };
-    const res = await app.request("/r", { method: "GET", headers: { "PAYMENT-SIGNATURE": "x" } });
     const options = await app.request("/r", { method: "OPTIONS", headers: preflight });
-    expect([res.status, options.status]).toEqual([400, 402]);
+    expect(options.status).toBe(402);
+    expect({ produced, ...calls }).toEqual({ produced: 0, verify: 0, settle: 0 });
+  });
+
+  it("chargeOnDelivery answers a malformed PAYMENT-SIGNATURE with 400 without producing", async () => {
+    const { facilitator, calls } = stub();
+    const gate = gateFor(facilitator);
+    let produced = 0;
+    const app = new Hono<Env>();
+    app.get("/r", (c) => chargeOnDelivery(c, gate, async () => ({ produced: ++produced })));
+    const res = await app.request("/r", { headers: { [SIG]: "x" } });
+    expect(res.status).toBe(400);
     expect({ produced, ...calls }).toEqual({ produced: 0, verify: 0, settle: 0 });
   });
 
@@ -270,15 +283,16 @@ describe("invoice binding", () => {
     expect(calls.verify).toBe(0);
   });
 
-  it("refuses a fractional x402Version or maxTimeoutSeconds instead of truncating it", async () => {
+  it.each([
+    ["x402Version", (paid: { accepted: PaymentRequirements }) => ({ ...paid, x402Version: 2.9 })],
+    ["maxTimeoutSeconds", (paid: { accepted: PaymentRequirements }) => ({ ...paid, accepted: { ...paid.accepted, maxTimeoutSeconds: 600.5 } })],
+  ])("refuses a fractional %s instead of truncating it", async (_, fractional) => {
     const { facilitator, calls } = stub();
     const app = new Hono<Env>();
     app.use("/r", gateFor(facilitator));
     app.get("/r", (c) => c.text("ok"));
-    const version = JSON.parse(atob(await pay(app, "/r")));
-    const timeout = JSON.parse(atob(await pay(app, "/r")));
-    const sent = [b64({ ...version, x402Version: 2.9 }), b64({ ...timeout, accepted: { ...timeout.accepted, maxTimeoutSeconds: timeout.accepted.maxTimeoutSeconds + 0.5 } })];
-    for (const header of sent) expect((await app.request("/r", { headers: { [SIG]: header } })).status).toBe(400);
+    const res = await app.request("/r", { headers: { [SIG]: b64(fractional(JSON.parse(atob(await pay(app, "/r"))))) } });
+    expect(res.status).toBe(400);
     expect(calls.verify).toBe(0);
   });
 
@@ -352,7 +366,7 @@ describe("OPTIONS", () => {
 });
 
 describe("settling", () => {
-  it("chargeOnDelivery verifies, produces, then settles; a foreign middleware is not a gate", async () => {
+  it("chargeOnDelivery verifies, produces, then settles", async () => {
     const events: string[] = [];
     const { facilitator } = stub({
       verify: async () => (events.push("verify"), { isValid: true }),
@@ -361,14 +375,20 @@ describe("settling", () => {
     const gate = gateFor(facilitator);
     const app = new Hono<Env>();
     app.get("/r", (c) => chargeOnDelivery(c, gate, async () => (events.push("produce"), { n: 1 })));
-    const foreign = async (_c: unknown, next: () => Promise<void>) => next();
-    app.get("/free", (c) => chargeOnDelivery(c, foreign as unknown as ReturnType<typeof gateFor>, async () => (events.push("free"), { n: 1 })));
-    app.onError((err, c) => c.text(err.message, 500));
     const res = await app.request("/r", { headers: { [SIG]: await pay(app, "/r") } });
     expect([res.status, await res.json()]).toEqual([200, { n: 1 }]);
     expect(events).toEqual(["verify", "produce", "settle"]);
-    expect((await app.request("/free", { headers: { [SIG]: "x" } })).status).toBe(500);
-    expect(events).not.toContain("free");
+  });
+
+  it("chargeOnDelivery refuses a middleware not made by requirePayment and does not produce", async () => {
+    let produced = 0;
+    const foreign = async (_c: unknown, next: () => Promise<void>) => next();
+    const app = new Hono<Env>();
+    app.get("/free", (c) => chargeOnDelivery(c, foreign as unknown as ReturnType<typeof gateFor>, async () => ({ n: ++produced })));
+    app.onError((err, c) => c.text(err.message, 500));
+    const res = await app.request("/free", { headers: { [SIG]: "x" } });
+    expect([res.status, await res.text()]).toEqual([500, expect.stringMatching(/needs a gate made by requirePayment/)]);
+    expect(produced).toBe(0);
   });
 
   it("a paid PAYMENT-SIGNATURE cannot be replayed: the settled invoice is consumed", async () => {
