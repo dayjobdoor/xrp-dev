@@ -146,6 +146,21 @@ describe("plain Wallet: synchronous, throws WalletError", () => {
       expect(verifyTransaction(wallet.sign({ ...tx, Sequence: 9, BatchSigners }).tx_blob)).toBe(false);
     });
 
+    it("does not verify with an approval more than it needs, nor with one under another account's name", () => {
+      const tx = batch(inner({ Sequence: 2 }), inner({ Account: other.address }));
+      const { BatchSigners } = other.signBatch(tx) as { BatchSigners: [{ BatchSigner: object }] };
+      const misnamed = { BatchSigner: { ...BatchSigners[0].BatchSigner, Account: Wallet.fromEntropy(new Uint8Array(16).fill(3)).address } };
+      expect(verifyTransaction(wallet.sign({ ...tx, BatchSigners }).tx_blob)).toBe(true);
+      expect(verifyTransaction(wallet.sign({ ...tx, BatchSigners: [...BatchSigners, misnamed] }).tx_blob), "one more").toBe(false);
+      expect(verifyTransaction(wallet.sign({ ...tx, BatchSigners: [misnamed] }).tx_blob), "misnamed").toBe(false);
+    });
+
+    it("verifies with 8 inner transactions, rippled's limit, and not with 9", () => {
+      const eight = [2, 3, 4, 5, 6, 7, 8, 9].map((Sequence) => inner({ Sequence }));
+      expect(verifyTransaction(wallet.sign(batch(...eight)).tx_blob)).toBe(true);
+      expect(verifyTransaction(wallet.sign(batch(...eight, inner({ Sequence: 10 }))).tx_blob)).toBe(false);
+    });
+
     it("signBatch drops an entry of an account the Batch does not need", () => {
       const third = Wallet.fromEntropy(new Uint8Array(16).fill(3));
       const fourth = Wallet.fromEntropy(new Uint8Array(16).fill(4));
@@ -209,6 +224,7 @@ describe("plain Wallet: synchronous, throws WalletError", () => {
     ["single-signing data", encodeForSigning(signingTx)],
     ["multisigning data", encodeForMultisigning(signingTx, GENESIS)],
     ["bytes behind another hash prefix", new TextEncoder().encode("SMT\0 and then data")],
+    ["nothing but a prefix, of the first and last letters", new TextEncoder().encode("AZA\0")],
   ])("signMessage refuses %s with bad_message", (_, data) => {
     expect(reasonOf(() => Wallet.fromSeed(SEED).signMessage(data))).toBe("bad_message");
   });
