@@ -48,7 +48,7 @@
     "xrpl": "^4.0.0 || ^5.0.0 || ^6.0.0",
     "xrpl-connect": "^1.0.0",
     "hono": "^4.0.0 || ^5.0.0",
-    "mppx": "^0.22.14 || ^0.23.0"
+    "mppx": "^0.23.5"
   },
   "peerDependenciesMeta": {
     "hono": { "optional": true },
