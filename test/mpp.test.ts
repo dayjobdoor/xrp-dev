@@ -396,6 +396,30 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     expect(detail).toContain("[REPLAY_DETECTED]");
   });
 
+  const unbound = () => ({ tx: { Account: payer.address }, age: 0 });
+
+  it("keeps an unbound payment used after two challenges raced for it", async () => {
+    const { ledger, http } = node();
+    const { shop } = ourShop(http, { allowUnboundPushMode: true });
+    const [first, second, third] = [await hashCredential(shop, ledger, unbound), await hashCredential(shop, ledger, unbound), await hashCredential(shop, ledger, unbound)];
+    // Both are still asking the node when the other starts, so the loser fails on the transaction's claim.
+    ledger.load.busy = 2;
+    const raced = await Promise.all([paidWith(shop, first), paidWith(shop, second)]);
+    expect(raced.map((r) => r.status).sort()).toEqual([200, 402]);
+    expect((await problem(await paidWith(shop, third))).detail).toContain("[REPLAY_DETECTED]");
+  });
+
+  it("keeps an unbound payment used after the challenge it paid has expired", async () => {
+    freezeClock();
+    const { ledger, http } = node();
+    const store = Store.memory();
+    const { shop } = ourShop(http, { allowUnboundPushMode: true, store }, "1000000", new Date(Date.now() + 10_000).toISOString());
+    expect((await paidWith(shop, await hashCredential(shop, ledger, unbound))).status).toBe(200);
+    setSystemTime(new Date(Date.now() + 20_000));
+    const { shop: later } = ourShop(http, { allowUnboundPushMode: true, store });
+    expect((await problem(await paidWith(later, await hashCredential(later, ledger, unbound)))).detail).toContain("[REPLAY_DETECTED]");
+  });
+
   it("takes the payer's hash while a stranger presents the same hash for another challenge", async () => {
     const { ledger, http } = node();
     const { shop } = ourShop(http);
