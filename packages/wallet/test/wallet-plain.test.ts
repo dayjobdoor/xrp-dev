@@ -60,6 +60,7 @@ describe("plain Wallet: synchronous, throws WalletError", () => {
     ["nine groups", () => Wallet.fromSecretNumbers("570521-598543-265488-209520-212450-201006-286214-581400-000000"), "bad_secret_numbers"],
     ["a non-digit group", () => Wallet.fromSecretNumbers(["570521", "598543", "265488", "209520", "212450", "201006", "286214", "58140x"]), "bad_secret_numbers"],
     ["a short group", () => Wallet.fromSecretNumbers(["570521", "598543", "265488", "209520", "212450", "201006", "286214", "58140"]), "bad_secret_numbers"],
+    ["a group above 65535 whose check digit fits", () => Wallet.fromSecretNumbers(["700007", "598543", "265488", "209520", "212450", "201006", "286214", "581400"]), "bad_checksum"],
     ["49 digits", () => Wallet.fromSecretNumbers("5705215985432654882095202124502010062862145814000"), "bad_secret_numbers"],
   ] as const)("%s throws WalletError", (_, f, reason) => {
     expect(reasonOf(f)).toBe(reason);
@@ -143,6 +144,15 @@ describe("plain Wallet: synchronous, throws WalletError", () => {
       // An approval of one Batch is none of another.
       const { BatchSigners } = other.signBatch(tx);
       expect(verifyTransaction(wallet.sign({ ...tx, Sequence: 9, BatchSigners }).tx_blob)).toBe(false);
+    });
+
+    it("signBatch drops an entry of an account the Batch does not need", () => {
+      const third = Wallet.fromEntropy(new Uint8Array(16).fill(3));
+      const fourth = Wallet.fromEntropy(new Uint8Array(16).fill(4));
+      const stray = { BatchSigner: { Account: fourth.address, SigningPubKey: fourth.publicKey, TxnSignature: "AB" } };
+      const tx = { ...batch(inner({ Account: other.address }), inner({ Account: third.address })), BatchSigners: [stray] };
+      const signers = other.signBatch(tx).BatchSigners as { BatchSigner: { Account: string } }[];
+      expect(signers.map((s) => s.BatchSigner.Account)).toEqual([other.address]);
     });
 
     it("signBatch throws for a Batch whose Sequence is still to be filled in, which would void the approval", () => {

@@ -87,6 +87,7 @@ describe("registry", () => {
     ["account_info", { account: ACCOUNT, network: "nope" }],
     ["account_info", { account: ACCOUNT, ledger_index: -5 }],
     ["prepare_offer_create", { account: ACCOUNT, taker_gets: "1", taker_pays: "2", expiration: -1 }],
+    ["is_valid_address", { address: "r".repeat(129) }],
   ])("M05: %s refuses %j before any rippled call", async (name, args) => {
     const { deps, calls } = fake(NETWORK);
     expect(await call(deps, name, args)).toMatchObject({ result: { isError: true } });
@@ -102,6 +103,7 @@ describe("registry", () => {
       { jsonrpc: "2.0", id: 1, result: expect.objectContaining({ protocolVersion: "2025-11-25", serverInfo: info }) },
     ],
     ["an unknown method", { jsonrpc: "2.0", id: 1, method: "resources/list" }, { jsonrpc: "2.0", id: 1, error: expect.objectContaining({ code: -32601 }) }],
+    ["a message that is not JSON-RPC 2.0", { jsonrpc: "1.0", id: 1, method: "ping" }, { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } }],
     ["an empty batch", [], { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } }],
     [
       "an unknown tool",

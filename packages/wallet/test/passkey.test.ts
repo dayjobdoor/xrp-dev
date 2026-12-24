@@ -70,6 +70,15 @@ describe("K02 availability", () => {
       delete globals.PublicKeyCredential;
     }
   });
+  it("a browser whose getClientCapabilities rejects → isAvailable true", async () => {
+    const globals = globalThis as { PublicKeyCredential?: unknown };
+    globals.PublicKeyCredential = { getClientCapabilities: async () => Promise.reject(new Error("not implemented")) };
+    try {
+      expect(await fakes(PRF).adapter.isAvailable()).toBe(true);
+    } finally {
+      delete globals.PublicKeyCredential;
+    }
+  });
   it("no WebAuthn → isAvailable false", async () => {
     const unused: RpcClient = { request: () => Effect.die(new Error("no request is expected")) };
     expect(await new PasskeyAdapter({ network, client: unused }).isAvailable()).toBe(false);
@@ -280,6 +289,23 @@ describe("page-load reconnect through the real WalletManager", () => {
     const wallet = await Effect.runPromise(Wallet.fromPrf(PRF));
     const restored = await adapter.connect({ reconnect: true, address: wallet.address, publicKey: wallet.publicKey, credentialId: "AQID", algorithm: "secp256k1" } as never);
     expect(restored.address).toBe(ADDRESS_FOR_PRF_9);
+  });
+
+  it("a credentialId restricts connect's prompt to that passkey and refuses, without prompting, a stored account of another one", async () => {
+    const { adapter, seen } = fakes(PRF, { credentialId: new Uint8Array([9]) });
+    const wallet = await Effect.runPromise(Wallet.fromPrf(PRF));
+    await expect(adapter.connect({ reconnect: true, address: wallet.address, publicKey: wallet.publicKey, credentialId: "AQID", algorithm: "secp256k1" } as never)).rejects.toThrow(/another passkey/);
+    expect(seen.get).toHaveLength(0);
+    await adapter.connect();
+    expect(seen.get[0]).toMatchObject({ publicKey: { allowCredentials: [{ type: "public-key", id: new Uint8Array([9]) }] } });
+  });
+
+  it("a stored credential id that is not base64url is refused as a PasskeyError", async () => {
+    const { adapter } = fakes(PRF);
+    const wallet = await Effect.runPromise(Wallet.fromPrf(PRF));
+    const error = await adapter.connect({ reconnect: true, address: wallet.address, publicKey: wallet.publicKey, credentialId: "!!!", algorithm: "secp256k1" } as never).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PasskeyError);
+    expect((error as PasskeyError).message).toMatch(/credential id is not valid/);
   });
 
   it("a restore with missing fields fails instead of prompting; a restore without the flag prompts as usual", async () => {
