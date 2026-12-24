@@ -303,12 +303,12 @@ const res = await pay("https://api.example.com/paid");
 - **When the network stops validating**, the node refuses new payments after two minutes, so nothing more is sent. A payment sent just before that can still settle when the network resumes. If the challenge's `expires` has passed by then, its credential is refused (`payment-expired`; the draft's section 9.1 requires it), so the payer paid and got nothing. mppx's client does not pay again on that answer since 0.23.5. Log these payments and look them up later. Refund a payment that settled only when no receipt names it: the payer may have sent the same credential again and been served. Count each hash once, since every try that ends in a `500` is logged:
 
   ```ts
-  mppx.onPaymentFailed(({ credential, error }) => {
+  mppx.on("payment.failed", ({ credential, error }) => {
     // 500: the outcome is unknown. A pull payment's hash is hashTransaction(blob), from xrp-dev/codec.
     if (error.status === 500) console.error("undecided", credential?.payload);
   });
   // Served: never refund this hash.
-  mppx.onPaymentSuccess(({ receipt }) => console.log("served", receipt.reference));
+  mppx.on("payment.success", ({ receipt }) => console.log("served", receipt.reference));
   ```
 
 - **The node** is the public one of `network` unless `rpcUrl` says otherwise (`https://` JSON-RPC or `wss://`). Settlement rests on what it says, so a plaintext URL off loopback needs `allowInsecureTransport`, and before it settles anything the server checks that the node's `network_id` is `network`'s (a mainnet node may leave it out); a node on another network fails the request with a 500.
