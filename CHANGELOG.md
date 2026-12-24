@@ -32,7 +32,7 @@
 - **Added (`xrp-dev/codec`)**: `toRippleTime` and `fromRippleTime` convert the ledger's seconds since 2000.
 - **Added (`xrp-dev/codec`)**: path steps through an MPT (`{ mpt_issuance_id }` in `Paths`), which the `MPTokensV2` amendment will allow; it is not enabled on mainnet.
 - **Updated (`xrp-dev/xahau`)**: tables from xahaud 2026.12.7 (`LastTxnTime`, `Time`, `JsonTxDelta`). The XRPL's tables already match xrpld 3.5.0.
-- **Size** (minified, from `scripts/check-bundles.ts`): `xrp-dev` 201,495 B, `client` 127,506 B, `codec` 141,427 B, `wallet` 146,118 B, `mpp/server` 224,156 B, `mpp/client` 167,932 B (the functions above), `x402` 17,008 B (+0.5 KB, the price check and the fixes).
+- **Size** (minified, from `scripts/check-bundles.ts`): `xrp-dev` 201,684 B, `client` 127,694 B, `codec` 141,438 B, `wallet` 146,129 B, `mpp/server` 224,543 B, `mpp/client` 168,309 B (the functions above), `x402` 16,853 B (+0.3 KB, the price check and the fixes).
 
 ## 0.1.0-beta.7 (2026-12-23)
 

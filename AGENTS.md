@@ -4,7 +4,7 @@ XRPL SDK for workerd, Bun, browsers and Node, published as one npm package, `xrp
 
 ## Boundary
 
-- Only `packages/wallet` holds keys; no API outside it accepts or returns a seed or private key, and the MCP server never signs or submits (`docs/requirements.md`, Boundaries).
+- Only `packages/wallet` holds keys; no API outside it accepts or returns a seed or private key, except the raw functions the wallet builds on (`secp256k1.sign`, `encodeSeed`, ...), and the MCP server never signs or submits (`docs/requirements.md`, Boundaries).
 - A package imports only its dependencies, never another package's `src/`. Consumers (the apps that use `xrp-dev`) are not referenced from here; the one exception is the shared-account plan in `ROADMAP.md`, and `wallet.test.ts` names two apps only as the pinned inputs of their frozen derivations.
 - Secrets never go into the repo; releases are keyless (below).
 

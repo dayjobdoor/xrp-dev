@@ -30,7 +30,7 @@ export type NetworkKey = "xrpl:mainnet" | "xrpl:testnet" | "xrpl:devnet" | "xaha
 interface NetworkPresetFields {
   /** The ledger's NetworkID. Transactions carry it only above 1024 (Xahau). */
   readonly networkId: number;
-  /** CORS-enabled JSON-RPC, usable from a browser. */
+  /** JSON-RPC. `xrpl:devnet`'s and `xahau:testnet`'s refuse the CORS preflight: in a browser, use `ws` or a proxy there. */
   readonly rpc: string;
   readonly ws: string;
   readonly explorer: string;
