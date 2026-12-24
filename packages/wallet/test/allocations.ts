@@ -1,5 +1,5 @@
 // What a heap dump taken after a call would show: every Uint8Array the call allocated, and which of them still hold a secret.
-const Native = Uint8Array;
+const Native = Uint8Array as typeof Uint8Array & { fromHex(hex: string): Uint8Array<ArrayBuffer> }; // not in this `lib` yet
 
 /**
  * Runs `f` with the global `Uint8Array` swapped for a recording subclass and returns every instance made meanwhile,
@@ -13,6 +13,12 @@ export const recordAllocations = async (f: () => unknown): Promise<{ arrays: Uin
     constructor(...args: [number]) {
       super(...args);
       arrays.push(this);
+    }
+    // Unlike `from` and `slice`, the built-in returns a plain Uint8Array to a subclass too; noble makes secp256k1 keys with it.
+    static fromHex(hex: string) {
+      const made = Native.fromHex(hex);
+      arrays.push(made);
+      return made;
     }
   }
   globalThis.Uint8Array = Uint8Array as unknown as typeof Native;

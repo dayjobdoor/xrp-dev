@@ -66,9 +66,9 @@ describe("key material does not outlive its use", () => {
     expectNoCopies(arrays, derivationSecrets(ENTROPY, "ed25519"));
   });
 
-  it("a wallet that is not destroyed holds exactly one copy of its key (so the checks above can fail)", async () => {
-    const { arrays } = await recordAllocations(() => Wallet.fromEntropy(ENTROPY, { algorithm: "ed25519" }));
-    expect(copiesOf(arrays, derivationSecrets(ENTROPY, "ed25519").privateKey!)).toBe(1);
+  it.each(["secp256k1", "ed25519"] as const)("%s: a wallet that is not destroyed holds exactly one copy of its key (so the checks above can fail)", async (algorithm) => {
+    const { arrays } = await recordAllocations(() => Wallet.fromEntropy(ENTROPY, { algorithm }));
+    expect(copiesOf(arrays, derivationSecrets(ENTROPY, algorithm).privateKey!)).toBe(1);
   });
 
   it("fromPrf leaves no copy of the PRF output, the entropy or the key", async () => {
