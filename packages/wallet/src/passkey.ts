@@ -6,7 +6,7 @@ import { refuseHashPrefix } from "./hashPrefix.js";
 import { derivationLabel, type PrfDerivation } from "./prf.js";
 import { isRecord } from "./record.js";
 import { autofill, NETWORK_PRESETS, submit, type PromiseRpcClient, type RpcClient } from "xrp-dev/effect/client";
-import { decode, type Definitions, type TxJson } from "xrp-dev/effect/codec";
+import { decode, encode, type Definitions, type TxJson } from "xrp-dev/effect/codec";
 import { Effect } from "effect";
 import type { SubmittableTransaction } from "xrpl";
 import type { AccountInfo, ConnectOptions, NetworkInfo, ReconnectOptions, SignedMessage, SignedTransaction, SubmittedTransaction, WalletAdapter, WalletCapabilities } from "xrpl-connect";
@@ -373,6 +373,8 @@ export class PasskeyAdapter implements WalletAdapter {
     if (snapshot.Account === undefined) snapshot.Account = account.address;
     else if (snapshot.Account !== account.address) throw new PasskeyError("transaction Account is not the connected account");
     const tx = await Effect.runPromise(autofill(this.#opts.client, snapshot, { ...(this.#opts.networkId !== undefined && { networkId: this.#opts.networkId }), ...(this.#opts.definitions && { definitions: this.#opts.definitions }) }));
+    // What the codec cannot serialize fails here, not after the user has answered the prompt.
+    await Effect.runPromise(encode(tx, this.#opts.definitions));
     return this.#withWallet(async (wallet) => {
       const { tx_blob, hash } = await Effect.runPromise(wallet.sign(tx, this.#opts.definitions ? { definitions: this.#opts.definitions } : {}));
       const signed = await Effect.runPromise(decode(tx_blob, this.#opts.definitions));

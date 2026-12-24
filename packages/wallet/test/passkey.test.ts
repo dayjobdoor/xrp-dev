@@ -135,10 +135,15 @@ describe("K04 disconnect forgets the key", () => {
 
 // Which transactions are refused is wallet-plain.test.ts's; here, that the adapter refuses before the prompt and the submit.
 describe("refusals and autofill", () => {
-  it.each([[{ TransactionType: "SetRegularKey" }], [{ TransactionType: 5 }]])("never prompts or signs %o", async (extra) => {
+  it.each([
+    [{ TransactionType: "SetRegularKey" }, /署名しません/],
+    [{ TransactionType: 5 }, /署名しません/],
+    [{ Amount: "1.5" }, /integer string of drops/],
+    [{ Destinatoin: "a misspelt field" }, /Destinatoin/],
+  ])("never prompts or signs %o", async (extra, why) => {
     const { adapter, seen } = fakes(PRF);
     const { address } = await adapter.connect();
-    await expect(adapter.sign({ ...payment(address), ...extra } as unknown as SubmittableTransaction)).rejects.toThrow(/署名しません/);
+    await expect(adapter.sign({ ...payment(address), ...extra } as unknown as SubmittableTransaction)).rejects.toThrow(why);
     expect(seen.submit).toEqual([]);
     expect(seen.get).toHaveLength(1);
   });
