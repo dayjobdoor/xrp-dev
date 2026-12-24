@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import * as fc from "fast-check";
 import * as oracle from "ripple-address-codec";
-import { deriveAddress, deriveKeypair, generateSeed } from "ripple-keypairs";
+import { deriveAddress } from "ripple-keypairs";
 import { describe, expect, it } from "vite-plus/test";
 import {
   classicToXAddress,
@@ -15,6 +15,7 @@ import {
   publicKeyToAddress,
   xAddressToClassic,
 } from "../src/effect/address.js";
+import { bytesToHex, ed25519, secp256k1, sha512Half } from "../src/crypto.js";
 import { base58CheckEncode, hexToBytes } from "../src/effect/crypto.js";
 
 const run = Effect.runPromise;
@@ -26,10 +27,14 @@ describe("W-A01 public key to address", () => {
     const id = await run(deriveAccountId(await run(hexToBytes(GENESIS_PUB))));
     expect(await run(encodeAccountId(id))).toBe(GENESIS);
   });
-  it("the address of any ripple-keypairs key, ed25519 or secp256k1, is ripple-keypairs' address", async () => {
+  // Keys from this library, not ripple-keypairs' deriveKeypair: 200 of those take seconds, a minute on a busy machine.
+  it.each([
+    ["ed25519", (key: Uint8Array) => `ED${bytesToHex(ed25519.getPublicKey(key))}`],
+    ["secp256k1", (key: Uint8Array) => bytesToHex(secp256k1.getPublicKey(key))],
+  ])("the address of any %s key is ripple-keypairs' address", async (_, publicKeyOf) => {
     await fc.assert(
-      fc.property(fc.uint8Array({ minLength: 16, maxLength: 16 }), fc.constantFrom("ed25519", "ecdsa-secp256k1"), async (entropy, algorithm) => {
-        const { publicKey } = deriveKeypair(generateSeed({ entropy, algorithm }));
+      fc.property(fc.uint8Array({ minLength: 16, maxLength: 16 }), async (entropy) => {
+        const publicKey = publicKeyOf(sha512Half(entropy));
         expect(await run(publicKeyToAddress(publicKey))).toBe(deriveAddress(publicKey));
       }),
       { numRuns: 200 },
