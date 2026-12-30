@@ -126,6 +126,27 @@ const logged500 = async <T>(request: () => Promise<T>) => {
 
 const problem = async (res: Response) => (await res.json()) as { type: string; detail: string };
 
+/**
+ * Runs a request whose payment may have been made, and checks each answer that says so: a 402 that offers no challenge, since a
+ * client would pay one again. mppx logs the error once per time it took the credential: its client sends the same one three times.
+ */
+const undecided = async <T extends Response | Response[]>(request: () => Promise<T>, credentialsSent = 1) => {
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const result = await request();
+    const logged = ["mppx: internal verification error", expect.objectContaining({ name: "BroadcastOutcomeUnknownError" })];
+    expect(log.mock.calls).toEqual(Array.from({ length: credentialsSent }, () => logged));
+    for (const res of [result].flat().filter((r) => r.status !== 200)) {
+      expect(res.status).toBe(402);
+      expect(res.headers.get("WWW-Authenticate")).toBeNull();
+      expect((await problem(res)).type).toBe("https://paymentauth.org/problems/payment-outcome-unknown");
+    }
+    return result;
+  } finally {
+    log.mockRestore();
+  }
+};
+
 describe("xrpl charge interop with xrpl-mpp-sdk 0.1.0-beta.4", () => {
   it.each(["pull", "push"] as const)("an xrpl-mpp-sdk client pays this server (%s)", async (mode) => {
     const { ledger, http, ws } = node();
@@ -561,7 +582,7 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     const payers = node();
     const servers = expiresInMs === undefined ? node() : payers;
     const { shop } = ourShop(servers.http, {}, "1000000", expiresInMs === undefined ? undefined : new Date(Date.now() + expiresInMs).toISOString());
-    expect((await logged500(() => ourBuyer(shop, { rpcUrl: payers.http, mode: "push" })(URL_))).status).toBe(500);
+    expect((await undecided(() => ourBuyer(shop, { rpcUrl: payers.http, mode: "push" })(URL_), 3)).status).toBe(402);
     expect(payers.ledger.submitted).toHaveLength(1);
   });
 
@@ -589,7 +610,7 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     const { shop } = ourShop(http);
     const credential = await hashCredential(shop, ledger, bound());
     ledger.unseen.set("AB".repeat(32), 3);
-    expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
+    expect((await undecided(() => paidWith(shop, credential))).status).toBe(402);
     ledger.unseen.set("AB".repeat(32), 2);
     expect((await paidWith(shop, credential)).status).toBe(200);
   });
@@ -627,7 +648,7 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     const { shop } = ourShop(http, { minLedgerConfirmations: 3, pollTimeout: 30 });
     // One ledger ago: the second confirmation of three.
     const credential = await hashCredential(shop, ledger, bound(1));
-    expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
+    expect((await undecided(() => paidWith(shop, credential))).status).toBe(402);
     ledger.load.autoClose = true;
     freezeClock();
     expect((await paidWith(shop, credential)).status).toBe(200);
@@ -638,7 +659,7 @@ describe("this server, draft-xrpl-charge-00 section 9", () => {
     const { shop } = ourShop(http, { pollTimeout: 30 });
     // Far ahead of the validated ledger: each lookup closes only one more.
     const credential = await hashCredential(shop, ledger, bound(-100));
-    expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
+    expect((await undecided(() => paidWith(shop, credential))).status).toBe(402);
   });
 
   it("takes a payment at its last required confirmation without waiting for another ledger", async () => {
@@ -713,7 +734,7 @@ describe("this server, against failures around settlement", () => {
     };
     const { shop } = ourShop(http, { store });
     const credential = await hashCredential(shop, ledger, bound());
-    expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
+    expect((await undecided(() => paidWith(shop, credential))).status).toBe(402);
     expect((await paidWith(shop, credential)).status).toBe(200);
     expect((await paidWith(shop, credential)).status).toBe(402);
   });
@@ -759,11 +780,11 @@ describe("this server, against failures around settlement", () => {
     const { shop } = ourShop(http, { store, pollTimeout: 30 });
     const credential = await answer(shop, http, keep);
     ledger.unseen.set(hashTransaction(blobOf(credential)), 1_000);
-    expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
+    expect((await undecided(() => paidWith(shop, credential))).status).toBe(402);
     ledger.unseen.clear();
     // Both wait for the ledger's answer to the one submitted blob; only one of them may serve it.
-    const answers = await logged500(() => Promise.all([paidWith(shop, credential), paidWith(shop, credential)]));
-    expect(answers.map((r) => r.status).sort()).toEqual([200, 500]);
+    const answers = await undecided(() => Promise.all([paidWith(shop, credential), paidWith(shop, credential)]));
+    expect(answers.map((r) => r.status).sort()).toEqual([200, 402]);
   });
 
   it.each(["pull", "push"] as const)("tells mppx which %s payment is undecided, so its client can send the same credential again", async (mode) => {
@@ -792,7 +813,7 @@ describe("this server, against failures around settlement", () => {
     });
     const { shop } = ourShop(lossy);
     const credential = await answer(shop, http, keep);
-    expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
+    expect((await undecided(() => paidWith(shop, credential))).status).toBe(402);
     expect((await paidWith(shop, credential)).status).toBe(200);
     expect(ledger.submitted).toHaveLength(1);
   });
@@ -848,7 +869,7 @@ describe("this server, against failures around settlement", () => {
     const credential = await answer(shop, http, keep);
     const blob = blobOf(credential);
     ledger.unseen.set(hashTransaction(blob), 1_000);
-    expect((await logged500(() => paidWith(shop, credential))).status).toBe(500);
+    expect((await undecided(() => paidWith(shop, credential))).status).toBe(402);
     ledger.unseen.clear();
     expect((await paidWith(shop, credential)).status).toBe(200);
     expect((await paidWith(shop, credential)).status).toBe(402);
@@ -859,11 +880,11 @@ describe("this server, against failures around settlement", () => {
   it("does not have the client pay again when the wait for its submitted blob runs out", async () => {
     const { ledger, http } = node();
     ledger.load.busy = 1_000_000;
-    const res = await logged500(() => ourBuyer(ourShop(http, { pollTimeout: 200, pollInterval: 50 }).shop, { rpcUrl: http })(URL_));
-    expect(res.status).toBe(500);
+    const res = await undecided(() => ourBuyer(ourShop(http, { pollTimeout: 200, pollInterval: 50 }).shop, { rpcUrl: http })(URL_), 3);
+    expect(res.status).toBe(402);
     expect(ledger.submitted).toHaveLength(1);
-    // One look at the ledger per pollInterval however fast the node answers: 200 ms hold 5 at most.
-    expect(1_000_000 - ledger.load.busy).toBeLessThanOrEqual(5);
+    // One look at the ledger per pollInterval however fast the node answers: 200 ms hold 5 at most, for each of the 3 waits.
+    expect(1_000_000 - ledger.load.busy).toBeLessThanOrEqual(3 * 5);
   });
 });
 
