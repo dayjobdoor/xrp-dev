@@ -18,7 +18,7 @@
     "xrp-dev": "workspace:^"
   },
   "peerDependencies": {
-    "effect": "^4.2.0",
+    "effect": "^4.2.2",
     "xrpl": "^4.0.0 || ^5.0.0 || ^6.0.0",
     "xrpl-connect": "^1.0.0"
   },
@@ -29,7 +29,7 @@
   "devDependencies": {
     "@types/node": "26.6.12",
     "@xrplf/secret-numbers": "^4.0.0",
-    "effect": "^4.2.0",
+    "effect": "^4.2.2",
     "fast-check": "^5.0.1",
     "ripple-keypairs": "^4.0.0",
     "vite-plus": "catalog:",

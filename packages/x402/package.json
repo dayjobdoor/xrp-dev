@@ -13,8 +13,8 @@
     "hono": "^4.0.0 || ^5.0.0"
   },
   "devDependencies": {
-    "hono": "5.0.5",
-    "mppx": "0.23.9",
+    "hono": "5.0.6",
+    "mppx": "0.24.2",
     "vite-plus": "catalog:"
   },
   "scripts": {
