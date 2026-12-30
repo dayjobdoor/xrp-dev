@@ -42,7 +42,7 @@
   "dependencies": {
     "@noble/curves": "^2.5.1",
     "@noble/hashes": "^2.5.1",
-    "effect": "^4.2.2"
+    "effect": "^4.2.0"
   },
   "peerDependencies": {
     "xrpl": "^4.0.0 || ^5.0.0 || ^6.0.0",

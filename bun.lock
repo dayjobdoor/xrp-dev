@@ -22,7 +22,7 @@
       "dependencies": {
         "@noble/curves": "^2.5.1",
         "@noble/hashes": "^2.5.1",
-        "effect": "^4.2.2",
+        "effect": "^4.2.0",
       },
       "devDependencies": {
         "@types/node": "26.6.12",
@@ -56,12 +56,12 @@
       "devDependencies": {
         "@modelcontextprotocol/sdk": "1.32.3",
         "@types/node": "26.6.12",
-        "effect": "^4.2.2",
+        "effect": "^4.2.0",
         "vite-plus": "catalog:",
         "xrp-dev-wallet": "workspace:*",
       },
       "peerDependencies": {
-        "effect": "^4.2.2",
+        "effect": "^4.2.0",
       },
     },
     "packages/mpp": {
@@ -87,7 +87,7 @@
       "devDependencies": {
         "@types/node": "26.6.12",
         "@xrplf/secret-numbers": "^4.0.0",
-        "effect": "^4.2.2",
+        "effect": "^4.2.0",
         "fast-check": "^5.0.1",
         "ripple-keypairs": "^4.0.0",
         "vite-plus": "catalog:",
@@ -95,7 +95,7 @@
         "xrpl-connect": "1.1.0",
       },
       "peerDependencies": {
-        "effect": "^4.2.2",
+        "effect": "^4.2.0",
         "xrpl": "^4.0.0 || ^5.0.0 || ^6.0.0",
         "xrpl-connect": "^1.0.0",
       },
